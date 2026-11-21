@@ -9,7 +9,7 @@ import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from lib.bob.performance.adhoc import (
+from packages.google_ads.tools.performance.adhoc import (
     DATASETS,
     AnalysisError,
     AnalysisResult,
@@ -18,9 +18,9 @@ from lib.bob.performance.adhoc import (
     normalize_source_rows,
     run_analysis,
 )
-from lib.bob.performance.adhoc_data import _fetch_failure_detail, prepare_dataset, publish_result
-from lib.bob.performance.aggregate import _agg_network_period
-from lib.bob.performance.exploration import materialize_sources, verify_exploration
+from packages.google_ads.tools.performance.adhoc_data import _fetch_failure_detail, prepare_dataset, publish_result
+from packages.google_ads.tools.performance.aggregate import _agg_network_period
+from packages.google_ads.tools.performance.exploration import materialize_sources, verify_exploration
 from lib.bob.mcp.server import PREPARED, RESULTS, bob_analyze, bob_materialize_exploration, bob_prepare_data, bob_publish_result, bob_verify_exploration
 
 
@@ -141,7 +141,7 @@ class AdhocAnalysisTests(unittest.TestCase):
             run_analysis("Too many", {"source": too_many}, [], "source", "result")
         operation = [{"type": "select", "input": "source", "output": "selected",
                       "columns": ["campaign_id"]}]
-        with patch("lib.bob.performance.adhoc.time.monotonic", side_effect=[0.0, 61.0]):
+        with patch("packages.google_ads.tools.performance.adhoc.time.monotonic", side_effect=[0.0, 61.0]):
             with self.assertRaisesRegex(AnalysisError, "60-second"):
                 run_analysis("Too slow", {"source": prepared(self.rows)}, operation,
                              "selected", "result")
@@ -216,8 +216,8 @@ class AdhocDataTests(unittest.TestCase):
 
     def test_primary_conversion_queries_use_supported_generic_metric_at_both_grains(self):
         root = Path(__file__).resolve().parents[1]
-        campaign = (root / "garf" / "queries" / "campaign_primary_conversion_period.sql").read_text()
-        adgroup = (root / "garf" / "queries" / "adgroup_primary_conversion_period.sql").read_text()
+        campaign = (root / "packages" / "google_ads" / "queries" / "campaign_primary_conversion_period.sql").read_text()
+        adgroup = (root / "packages" / "google_ads" / "queries" / "adgroup_primary_conversion_period.sql").read_text()
         self.assertIn("FROM campaign", campaign)
         self.assertIn("FROM ad_group", adgroup)
         self.assertIn("metrics.conversions AS primary_conversions", campaign)
@@ -225,7 +225,7 @@ class AdhocDataTests(unittest.TestCase):
 
     def test_fetch_failure_detail_returns_bounded_google_error(self):
         with tempfile.TemporaryDirectory() as directory, \
-             patch("lib.bob.performance.adhoc_data.RAW_DIR", Path(directory)):
+             patch("packages.google_ads.tools.performance.adhoc_data.RAW_DIR", Path(directory)):
             query_dir = Path(directory) / "adgroup_network_period"
             query_dir.mkdir()
             (query_dir / "123_2026-09-14_2026-09-20_run.meta.json").write_text(
@@ -242,10 +242,10 @@ class AdhocDataTests(unittest.TestCase):
             path = Path(directory) / "data.csv"
             path.write_text("customer_id,campaign_id,campaign_name,campaign_status,network,impressions,clicks,cost,installs,in_app_conversions\n123,c1,C,ENABLED,Search,100,2,3,1,0\n")
             profile = {"google_ads_customer_id": "123", "primary_goal": "installs"}
-            with patch("lib.bob.performance.adhoc_data.selected_account", return_value=("123", profile)), \
-                 patch("lib.bob.performance.adhoc_data._manifest_pull_status", return_value=[]), \
-                 patch("lib.bob.performance.adhoc_data.find_processed_files_for_period", return_value=[path]), \
-                 patch("lib.bob.performance.adhoc_data.fetch") as fetch_mock:
+            with patch("packages.google_ads.tools.performance.adhoc_data.selected_account", return_value=("123", profile)), \
+                 patch("packages.google_ads.tools.performance.adhoc_data._manifest_pull_status", return_value=[]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.find_processed_files_for_period", return_value=[path]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.fetch") as fetch_mock:
                 dataset, response = prepare_dataset("campaign_network_period", "2026-09-01", "2026-09-07",
                                                     "reason", "question", "handle")
             self.assertEqual(len(dataset.rows), 1)
@@ -257,11 +257,11 @@ class AdhocDataTests(unittest.TestCase):
             path = Path(directory) / "empty.csv"
             path.write_text("customer_id,campaign_id,campaign_name,campaign_status,network,impressions,clicks,cost,installs,in_app_conversions\n")
             profile = {"google_ads_customer_id": "123", "primary_goal": "installs"}
-            with patch("lib.bob.performance.adhoc_data.selected_account", return_value=("123", profile)), \
-                 patch("lib.bob.performance.adhoc_data._manifest_pull_status", return_value=[]), \
-                 patch("lib.bob.performance.adhoc_data.find_processed_files_for_period", return_value=[path]), \
-                 patch("lib.bob.performance.adhoc_data._fetch_registered"), \
-                 patch("lib.bob.performance.adhoc_data.ensure_processed_file_for_period", return_value=path):
+            with patch("packages.google_ads.tools.performance.adhoc_data.selected_account", return_value=("123", profile)), \
+                 patch("packages.google_ads.tools.performance.adhoc_data._manifest_pull_status", return_value=[]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.find_processed_files_for_period", return_value=[path]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data._fetch_registered"), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.ensure_processed_file_for_period", return_value=path):
                 with self.assertRaisesRegex(AnalysisError, "empty cached dataset"):
                     prepare_dataset("campaign_network_period", "2026-09-01", "2026-09-07",
                                     "reason", "question", "handle")
@@ -271,11 +271,11 @@ class AdhocDataTests(unittest.TestCase):
             path = Path(directory) / "data.csv"
             path.write_text("customer_id,campaign_id,campaign_name,campaign_status,network,impressions,clicks,cost,installs,in_app_conversions\n123,c1,C,ENABLED,Search,100,2,3,1,0\n")
             profile = {"google_ads_customer_id": "123", "primary_goal": "installs"}
-            with patch("lib.bob.performance.adhoc_data.selected_account", return_value=("123", profile)), \
-                 patch("lib.bob.performance.adhoc_data._manifest_pull_status", return_value=[]), \
-                 patch("lib.bob.performance.adhoc_data.find_processed_files_for_period", return_value=[None]), \
-                 patch("lib.bob.performance.adhoc_data.ensure_processed_file_for_period", side_effect=[None, path]), \
-                 patch("lib.bob.performance.adhoc_data.fetch") as fetch_mock:
+            with patch("packages.google_ads.tools.performance.adhoc_data.selected_account", return_value=("123", profile)), \
+                 patch("packages.google_ads.tools.performance.adhoc_data._manifest_pull_status", return_value=[]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.find_processed_files_for_period", return_value=[None]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.ensure_processed_file_for_period", side_effect=[None, path]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.fetch") as fetch_mock:
                 _, response = prepare_dataset("campaign_network_period", "2026-09-01", "2026-09-07",
                                               "custom analysis", "find anomalies", "handle")
             self.assertTrue(response["fetched"])
@@ -287,11 +287,11 @@ class AdhocDataTests(unittest.TestCase):
             path = Path(directory) / "data.csv"
             path.write_text("customer_id,campaign_id,campaign_name,campaign_status,network,impressions,clicks,cost,installs,in_app_conversions\n123,c1,C,ENABLED,Search,100,2,3,1,0\n")
             profile = {"google_ads_customer_id": "123", "primary_goal": "installs"}
-            with patch("lib.bob.performance.adhoc_data.selected_account", return_value=("123", profile)), \
-                 patch("lib.bob.performance.adhoc_data._manifest_pull_status", return_value=[]), \
-                 patch("lib.bob.performance.adhoc_data.find_processed_files_for_period", return_value=[]), \
-                 patch("lib.bob.performance.adhoc_data.ensure_processed_file_for_period", side_effect=[None, path]), \
-                 patch("lib.bob.performance.adhoc_data.fetch"):
+            with patch("packages.google_ads.tools.performance.adhoc_data.selected_account", return_value=("123", profile)), \
+                 patch("packages.google_ads.tools.performance.adhoc_data._manifest_pull_status", return_value=[]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.find_processed_files_for_period", return_value=[]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.ensure_processed_file_for_period", side_effect=[None, path]), \
+                 patch("packages.google_ads.tools.performance.adhoc_data.fetch"):
                 dataset, response = prepare_dataset("campaign_network_period", "2026-09-01", "2026-09-07",
                                                     "custom analysis", "find anomalies", "handle")
             self.assertEqual(len(dataset.rows), 1)
@@ -301,9 +301,9 @@ class AdhocDataTests(unittest.TestCase):
         result = AnalysisResult("result", "Analysis", "summed values", ("campaign", "cost"),
                                 ({"campaign": "A", "cost": 12.5},))
         with tempfile.TemporaryDirectory() as directory, \
-             patch("lib.bob.performance.adhoc_data.selected_account",
+             patch("packages.google_ads.tools.performance.adhoc_data.selected_account",
                    return_value=("123", {"account_name": "Demo"})), \
-             patch("lib.bob.performance.adhoc_data.account_wiki_dir", return_value=Path(directory)):
+             patch("packages.google_ads.tools.performance.adhoc_data.account_wiki_dir", return_value=Path(directory)):
             published = publish_result(result, "Campaign anomalies", "csv")
             self.assertTrue((Path(directory) / "analyses" / Path(published["artifact"]).name).is_file())
             with self.assertRaisesRegex(AnalysisError, "markdown or csv"):

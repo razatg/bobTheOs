@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .core import *  # noqa: F403
+from lib.bob.platform.core import *  # noqa: F403
 
 def _profile_customer_id(profile: dict[str, Any]) -> str:
     return str(profile.get("google_ads_customer_id", "")).replace("-", "")

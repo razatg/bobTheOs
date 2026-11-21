@@ -6,24 +6,24 @@ import argparse
 import sys
 
 from lib.bob.platform.core import *
-from lib.bob.performance.fetch import fetch, bootstrap
-from lib.bob.performance.aggregate import *
-from lib.bob.performance.compare import *
-from lib.bob.performance.validation import *
-from lib.bob.performance.creatives import *
-from lib.bob.performance.manifest import *
-from lib.bob.bid_budget import *
-from lib.bob.static_banners import *
+from packages.google_ads.tools.performance.fetch import fetch, bootstrap
+from packages.google_ads.tools.performance.aggregate import *
+from packages.google_ads.tools.performance.compare import *
+from packages.google_ads.tools.performance.validation import *
+from packages.google_ads.tools.performance.creatives import *
+from packages.google_ads.tools.performance.manifest import *
+from packages.google_ads.tools.bid_budget import *
+from packages.google_ads.tools.static_banners import *
 from lib.bob.creates_it import *
-from lib.bob.creative_copy import *
-from lib.bob.accounts import *
+from packages.google_ads.tools.creative_copy import *
+from packages.google_ads.tools.accounts import *
 from lib.bob.self_improve import *
 from lib.bob.sync import *
 from lib.bob.snapshot import *
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="bob-data", description="Bob Frm Mktg data pull tools")
     sub = parser.add_subparsers(dest="command", required=True)
-    from lib.bob.brief import register_commands
+    from packages.google_ads.tools.brief import register_commands
     register_commands(sub)
     from kernel.runtime.cli import register_commands as register_package_run
     register_package_run(sub)

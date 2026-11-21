@@ -12,7 +12,7 @@ from typing import Any
 
 from lib.bob.platform.core import *
 from lib.bob.platform.data import *
-from lib.bob.platform.google_ads import *
+from packages.google_ads.tools.google_ads import *
 from lib.bob.platform.presentation import *
 from .analyze import *
 
@@ -442,7 +442,7 @@ def static_variants_apply(args: argparse.Namespace) -> None:
         print("Aborted — no changes applied.")
         return
 
-    from lib.bob.bid_budget.guards import plan_hash
+    from packages.google_ads.tools.bid_budget.guards import plan_hash
     import hashlib
     plan['approved_hash'] = plan_hash({'customer_id': customer_id, 'changes': [
         {'old_asset': item['old_asset_resource'], 'ad_group_id': item['ad_group_id'], 'ad_id': item['ad_id'],

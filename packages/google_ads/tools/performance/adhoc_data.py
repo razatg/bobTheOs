@@ -11,16 +11,16 @@ import re
 import uuid
 from pathlib import Path
 
-from lib.bob.performance.adhoc import (
+from packages.google_ads.tools.performance.adhoc import (
     DATASETS,
     AnalysisError,
     AnalysisResult,
     PreparedDataset,
     normalize_source_rows,
 )
-from lib.bob.performance.aggregate import ensure_processed_file_for_period
-from lib.bob.performance.fetch import fetch
-from lib.bob.performance.manifest import _manifest_pull_status
+from packages.google_ads.tools.performance.aggregate import ensure_processed_file_for_period
+from packages.google_ads.tools.performance.fetch import fetch
+from packages.google_ads.tools.performance.manifest import _manifest_pull_status
 from lib.bob.platform.core import RAW_DIR, account_wiki_dir, find_processed_files_for_period, load_profile
 from lib.bob.platform.presentation import read_csv
 

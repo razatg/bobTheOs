@@ -6,8 +6,8 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from lib.bob.bid_budget.guards import CampaignState, plan_hash, validate_plan
-from lib.bob.creative_copy.rules import validate_copy
+from packages.google_ads.tools.bid_budget.guards import CampaignState, plan_hash, validate_plan
+from packages.google_ads.tools.creative_copy.rules import validate_copy
 from kernel.memory.decisions import records
 from kernel.memory.decisions.evidence import read
 from kernel.memory.decisions.review import review
@@ -21,7 +21,7 @@ class EvidenceFlowTests(unittest.TestCase):
         import io
         import yaml
         from unittest.mock import patch
-        from lib.bob.bid_budget import bid_budget_recommend
+        from packages.google_ads.tools.bid_budget import bid_budget_recommend
         trend = {'customer_id': self.account, 'campaign_id': '1', 'campaign_name': 'Campaign',
                  'campaign_status': 'ENABLED', 'current_iso_week': '47', 'prior1_iso_week': '46', 'prior2_iso_week': '45'}
         for week, cost in ((47, 330), (46, 400), (45, 400)):
@@ -39,13 +39,13 @@ class EvidenceFlowTests(unittest.TestCase):
                 return inputs
             return [{'campaign_id': '1', 'change_resource_type': 'CAMPAIGN', 'operation': 'UPDATE', 'changed_at': '2026-11-16'}]
         final = self.root / 'recommendation.yaml'
-        with patch('lib.bob.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('lib.bob.bid_budget.bid_budget_trend_path', return_value=(self.path, [])), \
-             patch('lib.bob.bid_budget.validate_bid_budget_trend_rows'), \
-             patch('lib.bob.bid_budget.read_csv', side_effect=read), \
-             patch('lib.bob.bid_budget.find_newest_raw_for_customer', return_value=history), \
-             patch('lib.bob.bid_budget.today', return_value=dt.date(2026, 11, 19)), \
-             patch('lib.bob.bid_budget.guards.read_live_state', side_effect=AssertionError('recommendation must not query live execution state')), \
+        with patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
+             patch('packages.google_ads.tools.bid_budget.bid_budget_trend_path', return_value=(self.path, [])), \
+             patch('packages.google_ads.tools.bid_budget.validate_bid_budget_trend_rows'), \
+             patch('packages.google_ads.tools.bid_budget.read_csv', side_effect=read), \
+             patch('packages.google_ads.tools.bid_budget.find_newest_raw_for_customer', return_value=history), \
+             patch('packages.google_ads.tools.bid_budget.today', return_value=dt.date(2026, 11, 19)), \
+             patch('packages.google_ads.tools.bid_budget.guards.read_live_state', side_effect=AssertionError('recommendation must not query live execution state')), \
              contextlib.redirect_stdout(io.StringIO()):
             bid_budget_recommend(argparse.Namespace(goal=None, cac_ceiling=None, change_pct=None,
                 trend=str(self.path), bid_budget=str(budget), output=str(self.root/'recommendation.csv'),
@@ -58,7 +58,7 @@ class EvidenceFlowTests(unittest.TestCase):
         self.assertFalse(saved['changes'][0]['cac_guard_passed'])
 
     def test_grouping_allows_blank_categories_but_join_requires_identity(self):
-        from lib.bob.performance.adhoc import _group_sum, _join, AnalysisError
+        from packages.google_ads.tools.performance.adhoc import _group_sum, _join, AnalysisError
         rows = [{'network': '', 'cost': 10}, {'network': '', 'cost': 20}]
         grouped, _ = _group_sum({'source': rows}, {'input': 'source', 'group_by': ['network'], 'metrics': ['cost']}, {'cost'})
         self.assertEqual(grouped, [{'network': '', 'cost': 30}])
@@ -71,10 +71,10 @@ class EvidenceFlowTests(unittest.TestCase):
         import contextlib
         import io
         from unittest.mock import patch
-        from lib.bob.performance.aggregate import _agg_context
+        from packages.google_ads.tools.performance.aggregate import _agg_context
         source = self.root / 'events.csv'
         source.write_text('campaign_id,changed_at\n1,2026-11-19\n')
-        with patch('lib.bob.performance.aggregate.account_processed_dir', return_value=self.root/'context'), \
+        with patch('packages.google_ads.tools.performance.aggregate.account_processed_dir', return_value=self.root/'context'), \
              contextlib.redirect_stdout(io.StringIO()):
             _agg_context(argparse.Namespace(customer=self.account, grain='change_history', input=str(source),
                 input_paths=None, from_date='2026-11-19', to='2026-11-19'), {})
@@ -86,8 +86,8 @@ class EvidenceFlowTests(unittest.TestCase):
         import io
         import yaml
         from unittest.mock import patch
-        from lib.bob.creative_copy.suggest import suggest_creative_copy
-        from lib.bob.creative_copy.apply import creative_copy_propose
+        from packages.google_ads.tools.creative_copy.suggest import suggest_creative_copy
+        from packages.google_ads.tools.creative_copy.apply import creative_copy_propose
         from tests.test_core import TestCreativeCopyApply
         wiki = self.root / 'wiki' / self.account
         rows = []
@@ -101,9 +101,9 @@ class EvidenceFlowTests(unittest.TestCase):
                 'cost': 10000, 'ctr_percent': .1 if i <= 32 else 10,
                 'cti_percent': 1 if i <= 32 else 10, 'cpc': 100 if i <= 32 else 1})
         profile = {'google_ads_customer_id': self.account}
-        with patch('lib.bob.creative_copy.suggest.load_profile', return_value=profile), \
-             patch('lib.bob.creative_copy.suggest._creative_processed_paths', return_value=[self.path]), \
-             patch('lib.bob.creative_copy.suggest.read_csv', return_value=rows), contextlib.redirect_stdout(io.StringIO()):
+        with patch('packages.google_ads.tools.creative_copy.suggest.load_profile', return_value=profile), \
+             patch('packages.google_ads.tools.creative_copy.suggest._creative_processed_paths', return_value=[self.path]), \
+             patch('packages.google_ads.tools.creative_copy.suggest.read_csv', return_value=rows), contextlib.redirect_stdout(io.StringIO()):
             suggest_creative_copy(argparse.Namespace(output_dir=str(wiki), batch_size=25, min_impressions=None))
         original = next(wiki.glob('*.yaml'))
         original_bytes = original.read_bytes()
@@ -115,8 +115,8 @@ class EvidenceFlowTests(unittest.TestCase):
                 choices = [{'id': i, 'text': f'New copy {i}'} for i in range(7, 33)]
             else:
                 choices = [dict(row, suggested_text=f'New copy {i}') for i, row in enumerate(candidates, 1) if i >= 7]
-            with patch('lib.bob.creative_copy.apply.load_profile', return_value=profile), \
-                 patch('lib.bob.creative_copy.apply.account_wiki_dir', return_value=wiki), contextlib.redirect_stdout(io.StringIO()):
+            with patch('packages.google_ads.tools.creative_copy.apply.load_profile', return_value=profile), \
+                 patch('packages.google_ads.tools.creative_copy.apply.account_wiki_dir', return_value=wiki), contextlib.redirect_stdout(io.StringIO()):
                 creative_copy_propose(argparse.Namespace(plan=str(original), output=str(final), changes_json=json.dumps(choices)))
             saved = yaml.safe_load(final.read_text())
             self.assertEqual(len(saved['changes']), 26)
@@ -128,7 +128,7 @@ class EvidenceFlowTests(unittest.TestCase):
         adapter = TestCreativeCopyApply()
         self.addCleanup(adapter.doCleanups)
         live = [adapter._row(100+i, 200+i, [f'Old copy {i}'], ['Existing description.']) for i in range(1, 34)]
-        with patch('lib.bob.creative_copy.apply.STATE_ROOT', self.root):
+        with patch('packages.google_ads.tools.creative_copy.apply.STATE_ROOT', self.root):
             applied_path, _, client, error = adapter._run(saved, [], live)
         self.assertIsNone(error)
         self.assertTrue(yaml.safe_load(applied_path.read_text())['applied'])
@@ -142,8 +142,8 @@ class EvidenceFlowTests(unittest.TestCase):
         import io
         import yaml
         from unittest.mock import patch
-        from lib.bob.bid_budget import bid_budget_propose
-        from lib.bob.creative_copy.apply import creative_copy_propose
+        from packages.google_ads.tools.bid_budget import bid_budget_propose
+        from packages.google_ads.tools.creative_copy.apply import creative_copy_propose
         wiki = self.root / 'wiki' / self.account
         wiki.mkdir(parents=True)
         source, target = wiki / 'baseline.yaml', wiki / 'final.yaml'
@@ -154,14 +154,14 @@ class EvidenceFlowTests(unittest.TestCase):
         plan = {'customer_id': self.account, 'changes': [bid], 'applied': False}
         source.write_text(yaml.safe_dump(plan))
         args = argparse.Namespace(plan=str(source), output=str(target), changes_json=json.dumps([bid]))
-        with patch('lib.bob.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('lib.bob.bid_budget.account_wiki_dir', return_value=wiki), contextlib.redirect_stdout(io.StringIO()):
+        with patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
+             patch('packages.google_ads.tools.bid_budget.account_wiki_dir', return_value=wiki), contextlib.redirect_stdout(io.StringIO()):
             bid_budget_propose(args)
         self.assertEqual(yaml.safe_load(target.read_text())['changes'][0]['w0_cpi'], 20)
         plan['apply_results'] = [{'campaign_id': '1', 'status': 'ok'}]
         source.write_text(yaml.safe_dump(plan))
         previous = target.read_bytes()
-        for module, writer in [('lib.bob.bid_budget', bid_budget_propose), ('lib.bob.creative_copy.apply', creative_copy_propose)]:
+        for module, writer in [('packages.google_ads.tools.bid_budget', bid_budget_propose), ('packages.google_ads.tools.creative_copy.apply', creative_copy_propose)]:
             with patch(module + '.load_profile', return_value={'google_ads_customer_id': self.account}), \
                  patch(module + '.account_wiki_dir', return_value=wiki), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 writer(args)
@@ -174,14 +174,14 @@ class EvidenceFlowTests(unittest.TestCase):
         import yaml
         from types import SimpleNamespace as NS
         from unittest.mock import Mock, patch
-        from lib.bob.bid_budget import bid_budget_validate
-        from lib.bob.bid_budget.guards import read_live_state
+        from packages.google_ads.tools.bid_budget import bid_budget_validate
+        from packages.google_ads.tools.bid_budget.guards import read_live_state
         plan = {'customer_id': self.account, 'changes': [], 'applied': False}
         path = self.root / 'draft.yaml'
         path.write_text(yaml.safe_dump(plan))
         output = io.StringIO()
-        with patch('lib.bob.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('lib.bob.bid_budget._runtime_write_config_path', side_effect=AssertionError('must stay offline')), \
+        with patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
+             patch('packages.google_ads.tools.bid_budget._runtime_write_config_path', side_effect=AssertionError('must stay offline')), \
              contextlib.redirect_stdout(output):
             bid_budget_validate(argparse.Namespace(plan=str(path)))
         result = json.loads(output.getvalue())
@@ -206,7 +206,7 @@ class EvidenceFlowTests(unittest.TestCase):
         import sys
         import yaml
         from unittest.mock import Mock, patch
-        from lib.bob.bid_budget import bid_budget_apply
+        from packages.google_ads.tools.bid_budget import bid_budget_apply
         from tests.test_core import TestCreativeCopyApply
         plan = {'customer_id': self.account, 'changes': [{'campaign_id': '1', 'action': 'increase_bid',
                                                         'proposed_target_cpa': 110}], 'applied': False}
@@ -215,10 +215,10 @@ class EvidenceFlowTests(unittest.TestCase):
         before = path.read_bytes()
         client = Mock()
         with patch.dict(sys.modules, TestCreativeCopyApply()._modules(client)), \
-             patch('lib.bob.bid_budget._require_write_permission'), \
-             patch('lib.bob.bid_budget._runtime_write_config_path', return_value=self.root/'credentials.yaml'), \
-             patch('lib.bob.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('lib.bob.bid_budget.guards.read_live_state', side_effect=TimeoutError('current settings timed out')), \
+             patch('packages.google_ads.tools.bid_budget._require_write_permission'), \
+             patch('packages.google_ads.tools.bid_budget._runtime_write_config_path', return_value=self.root/'credentials.yaml'), \
+             patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
+             patch('packages.google_ads.tools.bid_budget.guards.read_live_state', side_effect=TimeoutError('current settings timed out')), \
              contextlib.redirect_stdout(io.StringIO()), self.assertRaises(TimeoutError):
             bid_budget_apply(argparse.Namespace(plan=str(path), approval_hash=plan_hash(plan)))
         client.get_service.assert_not_called()
@@ -230,7 +230,7 @@ class EvidenceFlowTests(unittest.TestCase):
         import io
         import yaml
         from unittest.mock import patch
-        from lib.bob.creative_copy.apply import creative_copy_propose
+        from packages.google_ads.tools.creative_copy.apply import creative_copy_propose
         wiki = self.root / 'wiki' / self.account
         wiki.mkdir(parents=True)
         original, target = wiki / 'baseline.yaml', wiki / 'draft.yaml'
@@ -241,8 +241,8 @@ class EvidenceFlowTests(unittest.TestCase):
                     'suggested_text': text, 'rationale': 'Evidence supports replacing this asset'}
                    for asset, text in ((30, None), (31, 'x' * 31))]
         args = argparse.Namespace(plan=str(original), output=str(target), changes_json=json.dumps(changes))
-        with patch('lib.bob.creative_copy.apply.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('lib.bob.creative_copy.apply.account_wiki_dir', return_value=wiki):
+        with patch('packages.google_ads.tools.creative_copy.apply.load_profile', return_value={'google_ads_customer_id': self.account}), \
+             patch('packages.google_ads.tools.creative_copy.apply.account_wiki_dir', return_value=wiki):
             output = io.StringIO()
             with contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as stopped:
                 creative_copy_propose(args)
@@ -283,17 +283,17 @@ class EvidenceFlowTests(unittest.TestCase):
         import io
         import yaml
         from unittest.mock import patch
-        from lib.bob.bid_budget import bid_budget_propose
-        from lib.bob.creative_copy.apply import creative_copy_propose
+        from packages.google_ads.tools.bid_budget import bid_budget_propose
+        from packages.google_ads.tools.creative_copy.apply import creative_copy_propose
         wiki = self.root/'wiki'/self.account
         wiki.mkdir(parents=True)
         original = wiki/'baseline.yaml'
         original.write_text(yaml.safe_dump({'customer_id': self.account, 'changes': [], 'applied': False}))
         original_bytes = original.read_bytes()
         for module, propose, changes in (
-            ('lib.bob.bid_budget', bid_budget_propose, [{'campaign_id': '1', 'action': 'increase_bid',
+            ('packages.google_ads.tools.bid_budget', bid_budget_propose, [{'campaign_id': '1', 'action': 'increase_bid',
                 'proposed_target_cpa': 110, 'rationale': 'Registered evidence supports this choice'}]),
-            ('lib.bob.creative_copy.apply', creative_copy_propose, [{'ad_group_id': '10', 'ad_id': '20', 'asset_id': '30',
+            ('packages.google_ads.tools.creative_copy.apply', creative_copy_propose, [{'ad_group_id': '10', 'ad_id': '20', 'asset_id': '30',
                 'action': 'replace', 'field_type': 'HEADLINE', 'current_text': 'Old', 'suggested_text': 'New',
                 'rationale': 'Registered evidence supports replacement'}]),
         ):
@@ -311,8 +311,8 @@ class EvidenceFlowTests(unittest.TestCase):
 
     def test_brief_returns_available_evidence_when_other_sections_are_missing(self):
         from unittest.mock import patch
-        from lib.bob.brief import build_brief
-        from lib.bob.performance.adhoc import PreparedDataset, DATASETS, AnalysisError
+        from packages.google_ads.tools.brief import build_brief
+        from packages.google_ads.tools.performance.adhoc import PreparedDataset, DATASETS, AnalysisError
         import csv
         with self.path.open() as handle:
             rows = list(csv.DictReader(handle))
@@ -324,8 +324,8 @@ class EvidenceFlowTests(unittest.TestCase):
         kt = self.root / 'wiki' / self.account / 'KT.md'
         kt.parent.mkdir(parents=True)
         kt.write_text('Account guidance.\n' * 1100)
-        with patch('lib.bob.brief.selected_account', return_value=(self.account, {'primary_goal': 'installs'})), \
-             patch('lib.bob.brief._prepare', side_effect=prepare), \
+        with patch('packages.google_ads.tools.brief.selected_account', return_value=(self.account, {'primary_goal': 'installs'})), \
+             patch('packages.google_ads.tools.brief._prepare', side_effect=prepare), \
              patch('lib.bob.platform.core.STATE_ROOT', self.root):
             result = build_brief(focus='performance', period='2026-09-02:2026-09-08', offline=True)
         self.assertEqual(result['sections']['campaign_network_period:current']['status'], 'available')
@@ -337,12 +337,12 @@ class EvidenceFlowTests(unittest.TestCase):
     def test_mcp_decision_persists_transformed_result_and_its_inputs(self):
         from unittest.mock import patch
         from lib.bob.mcp.server import PREPARED, RESULTS, METHODS, bob_analyze, bob_record_decision
-        from lib.bob.performance.adhoc import PreparedDataset, DATASETS
+        from packages.google_ads.tools.performance.adhoc import PreparedDataset, DATASETS
         source = PreparedDataset('test-source', DATASETS['campaign_network_period'], '2026-09-02', '2026-09-08',
                                  'installs', ({'customer_id': self.account, 'campaign_id': '1', 'cost': 400, 'installs': 20},))
         PREPARED[source.handle] = source
         result = bob_analyze('Cited data', {'source': source.handle}, [], 'source')
-        with patch('lib.bob.performance.adhoc_data.selected_account', return_value=(self.account, {})), \
+        with patch('packages.google_ads.tools.performance.adhoc_data.selected_account', return_value=(self.account, {})), \
              patch('lib.bob.platform.core.STATE_ROOT', self.root):
             decision = bob_record_decision({'situation': 'Review efficiency', 'recommendation': 'Hold',
                 'prediction': {'metric': 'cpi', 'direction': 'lower', 'baseline': 25, 'days': 7}}, [result['result_handle']])
@@ -400,8 +400,8 @@ class EvidenceFlowTests(unittest.TestCase):
         self.assertEqual([row['path'] for row in found], [str(path.relative_to(self.root))])
         args = build_parser().parse_args(['bid-budget-validate', '--plan', str(self.root / found[0]['path'])])
         output = io.StringIO()
-        with patch('lib.bob.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('lib.bob.bid_budget._runtime_write_config_path', side_effect=AssertionError('must stay offline')), \
+        with patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
+             patch('packages.google_ads.tools.bid_budget._runtime_write_config_path', side_effect=AssertionError('must stay offline')), \
              contextlib.redirect_stdout(output):
             args.func(args)
         self.assertEqual(json.loads(output.getvalue())['plan_hash'], expected)
@@ -473,14 +473,14 @@ class EvidenceFlowTests(unittest.TestCase):
 
 class FinalPlanTests(unittest.TestCase):
     def test_undefined_budget_utilisation_is_not_reported_as_zero(self):
-        from lib.bob.performance.adhoc import DATASETS, normalize_source_rows
+        from packages.google_ads.tools.performance.adhoc import DATASETS, normalize_source_rows
         rows = normalize_source_rows(DATASETS['bid_budget_inputs'], [
             {'customer_id': '123', 'campaign_id': '1', 'daily_budget': '0', 'budget_utilization_pct': 'NA'}], '123')
         self.assertIsNone(rows[0]['budget_utilization_pct'])
     def test_mutation_checkpoint_preserves_success_and_marks_ambiguous_request(self):
         from types import SimpleNamespace
         import yaml
-        from lib.bob.bid_budget import _mutate_checkpointed
+        from packages.google_ads.tools.bid_budget import _mutate_checkpointed
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)/'plan.yaml'
             operation = SimpleNamespace(update=SimpleNamespace(resource_name='customers/123/campaigns/1'))
@@ -559,7 +559,7 @@ class FinalPlanTests(unittest.TestCase):
         self.assertEqual(validate_copy('Try the app.', 'DESCRIPTION'), ())
 
     def test_creative_final_plan_rejects_changed_or_disabled_live_text(self):
-        from lib.bob.creative_copy.rules import validate_plan as validate_copy_plan
+        from packages.google_ads.tools.creative_copy.rules import validate_plan as validate_copy_plan
         plan = {'customer_id': '123', 'changes': [{'ad_group_id': '10', 'ad_id': '20',
             'field_type': 'HEADLINE', 'action': 'replace', 'current_text': 'Old text', 'suggested_text': 'New text'}]}
         live = [{'ad_group_id': '10', 'ad_id': '20', 'enabled': True,
@@ -587,7 +587,7 @@ class FinalPlanTests(unittest.TestCase):
 
     def test_live_copy_peers_and_protected_names_override_plan_assertions(self):
         from types import SimpleNamespace
-        from lib.bob.creative_copy.rules import refresh_copy_evidence
+        from packages.google_ads.tools.creative_copy.rules import refresh_copy_evidence
         row = SimpleNamespace(ad_group=SimpleNamespace(id=10), asset=SimpleNamespace(text_asset=SimpleNamespace(text='Existing winner')),
             ad_group_ad_asset_view=SimpleNamespace(field_type=SimpleNamespace(name='HEADLINE'),
                                                    performance_label=SimpleNamespace(name='BEST')))

@@ -11,10 +11,10 @@ from unittest.mock import patch
 
 from lib.bob.cli import build_parser
 from lib.bob.platform import core
-from lib.bob.performance import aggregate as aggregation
-from lib.bob.performance import fetch as fetching
-from lib.bob.performance import adhoc_data
-from lib.bob.performance.adhoc import (
+from packages.google_ads.tools.performance import aggregate as aggregation
+from packages.google_ads.tools.performance import fetch as fetching
+from packages.google_ads.tools.performance import adhoc_data
+from packages.google_ads.tools.performance.adhoc import (
     AnalysisError, DATASETS, PreparedDataset, catalog, run_analysis,
 )
 

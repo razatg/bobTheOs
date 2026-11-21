@@ -10,14 +10,14 @@ from pathlib import Path
 
 from lib.bob.platform import core
 from kernel.dates import resolve_period_dates, today
-from lib.bob.performance.adhoc import AnalysisError, catalog
-from lib.bob.performance.adhoc_data import prepare_dataset, selected_account
-from lib.bob.performance.checks import evidence_status
+from packages.google_ads.tools.performance.adhoc import AnalysisError, catalog
+from packages.google_ads.tools.performance.adhoc_data import prepare_dataset, selected_account
+from packages.google_ads.tools.performance.checks import evidence_status
 from kernel.memory.decisions import records
 from kernel.memory.search import search, skills_search
 from lib.bob.platform.presentation import _aggregate_period_rows, _build_comparison_rows
 from lib.bob.platform.metrics import derive_metrics, number
-from lib.bob.performance.creatives import creative_baseline
+from packages.google_ads.tools.performance.creatives import creative_baseline
 
 
 def build_brief(*, focus: str = "all", period: str = "wow", offline: bool = False,
@@ -94,7 +94,7 @@ def build_brief(*, focus: str = "all", period: str = "wow", offline: bool = Fals
 
 
 def _baseline(profile):
-    from lib.bob.bid_budget import bid_budget_recommend
+    from packages.google_ads.tools.bid_budget import bid_budget_recommend
     output = io.StringIO()
     try:
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):

@@ -7,7 +7,7 @@ import math
 import os
 from pathlib import Path
 
-from lib.bob.performance.adhoc import AnalysisError, AnalysisResult, PreparedDataset, Row
+from packages.google_ads.tools.performance.adhoc import AnalysisError, AnalysisResult, PreparedDataset, Row
 
 
 MAX_CODE_CHARS = 8_000

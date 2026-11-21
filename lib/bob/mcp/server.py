@@ -8,7 +8,7 @@ import uuid
 
 from mcp.server.mcpserver import MCPServer
 
-from lib.bob.performance.adhoc import (
+from packages.google_ads.tools.performance.adhoc import (
     MAX_PREVIEW_ROWS,
     AnalysisError,
     AnalysisResult,
@@ -16,8 +16,8 @@ from lib.bob.performance.adhoc import (
     catalog,
     run_analysis,
 )
-from lib.bob.performance.adhoc_data import prepare_dataset, publish_result
-from lib.bob.performance.exploration import materialize_sources, verify_exploration
+from packages.google_ads.tools.performance.adhoc_data import prepare_dataset, publish_result
+from packages.google_ads.tools.performance.exploration import materialize_sources, verify_exploration
 from kernel.dates import resolve_period_dates
 from server.schedule_tools import with_schedule_tools
 
@@ -183,7 +183,7 @@ def bob_record_decision(decision: dict[str, object], result_handles: list[str]) 
     """Persist a recommendation and immutable copies of cited analysis inputs/outputs."""
     import json
     from dataclasses import asdict
-    from lib.bob.performance.adhoc_data import selected_account
+    from packages.google_ads.tools.performance.adhoc_data import selected_account
     from lib.bob.platform.core import STATE_ROOT
     from kernel.memory.decisions.records import record
     account, profile = selected_account()

@@ -9,7 +9,7 @@ from typing import Any
 
 from lib.bob.platform.core import *  # noqa: F403
 from lib.bob.platform.data import *  # noqa: F403
-from lib.bob.platform.google_ads import *  # noqa: F403
+from packages.google_ads.tools.google_ads import *  # noqa: F403
 from lib.bob.platform.presentation import *  # noqa: F403
 
 def _write_plan_review(plan: dict, path: Path) -> dict:

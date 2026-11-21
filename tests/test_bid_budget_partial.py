@@ -14,8 +14,8 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from lib.bob.bid_budget import bid_budget_apply, bid_budget_validate
-from lib.bob.bid_budget.guards import CampaignState, plan_hash
+from packages.google_ads.tools.bid_budget import bid_budget_apply, bid_budget_validate
+from packages.google_ads.tools.bid_budget.guards import CampaignState, plan_hash
 from tests import test_core
 
 
@@ -77,11 +77,11 @@ class PartialBidApplyTests(unittest.TestCase):
         output = io.StringIO()
         with patch.dict(sys.modules, self.fixture()._modules(self.client)), \
              patch.dict('os.environ', {'BOB_ACCOUNT_PERMISSION': 'read_write'}), \
-             patch('lib.bob.bid_budget._require_write_permission'), \
-             patch('lib.bob.bid_budget._runtime_write_config_path', return_value=self.root / 'credentials.yaml'), \
-             patch('lib.bob.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('lib.bob.bid_budget.account_wiki_dir', return_value=self.wiki), \
-             patch('lib.bob.bid_budget.guards.read_live_state', return_value=self.live), \
+             patch('packages.google_ads.tools.bid_budget._require_write_permission'), \
+             patch('packages.google_ads.tools.bid_budget._runtime_write_config_path', return_value=self.root / 'credentials.yaml'), \
+             patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
+             patch('packages.google_ads.tools.bid_budget.account_wiki_dir', return_value=self.wiki), \
+             patch('packages.google_ads.tools.bid_budget.guards.read_live_state', return_value=self.live), \
              contextlib.redirect_stdout(output):
             try:
                 bid_budget_apply(argparse.Namespace(plan=str(self.path), approval_hash=self.approved_hash))
@@ -161,8 +161,8 @@ class PartialBidApplyTests(unittest.TestCase):
     def test_offline_check_creates_review_without_changing_proposal_or_hash(self):
         before = self.path.read_bytes()
         output = io.StringIO()
-        with patch('lib.bob.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('lib.bob.bid_budget.account_wiki_dir', return_value=self.wiki), contextlib.redirect_stdout(output):
+        with patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
+             patch('packages.google_ads.tools.bid_budget.account_wiki_dir', return_value=self.wiki), contextlib.redirect_stdout(output):
             bid_budget_validate(argparse.Namespace(plan=str(self.path)))
         result = json.loads(output.getvalue())
         self.assertEqual(self.path.read_bytes(), before)
@@ -174,7 +174,7 @@ class PartialBidApplyTests(unittest.TestCase):
         from google.ads.googleads.client import GoogleAdsClient
         from google.auth.credentials import AnonymousCredentials
         from google.protobuf.any_pb2 import Any
-        from lib.bob.bid_budget import _mutate_checkpointed
+        from packages.google_ads.tools.bid_budget import _mutate_checkpointed
         client = GoogleAdsClient(credentials=AnonymousCredentials(), developer_token='test', version='v23', use_proto_plus=True)
         operations = []
         response = client.get_type('MutateCampaignsResponse')

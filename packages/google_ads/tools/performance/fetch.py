@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from lib.bob.platform.core import *  # noqa: F403
-from lib.bob.performance.aggregate import aggregate
+from packages.google_ads.tools.performance.aggregate import aggregate
 
 def _fetch_one(args: argparse.Namespace) -> None:
     if os.getenv("BOB_ALLOW_FETCH", "1") == "0" and not args.dry_run:

@@ -10,7 +10,7 @@ from typing import Any
 
 from lib.bob.platform.core import *
 from lib.bob.platform.data import *
-from lib.bob.platform.google_ads import *
+from packages.google_ads.tools.google_ads import *
 from lib.bob.platform.presentation import *
 from .suggest import *
 from .rules import validate_copy
@@ -347,7 +347,7 @@ def creative_copy_apply(args: argparse.Namespace) -> None:
         print("Aborted — no changes applied.")
         return
 
-    from lib.bob.bid_budget.guards import plan_hash
+    from packages.google_ads.tools.bid_budget.guards import plan_hash
     approved_hash = plan_hash({"customer_id": plan.get("customer_id"), "changes": [
         {key: change.get(key) for key in ("ad_group_id", "asset_id", "current_text", "suggested_text", "field_type", "action")}
         for _, change in actionable]})

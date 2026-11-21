@@ -17,7 +17,7 @@ from typing import Any
 
 from lib.bob.platform.core import *
 from lib.bob.platform.data import *
-from lib.bob.platform.google_ads import *
+from packages.google_ads.tools.google_ads import *
 from lib.bob.platform.presentation import *
 def _lang_canonical(ag_name: str) -> str:
     """Extract canonical language from ad group name (e.g. 'Tenglish' → 'Telugu')."""

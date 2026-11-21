@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from lib.bob.static_banners import analyze
+from packages.google_ads.tools.static_banners import analyze
 
 
 def complete_strategy() -> dict:

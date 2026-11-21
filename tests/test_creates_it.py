@@ -18,8 +18,8 @@ from unittest.mock import patch
 from PIL import Image
 
 from lib.bob.creates_it import adapt, generate
-from lib.bob.performance import aggregate as performance_aggregate
-from lib.bob.static_banners import variants
+from packages.google_ads.tools.performance import aggregate as performance_aggregate
+from packages.google_ads.tools.static_banners import variants
 from lib.bob.platform.core import render_query
 from datetime import date
 

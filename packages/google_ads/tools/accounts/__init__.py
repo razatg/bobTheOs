@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from lib.bob.platform.core import *
-from lib.bob.platform.google_ads import *
+from packages.google_ads.tools.google_ads import *
 from lib.bob.platform.presentation import *
 def setup_write_credentials(args: argparse.Namespace) -> None:
     _install_capability("write")

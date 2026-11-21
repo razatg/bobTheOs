@@ -32,8 +32,8 @@ from pathlib import Path
 # Import the module under test without packaging: lib/datapull.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 import datapull as dp  # noqa: E402
-from lib.bob.performance import fetch as performance_fetch  # noqa: E402
-from lib.bob.performance import validation as performance_validation  # noqa: E402
+from packages.google_ads.tools.performance import fetch as performance_fetch  # noqa: E402
+from packages.google_ads.tools.performance import validation as performance_validation  # noqa: E402
 
 
 class TestConfigurationCheck(unittest.TestCase):
@@ -349,7 +349,7 @@ class TestAggregation(unittest.TestCase):
         self.assertEqual(out[0]["video_id"], "vid-1")
 
     def test_creative_queries_select_asset_content(self):
-        query_root = Path(__file__).resolve().parent.parent / "garf" / "queries"
+        query_root = Path(__file__).resolve().parent.parent / "packages" / "google_ads" / "queries"
         headline = (query_root / "creative_headline_period.sql").read_text()
         description = (query_root / "creative_description_period.sql").read_text()
         video = (query_root / "creative_video_period.sql").read_text()

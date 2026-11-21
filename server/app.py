@@ -585,7 +585,7 @@ def prepare_conversation_runtime(workspace_id: str):
 
     garf_workspace = workspace / 'garf'
     garf_workspace.mkdir(parents=True, exist_ok=True)
-    queries_source = ROOT / 'garf' / 'queries'
+    queries_source = ROOT / 'packages' / 'google_ads' / 'queries'
     if queries_source.exists():
         _replace_runtime_copy(garf_workspace / 'queries', queries_source)
     _safe_link(garf_workspace / 'outputs', state_root / 'garf' / 'outputs')

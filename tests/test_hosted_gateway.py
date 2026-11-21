@@ -729,7 +729,7 @@ class GatewayTests(unittest.TestCase):
         # prove that stale writable-to-read-only symlinks are replaced.
         (workspace / '.agents').symlink_to(app_module.ROOT / '.agents', target_is_directory=True)
         (workspace / 'bob').symlink_to(app_module.ROOT / 'bob')
-        (workspace / 'garf' / 'queries').symlink_to(app_module.ROOT / 'garf' / 'queries', target_is_directory=True)
+        (workspace / 'garf' / 'queries').symlink_to(app_module.ROOT / 'packages' / 'google_ads' / 'queries', target_is_directory=True)
 
         with patch.object(app_module, 'STATE_ROOT', runtime_root):
             prepared, state_root = app_module.prepare_conversation_runtime('sandbox-safe')

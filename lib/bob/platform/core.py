@@ -50,7 +50,7 @@ ACCOUNTS_REGISTRY = BOB_DIR / "accounts.json"
 VENV_DIR = ROOT / ".venv"
 UV_RUNTIME_DIR = ROOT / "runtime" / "uv"
 UV_BINARY = UV_RUNTIME_DIR / ("uv.exe" if os.name == "nt" else "uv")
-QUERIES_DIR = ROOT / "garf" / "queries"
+QUERIES_DIR = ROOT / "packages" / "google_ads" / "queries"
 RAW_DIR = STATE_ROOT / "garf" / "outputs" / "raw"
 PROCESSED_DIR = STATE_ROOT / "data" / "processed"
 REPORTS_DIR = STATE_ROOT / "validation" / "reports"
