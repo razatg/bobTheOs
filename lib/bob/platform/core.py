@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from .dates import (
+from kernel.dates import (
     bid_budget_week_windows,
     iso_week_to_dates,
     last_complete_iso_week,
@@ -33,7 +33,7 @@ from .dates import (
     split_date_range,
     today,
 )
-from .errors import die
+from kernel.errors import die
 from .metrics import derive_metrics as _derive_metrics, format_float, number, ratio
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]

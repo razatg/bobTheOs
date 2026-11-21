@@ -8,10 +8,10 @@ from pathlib import Path
 
 from lib.bob.bid_budget.guards import CampaignState, plan_hash, validate_plan
 from lib.bob.creative_copy.rules import validate_copy
-from lib.bob.decisions import records
-from lib.bob.decisions.evidence import read
-from lib.bob.decisions.review import review
-from lib.bob.search import search
+from kernel.memory.decisions import records
+from kernel.memory.decisions.evidence import read
+from kernel.memory.decisions.review import review
+from kernel.memory.search import search
 
 
 class EvidenceFlowTests(unittest.TestCase):

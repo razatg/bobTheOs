@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from lib.bob.platform.core import *
-from lib.bob.platform.dates import *
+from kernel.dates import *
 def _manifest_pull_status(customer_id: str, query_filter: str, start_filter: dt.date | None, end_filter: dt.date | None) -> list[dict[str, Any]]:
     """Return compact matching pull history without exposing raw JSONL records."""
     matches: list[dict[str, Any]] = []

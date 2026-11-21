@@ -43,8 +43,10 @@ def preserve(root: Path, account: str, source: str, operation: dict) -> dict:
         if temporary:
             temporary.unlink(missing_ok=True)
     code = hashlib.sha256()
-    for module in sorted(Path(__file__).resolve().parents[1].rglob('*.py')):
-        code.update(str(module.relative_to(Path(__file__).resolve().parents[1])).encode())
+    repo = Path(__file__).resolve().parents[3]
+    modules = [m for folder in ("lib", "kernel", "packages") for m in (repo / folder).rglob("*.py")]
+    for module in sorted(modules):
+        code.update(str(module.relative_to(repo)).encode())
         code.update(module.read_bytes())
     return {"sha256": digest, "source": source, "operation": operation,
             "bytes": len(data), "code_version": os.getenv("BOB_RELEASE_SHA") or code.hexdigest()}

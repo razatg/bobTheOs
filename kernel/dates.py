@@ -7,7 +7,7 @@ import datetime as dt
 import os
 import re
 
-from .errors import die
+from kernel.errors import die
 
 
 DEFAULT_GRANULAR_QUERY_MAX_DAYS = 7

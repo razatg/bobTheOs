@@ -18,7 +18,7 @@ from lib.bob.performance.adhoc import (
 )
 from lib.bob.performance.adhoc_data import prepare_dataset, publish_result
 from lib.bob.performance.exploration import materialize_sources, verify_exploration
-from lib.bob.platform.dates import resolve_period_dates
+from kernel.dates import resolve_period_dates
 from server.schedule_tools import with_schedule_tools
 
 
@@ -185,7 +185,7 @@ def bob_record_decision(decision: dict[str, object], result_handles: list[str]) 
     from dataclasses import asdict
     from lib.bob.performance.adhoc_data import selected_account
     from lib.bob.platform.core import STATE_ROOT
-    from lib.bob.decisions.records import record
+    from kernel.memory.decisions.records import record
     account, profile = selected_account()
     decision = dict(decision)
     decision.setdefault('goals', profile.get('goals', {}))

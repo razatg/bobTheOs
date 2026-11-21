@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from lib.bob.decisions.records import database
+from kernel.memory.decisions.records import database
 
 
 def skills_search(root: Path, query: str = "") -> list[dict]:
@@ -27,7 +27,7 @@ def skills_search(root: Path, query: str = "") -> list[dict]:
 
 def search(root: Path, account: str, query: str, *, kind: str = "", since: str = "",
            limit: int = 10) -> list[dict]:
-    from lib.bob.decisions.evidence import account_dir
+    from kernel.memory.decisions.evidence import account_dir
     account_dir(root, account)  # Validate the account before using it in paths.
     terms = re.findall(r"\w+", query, re.UNICODE)
     if not terms:

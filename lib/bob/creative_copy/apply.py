@@ -355,7 +355,7 @@ def creative_copy_apply(args: argparse.Namespace) -> None:
     if str(plan.get("customer_id", "")).replace("-", "") != str(selected_profile.get("google_ads_customer_id", "")).replace("-", ""):
         die("creative plan is outside the selected account")
     if plan.get("decision_id"):
-        from lib.bob.decisions.records import get, update
+        from kernel.memory.decisions.records import get, update
         get(STATE_ROOT, str(plan["customer_id"]).replace("-", ""), plan["decision_id"])
 
     try:

@@ -573,7 +573,7 @@ def bid_budget_apply(args: argparse.Namespace) -> None:
             print(f"HELD {change.get('campaign_name', cid)} ({cid}): {'; '.join(denied[cid].reasons)}")
     results = list(receipts.values())
     if plan.get("decision_id"):
-        from lib.bob.decisions.records import get, update
+        from kernel.memory.decisions.records import get, update
         get(STATE_ROOT, customer_id, plan["decision_id"])
         update(STATE_ROOT, customer_id, plan["decision_id"], "human",
                {"response": "approved", "plan_hash": approved_hash, "at": dt.datetime.now(dt.timezone.utc).isoformat()})

@@ -21,7 +21,7 @@ from lib.bob.performance.adhoc import (
 
 class QueryCompatibilityTests(unittest.TestCase):
     def test_literal_date_works_through_cli_and_registered_resolver(self):
-        from lib.bob.platform.dates import resolve_period_dates
+        from kernel.dates import resolve_period_dates
         from lib.bob.mcp.server import bob_resolve_dates
         day = dt.date(2026, 11, 18)
         self.assertEqual(resolve_period_dates('2026-11-18'), [(day, day)])

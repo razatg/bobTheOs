@@ -313,7 +313,7 @@ def static_variants_apply(args: argparse.Namespace) -> None:
     if str(source_manifest.get("customer_id", "")).replace("-", "") != customer_id:
         die("static source manifest belongs to a different account")
     if plan.get("decision_id"):
-        from lib.bob.decisions.records import get, update
+        from kernel.memory.decisions.records import get, update
         get(STATE_ROOT, customer_id, plan["decision_id"])
 
     prepared: list[dict[str, Any]] = []

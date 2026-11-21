@@ -886,7 +886,7 @@ def create_video(args: Any, caller: Callable[..., tuple[bytes, str, str]] = _cal
     if saved_decision and saved_decision != decision_id:
         die("video revision cannot change its linked decision")
     if decision_id:
-        from lib.bob.decisions.records import get
+        from kernel.memory.decisions.records import get
         get(STATE_ROOT, customer_id, str(decision_id))
     stage = str(brief.get("stage") or "storyboard")
     if stage == "storyboard":

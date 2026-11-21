@@ -9,12 +9,12 @@ import json
 from pathlib import Path
 
 from lib.bob.platform import core
-from lib.bob.platform.dates import resolve_period_dates, today
+from kernel.dates import resolve_period_dates, today
 from lib.bob.performance.adhoc import AnalysisError, catalog
 from lib.bob.performance.adhoc_data import prepare_dataset, selected_account
 from lib.bob.performance.checks import evidence_status
-from lib.bob.decisions import records
-from lib.bob.search import search, skills_search
+from kernel.memory.decisions import records
+from kernel.memory.search import search, skills_search
 from lib.bob.platform.presentation import _aggregate_period_rows, _build_comparison_rows
 from lib.bob.platform.metrics import derive_metrics, number
 from lib.bob.performance.creatives import creative_baseline
@@ -155,7 +155,7 @@ def _decision(args, account):
             path.write_text(yaml.safe_dump(plan, sort_keys=False, allow_unicode=True))
             return {"decision_id": args.id, "linked_plan": str(path)}
         return records.update(core.STATE_ROOT, account, args.id, "execution", json.loads(Path(args.input).read_text()))
-    from lib.bob.decisions.review import review
+    from kernel.memory.decisions.review import review
     return review(core.STATE_ROOT, account, args.id, args.source, on_date=today(),
                   maturity_days=args.maturity_days, confounders=args.confounder)
 

@@ -14,8 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 import datapull as dp  # noqa: E402
-from lib.bob.platform import dates, metrics  # noqa: E402
-from lib.bob.platform.errors import die  # noqa: E402
+from kernel import dates  # noqa: E402
+from lib.bob.platform import metrics  # noqa: E402
+from kernel.errors import die  # noqa: E402
 
 
 class PlatformCompatibilityTests(unittest.TestCase):

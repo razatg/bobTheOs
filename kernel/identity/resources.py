@@ -1,4 +1,4 @@
-"""Resources a package exposes (e.g. "IRF – Rapido") and per-user grants on them.
+"""Resources a package exposes (e.g. "Funnel – India") and per-user grants on them.
 
 Google Ads accounts still live in `client_accounts` until the Google Ads package moves (B1).
 """
