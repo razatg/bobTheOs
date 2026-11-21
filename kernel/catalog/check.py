@@ -17,7 +17,9 @@ SECRET_PATTERNS = (
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\b1//0[0-9A-Za-z_\-]{20,}"),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),
-    re.compile(r"\b(developer_token|client_secret|refresh_token|api_key|password)\b\s*[:=]\s*['\"]?[A-Za-z0-9_\-/+]{12,}",
+    # A quoted value, or an unquoted one mixing lowercase letters and digits (not a PLACEHOLDER or a name).
+    re.compile(r"\b(developer_token|client_secret|refresh_token|api_key|password)\b[ \t]*[:=][ \t]*"
+               r"(['\"][A-Za-z0-9_\-/+.]{12,}['\"]|(?=[A-Za-z0-9_\-/+.]*[0-9])(?=[A-Za-z0-9_\-/+.]*[a-z])[A-Za-z0-9_\-/+.]{16,})",
                re.IGNORECASE),
 )
 SCRIPT_MENTION = re.compile(r"\btools/[\w\-]+\.py\b")
@@ -29,10 +31,12 @@ class Finding:
     message: str
 
 
-def check_package(package_dir: Path, manifest: PackageManifest, *, uploaded: bool) -> list[Finding]:
+def check_package(package_dir: Path, manifest: PackageManifest, *, uploaded: bool,
+                  cli_commands: set[str] | None = None) -> list[Finding]:
+    """`cli_commands`: the `./bob` subcommands an engineered package may declare as `bob <name>`."""
     findings: list[Finding] = []
     findings += _check_capabilities(manifest, uploaded)
-    findings += _check_commands(package_dir, manifest)
+    findings += _check_commands(package_dir, manifest, None if uploaded else cli_commands)
     findings += _check_skills(package_dir)
     findings += _check_unused_inputs(manifest)
     findings += _check_mentions(package_dir, manifest)
@@ -68,13 +72,17 @@ def _check_capabilities(manifest: PackageManifest, uploaded: bool) -> list[Findi
     return findings
 
 
-def _check_commands(package_dir: Path, manifest: PackageManifest) -> list[Finding]:
+def _check_commands(package_dir: Path, manifest: PackageManifest, cli_commands: set[str] | None) -> list[Finding]:
     findings = []
     root = package_dir.resolve()
     for name, template in manifest.commands.items():
         if SHELL_CHARACTERS & set(template.replace("{", "").replace("}", "")):
             findings.append(Finding("error", f"Command '{name}' contains shell symbols (; | & ` $ < >). "
                                              "A command runs one Python script with its arguments only."))
+            continue
+        if cli_commands is not None and template.startswith("bob "):
+            if template.split()[1] not in cli_commands:
+                findings.append(Finding("error", f"Command '{name}' runs ./bob {template.split()[1]}, which does not exist"))
             continue
         script = command_script(template)
         if not script:

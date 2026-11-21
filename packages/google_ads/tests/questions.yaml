@@ -1,0 +1,9 @@
+# The five standard questions (docs/rebuild-plan-changed.md). Expected facts are recorded from a
+# reference run on real account data before they are enforced; until then they are asked in chat
+# and the answers compared with BobFrmMktg by a person.
+questions:
+  - question: Performance deteriorated; what should we do?
+  - question: CPI is up. Is it bids and budgets or the creative mix?
+  - question: Which text ads need changes based on performance?
+  - question: We want more volume but a lower CPI. What should we prioritise?
+  - question: Should we wait before changing anything (immature conversions, learning, a recent change)?

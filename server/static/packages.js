@@ -82,7 +82,7 @@
   async function refresh() {
     if (!clientId) return;
     const packages = await call(`/api/admin/clients/${clientId}/packages`);
-    $('#pkg-list').innerHTML = packages.length ? packages.map((p) => `<button data-pkg="${esc(p.id)}">${esc(p.name)} v${p.version} <span class="pill ${esc(p.status)}">${esc(p.status)}</span></button>`).join('') : '<div class="admin-note">No packages yet.</div>';
+    $('#pkg-list').innerHTML = packages.length ? packages.map((p) => `<button data-pkg="${esc(p.id)}">${esc(p.name)} v${p.version} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${p.origin === 'built-in' ? ' <span class="pill">built-in</span>' : ''}</button>`).join('') : '<div class="admin-note">No packages yet.</div>';
     $('#pkg-list').querySelectorAll('[data-pkg]').forEach((b) => { b.onclick = () => { selectedPackage = b.dataset.pkg; renderPackage(packages.find((p) => p.id === selectedPackage)); }; });
     renderPackage(packages.find((p) => p.id === selectedPackage));
     await renderResources();
@@ -99,19 +99,20 @@
     const results = p.test?.results ? p.test.results.map((r) => `<p>${esc(r.command)}: ${r.exit_code === 0 ? 'OK' : `<span class="error">failed (exit ${r.exit_code})</span>`}</p><pre>${esc((r.output || '').slice(0, 1500))}${r.error ? '\n' + esc(r.error.slice(-1500)) : ''}</pre>`).join('') : '<p class="admin-note">Not tested yet.</p>';
     const libraries = p.environment?.installed ? Object.entries(p.environment.installed).map(([k, v]) => `${k} ${v}`).join(', ') : (s?.python || []).join(', ');
     target.innerHTML = `
-      <section><h3>${esc(p.name)} v${p.version} <span class="pill ${esc(p.status)}">${esc(p.status)}</span></h3>${list(p.notes)}
+      <section><h3>${esc(p.name)} v${p.version} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${p.origin === 'built-in' ? ' <span class="pill">built-in</span>' : ''}</h3>${list(p.notes)}
         <h4>WHAT IT IS FOR</h4><p>${esc(s?.use_when || 'The manifest has errors; fix it below.')}</p>
         <h4>CHECKS</h4>${findings}
-        <h4>FILES</h4><div class="pkg-row" style="align-items:start"><div><strong>Kept</strong>${list(p.files.kept)}</div><div><strong>Ignored</strong>${list(p.files.ignored)}</div><div><strong>Data offered as inputs</strong>${list(p.files.inputs)}</div></div>
+        ${p.origin === 'built-in' ? '' : `<h4>FILES</h4><div class="pkg-row" style="align-items:start"><div><strong>Kept</strong>${list(p.files.kept)}</div><div><strong>Ignored</strong>${list(p.files.ignored)}</div><div><strong>Data offered as inputs</strong>${list(p.files.inputs)}</div></div>`}
         <h4>COMMANDS</h4>${s ? list(Object.entries(s.commands).map(([k, v]) => `${k}: ${v}`)) : ''}
         <h4>LIBRARIES</h4><p>${esc(libraries || 'None')}</p>
-        <h4>TEST INPUTS</h4><table><tr><th>Input</th><th>Description</th><th>Test file</th><th>Replace</th></tr>${inputs}</table>
+        ${p.origin === 'built-in' ? '' : `<h4>TEST INPUTS</h4><table><tr><th>Input</th><th>Description</th><th>Test file</th><th>Replace</th></tr>${inputs}</table>`}
         <h4>PACKAGE.YAML</h4><textarea id="pkg-manifest" ${p.status === 'live' ? 'readonly' : ''}>${esc(p.manifest_yaml)}</textarea>
         <h4>TEST QUESTIONS (one per line; ask them in chat once live)</h4><textarea id="pkg-questions" class="short" ${p.status === 'live' ? 'readonly' : ''}>${esc(p.questions.join('\n'))}</textarea>
         <div class="pkg-row">${p.status !== 'live' ? '<button id="pkg-save">SAVE</button>' : ''}
           ${p.can_test ? '<button id="pkg-test">RUN TEST</button>' : ''}
           ${p.status === 'tested' ? '<button id="pkg-publish">GO LIVE</button>' : ''}</div>
-        <h4>TEST RESULTS</h4>${results}</section>`;
+        ${p.origin === 'built-in' ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>`;
+    if (p.origin === 'built-in') return;
     const base = `/api/admin/clients/${clientId}/packages/${p.id}`;
     $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved.', () => call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } })));
     $('#pkg-test') && ($('#pkg-test').onclick = () => { status('Installing libraries and running every command on the test inputs…'); act('Test finished.', () => call(`${base}/test`, { method: 'POST' })); });
@@ -134,7 +135,9 @@
       const access = data.members.length ? data.members.map((m) => `<div>${esc(m.email_or_identifier)} <select data-grant="${esc(r.id)}" data-user="${esc(m.id)}">${['none', 'read', 'read_write'].map((v) => `<option ${(r.grants[m.id] || 'none') === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>`).join('') : '<span class="admin-note">Add users to this client first (CLIENTS → USERS & ACCESS).</span>';
       return `<tr><td><strong>${esc(r.name)}</strong><br><span class="admin-note">${esc(r.package_name)}</span></td><td>${inputs}</td><td>${access}</td></tr>`;
     }).join('');
-    target.innerHTML = create + (rows ? `<table><tr><th>Resource</th><th>Data</th><th>Who can use it</th></tr>${rows}</table>` : '<p class="admin-note">No resources yet.</p>');
+    const builtin = (data.builtin_resources || []).map((r) => `<tr><td><strong>${esc(r.name)}</strong><br><span class="admin-note">${esc(r.package_name)} · ${esc(r.detail)}</span></td><td>Google Ads connection</td><td><span class="admin-note">Managed under CLIENTS → USERS & ACCESS</span></td></tr>`).join('');
+    const allRows = builtin + rows;
+    target.innerHTML = create + (allRows ? `<table><tr><th>Resource</th><th>Data</th><th>Who can use it</th></tr>${allRows}</table>` : '<p class="admin-note">No resources yet.</p>');
     $('#res-create') && ($('#res-create').onclick = () => act('Resource created.', () => call(`/api/admin/clients/${clientId}/resources`, { method: 'POST', json: { package_name: $('#res-package').value, name: $('#res-name').value } })));
     target.querySelectorAll('[data-input]').forEach((input) => { input.onchange = () => act('Data uploaded.', () => upload(`/api/admin/clients/${clientId}/resources/${input.dataset.res}/inputs/${input.dataset.input}`, input.files[0])); });
     target.querySelectorAll('[data-grant]').forEach((select) => {

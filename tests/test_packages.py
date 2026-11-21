@@ -207,6 +207,14 @@ class DraftAndCheckTests(unittest.TestCase):
                 manifest = parse_manifest({**self.draft.manifest, "commands": {"x": template}})
                 self.assertTrue(has_errors(check_package(self.pkg, manifest, uploaded=True)))
 
+    def test_bob_commands_only_for_engineered_packages_and_only_if_they_exist(self):
+        manifest = parse_manifest({**self.draft.manifest, "commands": {"f": "bob fetch", "g": "bob nope"}})
+        uploaded = [f.message for f in check_package(self.pkg, manifest, uploaded=True) if f.level == "error"]
+        self.assertTrue(any("must look like: python tools" in m for m in uploaded))
+        engineered = [f.message for f in check_package(self.pkg, manifest, uploaded=False, cli_commands={"fetch"})
+                      if f.level == "error"]
+        self.assertEqual(engineered, ["Command 'g' runs ./bob nope, which does not exist"])
+
     def test_skill_description_and_secrets(self):
         (self.pkg / "skills" / "sales-review" / "SKILL.md").write_text("no frontmatter\n")
         (self.pkg / "tools" / "config.py").write_text("refresh_token = '1//0abcdefghijklmnopqrstuvwxyz'\n")
@@ -507,6 +515,26 @@ class GatewayPackageTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(run_package_command(argparse.Namespace(list=False, package_name="other",
                                                                     package_command="summarise", args=[])), 2)
+
+    def test_google_ads_ships_as_a_live_built_in_package_and_its_name_is_reserved(self):
+        csrf, client_id = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        listed = self.client.get(f"/api/admin/clients/{client_id}/packages", headers=h).json()
+        google = next(p for p in listed if p["name"] == "google-ads")
+        self.assertEqual((google["status"], google["origin"], google["can_test"]), ("live", "built-in", False))
+        self.assertEqual([f for f in google["findings"] if f["level"] == "error"], [])
+        self.assertIn("bid-budget", " ".join(google["notes"]))
+        self.assertEqual(len(google["questions"]), 5)
+        files = sales_files()
+        files["sales/package.yaml"] = ("name: google-ads\nuse_when: x\ninputs:\n  - name: raw\ncommands:\n"
+                                       "  summarise: python tools/summarise.py --raw {inputs.raw} --out {data}/processed\n")
+        archive = make_zip(Path(self.tmp.name) / "clash.zip", files)
+        pkg = self.client.post(f"/api/admin/clients/{client_id}/packages?filename=c.zip", headers=h,
+                               content=archive.read_bytes()).json()
+        self.assertEqual(self.client.post(f"/api/admin/clients/{client_id}/packages/{pkg['id']}/test", headers=h).json()["status"], "tested")
+        refused = self.client.post(f"/api/admin/clients/{client_id}/packages/{pkg['id']}/publish", headers=h)
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("ships with Bob", refused.json()["detail"])
 
     def test_members_cannot_use_package_admin_routes(self):
         csrf, client_id = self.admin()

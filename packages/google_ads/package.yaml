@@ -1,0 +1,40 @@
+name: google-ads
+version: 1
+owner: engineering
+use_when: >-
+  Google Ads app-campaign performance: period comparisons, delta diagnosis, campaign segments,
+  creative underperformance, change history, bid and budget recommendations, and replacing
+  low-performing text and static assets.
+writes: bid-budget, creative-copy, static-banners
+connection: google-ads-oauth
+python: [garf-executors, garf-google-ads, google-ads]
+proposals: [bid-budget, creative-copy, static-banners]
+inputs: []
+commands:
+  brief: bob brief
+  fetch: bob fetch
+  bootstrap: bob bootstrap
+  aggregate: bob aggregate
+  data-manifest: bob data-manifest
+  compare-weeks: bob compare-weeks
+  compare-months: bob compare-months
+  slice-campaigns: bob slice-campaigns
+  slice-creatives: bob slice-creatives
+  validate-manual: bob validate-manual
+  check-config: bob check-config
+  bid-budget-recommend: bob bid-budget-recommend
+  bid-budget-propose: bob bid-budget-propose
+  bid-budget-validate: bob bid-budget-validate
+  bid-budget-apply: bob bid-budget-apply
+  bid-budget-retrospective: bob bid-budget-retrospective
+  suggest-creative-copy: bob suggest-creative-copy
+  creative-copy-propose: bob creative-copy-propose
+  creative-copy-apply: bob creative-copy-apply
+  suggest-static-banners: bob suggest-static-banners
+  suggest-static-variants: bob suggest-static-variants
+  static-variants-apply: bob static-variants-apply
+  onboard: bob onboard
+  switch-account: bob switch-account
+  list-accounts: bob list-accounts
+  repair-setup: bob repair-setup
+  setup-write-credentials: bob setup-write-credentials

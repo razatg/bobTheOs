@@ -13,7 +13,7 @@ def package_prompt(prompt: str, *, resource_name: str, package_name: str, use_wh
         "Answer questions about this resource and its data. If the user asks for unrelated general "
         f"knowledge, reply with {off_scope_sentinel} followed by one short sentence refusing as out of scope.\n\n"
         "Follow AGENTS.md. Use the package skill and run its scripts only through ./bob run. Every number "
-        "you report must come from a command you ran. Scheduling and Google Ads are not available in this "
+        "you report must come from a command you ran. Scheduling and other packages are not available in this "
         "conversation.\n\n"
         f"Permission on this resource: {permission}. This package can only read data.\n\n"
         + continuity + media_instruction

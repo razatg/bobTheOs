@@ -1,6 +1,6 @@
 """Resources a package exposes (e.g. "Funnel – India") and per-user grants on them.
 
-Google Ads accounts still live in `client_accounts` until the Google Ads package moves (B1).
+Google Ads accounts still live in `client_accounts`; they appear here as resources of the built-in package.
 """
 
 from __future__ import annotations

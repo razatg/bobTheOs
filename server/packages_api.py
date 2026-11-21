@@ -11,7 +11,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from kernel.catalog.check import has_errors
+from kernel.catalog.builtin import BuiltinPackage, builtin_packages
+from kernel.catalog.check import check_package, has_errors
 from kernel.catalog.manifest import ManifestError
 from kernel.catalog.registry import LifecycleError, PackageRecord, PackageRegistry, copy_input
 from kernel.catalog.upload import UploadError
@@ -104,11 +105,43 @@ def _lifecycle(call):
         raise HTTPException(400, str(exc)) from exc
 
 
+def cli_commands() -> set[str]:
+    import argparse
+
+    from lib.bob.cli import build_parser
+
+    actions = [a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)]
+    return set(actions[0].choices) if actions else set()
+
+
+def builtin_payload(package: BuiltinPackage) -> dict[str, object]:
+    """A package that ships with Bob: engineered and reviewed, live for every client, not editable here."""
+    manifest = package.manifest()
+    findings = check_package(package.folder, manifest, uploaded=False, cli_commands=cli_commands())
+    notes = ["Ships with Bob's code; engineered and reviewed, so it is not edited here."]
+    if manifest.connection:
+        notes.append(f"Connection: {manifest.connection} (set up under CLIENTS and GOOGLE ADS APP).")
+    if manifest.proposals:
+        notes.append("Can change things after explicit approval: " + ", ".join(manifest.proposals) + ".")
+    return {
+        "id": f"builtin:{manifest.name}", "name": manifest.name, "version": manifest.version, "status": "live",
+        "origin": "built-in", "manifest_yaml": package.manifest_yaml,
+        "summary": {"use_when": manifest.use_when, "inputs": [asdict(i) for i in manifest.inputs],
+                    "commands": manifest.commands, "python": list(manifest.python)},
+        "files": {"kept": [], "ignored": [], "inputs": []}, "notes": notes, "questions": package.questions,
+        "test": {}, "environment": {}, "findings": [asdict(f) for f in findings], "can_test": False,
+        "sample_inputs": [],
+    }
+
+
 @router.get("/api/admin/clients/{client_id}/packages")
 async def list_packages(client_id: str, request: Request):
     await admin_for(request, client_id)
     reg = registry(request)
-    return [package_payload(reg, record) for record in reg.list(client_id)]
+    from server import app as gateway
+
+    built_in = [builtin_payload(p) for p in builtin_packages(gateway.ROOT / "packages")]
+    return built_in + [package_payload(reg, record) for record in reg.list(client_id)]
 
 
 @router.post("/api/admin/clients/{client_id}/packages")
@@ -165,6 +198,11 @@ async def test_package(client_id: str, package_id: str, request: Request):
 async def publish_package(client_id: str, package_id: str, request: Request):
     await admin_for(request, client_id)
     reg = registry(request)
+    from server import app as gateway
+
+    name = _lifecycle(lambda: reg.get(client_id, package_id)).name
+    if name in {p.manifest().name for p in builtin_packages(gateway.ROOT / "packages")}:
+        raise HTTPException(400, f"'{name}' is the name of a package that ships with Bob; rename it in package.yaml")
     return package_payload(reg, _lifecycle(lambda: reg.publish(client_id, package_id)))
 
 
@@ -187,8 +225,12 @@ async def list_client_resources(client_id: str, request: Request):
         (client_id,))]
     live = [{"name": r.name, "version": r.version, "inputs": [i.name for i in r.manifest().inputs]}
             for r in registry(request).list(client_id) if r.status == "live"]
+    google_accounts = [{"name": row["account_name"] or row["customer_id"], "package_name": "google-ads",
+                        "detail": row["customer_id"]} for row in store.all(
+        "SELECT account_name, customer_id FROM client_accounts WHERE client_instance_id=? AND is_active=1 "
+        "ORDER BY account_name", (client_id,))]
     return {"resources": [resource_payload(store, r) for r in res.list_resources(store, client_id)],
-            "members": members, "live_packages": live}
+            "members": members, "live_packages": live, "builtin_resources": google_accounts}
 
 
 @router.post("/api/admin/clients/{client_id}/resources")
