@@ -1,0 +1,269 @@
+"""Package lifecycle per org: upload (draft) → tested → live.
+
+Packages are stored as folders on the state volume; their records live in the metadata database.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Protocol
+
+from kernel.catalog.check import Finding, check_package, has_errors
+from kernel.catalog.deps import DependencyError, Installer, ensure_environment
+from kernel.catalog.draft import draft_inputs, draft_package
+from kernel.catalog.manifest import ManifestError, PackageManifest, dump_manifest, load_manifest_text
+from kernel.catalog.upload import clean_archive
+from kernel.runtime.run import ResourcePaths, RunResult, run_command
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS packages (
+  id TEXT PRIMARY KEY, client_instance_id TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft', origin TEXT NOT NULL DEFAULT 'uploaded',
+  manifest_yaml TEXT NOT NULL, files_json TEXT NOT NULL DEFAULT '{}', notes_json TEXT NOT NULL DEFAULT '[]',
+  questions_json TEXT NOT NULL DEFAULT '[]', test_json TEXT NOT NULL DEFAULT '{}',
+  environment_json TEXT NOT NULL DEFAULT '{}', uploaded_by TEXT NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
+);
+"""
+STATUSES = ("draft", "tested", "live")
+
+
+class Store(Protocol):
+    def one(self, sql: str, args: tuple = ()) -> object: ...
+    def all(self, sql: str, args: tuple = ()) -> list: ...
+    def run(self, sql: str, args: tuple = ()) -> object: ...
+
+
+class LifecycleError(ValueError):
+    """The requested step is not allowed in the package's current state."""
+
+
+@dataclass(frozen=True)
+class PackageRecord:
+    id: str
+    client_instance_id: str
+    name: str
+    version: int
+    status: str
+    manifest_yaml: str
+    files: dict[str, list[str]]
+    notes: list[str]
+    questions: list[str]
+    test: dict[str, object]
+    environment: dict[str, object]
+
+    def manifest(self) -> PackageManifest:
+        return load_manifest_text(self.manifest_yaml)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class PackageRegistry:
+    def __init__(self, store: Store, root: Path, installer: Installer | None = None, sandbox: str = "process"):
+        self.store = store
+        self.root = root
+        self.installer = installer
+        self.sandbox = sandbox
+
+    def home(self, package_id: str) -> Path:
+        return self.root / package_id
+
+    def package_dir(self, package_id: str) -> Path:
+        return self.home(package_id) / "package"
+
+    def sample_resource(self, package_id: str) -> ResourcePaths:
+        return ResourcePaths(self.home(package_id) / "sample")
+
+    def upload(self, client_instance_id: str, archive: Path, default_name: str, uploaded_by: str, owner: str) -> PackageRecord:
+        package_id = uuid.uuid4().hex
+        sample = self.sample_resource(package_id)
+        try:
+            cleaned = clean_archive(archive, self.package_dir(package_id), sample.root / "offered")
+            existing = self.package_dir(package_id) / "package.yaml"
+            draft = draft_package(self.package_dir(package_id), list(cleaned.offered_inputs), default_name, owner)
+            manifest_yaml = existing.read_text() if existing.exists() else dump_manifest(draft.manifest)
+            questions = _read_questions(self.package_dir(package_id)) or draft.questions
+            self._place_sample_inputs(package_id, cleaned.offered_inputs, draft.manifest)
+        except Exception:
+            shutil.rmtree(self.home(package_id), ignore_errors=True)
+            raise
+        notes = list(draft.notes)
+        if existing.exists():
+            notes.insert(0, "package.yaml came with the upload")
+        else:
+            notes.insert(0, "package.yaml was missing, so Bob drafted it; please check it")
+        files = {"kept": list(cleaned.kept), "ignored": list(cleaned.ignored), "inputs": list(cleaned.offered_inputs)}
+        version = self._next_version(client_instance_id, _manifest_name(manifest_yaml, default_name))
+        manifest_yaml = _with_version(manifest_yaml, version)
+        now = _now()
+        self.store.run(
+            """INSERT INTO packages (id,client_instance_id,name,version,status,origin,manifest_yaml,files_json,
+               notes_json,questions_json,test_json,environment_json,uploaded_by,created_at,updated_at)
+               VALUES (?,?,?,?,'draft','uploaded',?,?,?,?,'{}','{}',?,?,?)""",
+            (package_id, client_instance_id, _manifest_name(manifest_yaml, default_name), version, manifest_yaml,
+             json.dumps(files), json.dumps(notes), json.dumps(questions), uploaded_by, now, now))
+        return self.get(client_instance_id, package_id)
+
+    def get(self, client_instance_id: str, package_id: str) -> PackageRecord:
+        row = self.store.one("SELECT * FROM packages WHERE id=? AND client_instance_id=?", (package_id, client_instance_id))
+        if not row:
+            raise LifecycleError("package not found")
+        return _record(row)
+
+    def list(self, client_instance_id: str) -> list[PackageRecord]:
+        rows = self.store.all("SELECT * FROM packages WHERE client_instance_id=? ORDER BY name, version DESC",
+                              (client_instance_id,))
+        return [_record(row) for row in rows]
+
+    def live(self, client_instance_id: str, name: str) -> PackageRecord | None:
+        row = self.store.one("SELECT * FROM packages WHERE client_instance_id=? AND name=? AND status='live' "
+                             "ORDER BY version DESC LIMIT 1", (client_instance_id, name))
+        return _record(row) if row else None
+
+    def findings(self, record: PackageRecord) -> list[Finding]:
+        try:
+            manifest = record.manifest()
+        except ManifestError as exc:
+            return [Finding("error", problem) for problem in exc.problems]
+        return check_package(self.package_dir(record.id), manifest, uploaded=True)
+
+    def save_manifest(self, client_instance_id: str, package_id: str, manifest_yaml: str, questions: list[str]) -> PackageRecord:
+        record = self.get(client_instance_id, package_id)
+        if record.status == "live":
+            raise LifecycleError("a live package cannot be edited; upload a new version")
+        name = _manifest_name(manifest_yaml, record.name)
+        self.store.run("""UPDATE packages SET manifest_yaml=?,name=?,questions_json=?,status='draft',test_json='{}',
+                          updated_at=? WHERE id=?""",
+                       (manifest_yaml, name, json.dumps([q.strip() for q in questions if q.strip()]), _now(), package_id))
+        return self.get(client_instance_id, package_id)
+
+    def test(self, client_instance_id: str, package_id: str) -> PackageRecord:
+        """Install declared libraries, then run every command once on the sample inputs."""
+        record = self.get(client_instance_id, package_id)
+        if record.status == "live":
+            raise LifecycleError("this package is already live")
+        findings = self.findings(record)
+        if has_errors(findings):
+            raise LifecycleError("fix the errors before testing: " + "; ".join(f.message for f in findings if f.level == "error"))
+        manifest = record.manifest()
+        try:
+            environment = ensure_environment(self.home(package_id), manifest.python, self.installer)
+        except DependencyError as exc:
+            raise LifecycleError(str(exc)) from exc
+        _make_read_only(self.package_dir(package_id))
+        sample = self.sample_resource(package_id)
+        results = [self._run_sample(manifest, package_id, sample, name, environment.python) for name in manifest.commands]
+        passed = all(result["exit_code"] == 0 for result in results)
+        test = {"passed": passed, "results": results, "at": _now()}
+        env = {"python": environment.python, "installed": environment.installed}
+        self.store.run("UPDATE packages SET status=?,test_json=?,environment_json=?,updated_at=? WHERE id=?",
+                       ("tested" if passed else "draft", json.dumps(test), json.dumps(env), _now(), package_id))
+        return self.get(client_instance_id, package_id)
+
+    def publish(self, client_instance_id: str, package_id: str) -> PackageRecord:
+        record = self.get(client_instance_id, package_id)
+        if record.status != "tested":
+            raise LifecycleError("only a tested package can go live")
+        self.store.run("UPDATE packages SET status='draft',updated_at=? WHERE client_instance_id=? AND name=? "
+                       "AND status='live'", (_now(), client_instance_id, record.name))
+        self.store.run("UPDATE packages SET status='live',updated_at=? WHERE id=?", (_now(), package_id))
+        # The exact manifest conversations run with; `./bob run` reads it from here.
+        (self.home(package_id) / "manifest.yaml").write_text(record.manifest_yaml)
+        return self.get(client_instance_id, package_id)
+
+    def _run_sample(self, manifest: PackageManifest, package_id: str, sample: ResourcePaths, command: str,
+                    python: str) -> dict[str, object]:
+        try:
+            result: RunResult = run_command(manifest, self.package_dir(package_id), sample, command,
+                                            python=python, sandbox=self.sandbox)
+        except Exception as exc:  # report every failure to the admin rather than stopping the test
+            return {"command": command, "exit_code": 1, "output": "", "error": str(exc)}
+        return {"command": command, "exit_code": result.exit_code, "output": result.stdout[-4000:],
+                "error": result.stderr[-4000:], "seconds": result.seconds}
+
+    def _place_sample_inputs(self, package_id: str, offered: tuple[str, ...], manifest: dict[str, object]) -> None:
+        """Put files that came with the upload where the drafted inputs expect them, for the test run."""
+        sample = self.sample_resource(package_id)
+        for relative, (name, _description) in draft_inputs(list(offered)).items():
+            copy_input(sample, name, sample.root / "offered" / relative, relative)
+
+    def set_sample_input(self, client_instance_id: str, package_id: str, name: str, source: Path, filename: str) -> PackageRecord:
+        record = self.get(client_instance_id, package_id)
+        if name not in record.manifest().input_names:
+            raise LifecycleError(f"'{name}' is not an input of this package")
+        copy_input(self.sample_resource(package_id), name, source, filename)
+        return record
+
+    def _next_version(self, client_instance_id: str, name: str) -> int:
+        row = self.store.one("SELECT MAX(version) AS v FROM packages WHERE client_instance_id=? AND name=?",
+                             (client_instance_id, name))
+        latest = row["v"] if row else None
+        return int(latest or 0) + 1
+
+
+def copy_input(resource: ResourcePaths, name: str, source: Path, filename: str) -> Path:
+    folder = resource.inputs / name
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    target = folder / Path(filename).name
+    shutil.copy2(source, target)
+    return target
+
+
+def _make_read_only(package_dir: Path) -> None:
+    for path in package_dir.rglob("*"):
+        if path.is_file():
+            path.chmod(stat.S_IRUSR | stat.S_IRGRP)
+    for path in sorted((p for p in package_dir.rglob("*") if p.is_dir()), reverse=True):
+        path.chmod(stat.S_IRUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP)
+
+
+def _read_questions(package_dir: Path) -> list[str]:
+    import yaml
+
+    path = package_dir / "tests" / "questions.yaml"
+    if not path.exists():
+        return []
+    data = yaml.safe_load(path.read_text()) or []
+    items = data.get("questions", []) if isinstance(data, dict) else data
+    return [str(item.get("question") if isinstance(item, dict) else item).strip() for item in items if item]
+
+
+def _manifest_name(manifest_yaml: str, fallback: str) -> str:
+    import yaml
+
+    try:
+        data = yaml.safe_load(manifest_yaml)
+    except yaml.YAMLError:
+        return fallback
+    name = data.get("name") if isinstance(data, dict) else None
+    return name.strip() if isinstance(name, str) and name.strip() else fallback
+
+
+def _with_version(manifest_yaml: str, version: int) -> str:
+    import yaml
+
+    data = yaml.safe_load(manifest_yaml)
+    if not isinstance(data, dict):
+        return manifest_yaml
+    data["version"] = version
+    return dump_manifest(data)
+
+
+def _record(row) -> PackageRecord:
+    return PackageRecord(
+        id=row["id"], client_instance_id=row["client_instance_id"], name=row["name"], version=row["version"],
+        status=row["status"], manifest_yaml=row["manifest_yaml"], files=json.loads(row["files_json"]),
+        notes=json.loads(row["notes_json"]), questions=json.loads(row["questions_json"]),
+        test=json.loads(row["test_json"]), environment=json.loads(row["environment_json"]),
+    )

@@ -332,6 +332,9 @@ async def lifespan(app):
         app.state.store.close()
 
 app = FastAPI(title='Bob Hosted Gateway', lifespan=lifespan)
+from server.packages_api import router as packages_router
+from server import package_chat
+app.include_router(packages_router)
 app.mount('/static', StaticFiles(directory=str(Path(__file__).with_name('static'))), name='static')
 
 @app.middleware('http')
@@ -1487,7 +1490,13 @@ async def create_conversation(request: Request):
     if not m: raise HTTPException(403,'no client access')
     accounts = permitted_accounts(s, user, m['client_instance_id'])
     account_id = accounts[0]['id'] if accounts else None
-    return create_account_conversation(s, user, m['client_instance_id'], account_id)
+    created = create_account_conversation(s, user, m['client_instance_id'], account_id)
+    packages = [] if accounts else package_chat.picker_entries(s, user, m['client_instance_id'])
+    if packages:
+        resource_id = package_chat.res.parse_picker_id(packages[0]['id'])
+        s.run('UPDATE conversations SET resource_id=? WHERE id=?', (resource_id, created['id']))
+        created['resource_id'] = resource_id
+    return created
 
 def asset_payload(row):
     return {
@@ -1629,16 +1638,29 @@ async def download_asset(asset_id: str, request: Request):
 async def user_accounts(request: Request):
     user=await current_user(request); s=request.app.state.store; client=membership(s,user)
     if not client: raise HTTPException(403,'no client access')
-    return permitted_accounts(s, user, client['client_instance_id'])
+    return permitted_accounts(s, user, client['client_instance_id'])+package_chat.picker_entries(s, user, client['client_instance_id'])
 
 @app.post('/api/conversations/{cid}/account')
 async def select_conversation_account(cid: str, body: AccountSelectIn, request: Request):
     user,row=await conversation(request,cid); s=request.app.state.store
-    account=next((account for account in permitted_accounts(s, user, row['client_instance_id']) if account['id']==body.account_id), None)
-    if not account: raise HTTPException(404,'account not found')
+    resource_id=package_chat.res.parse_picker_id(body.account_id)
+    if resource_id:
+        try: package_chat.permitted_resource(s,user,row['client_instance_id'],resource_id)
+        except package_chat.res.AccessError: raise HTTPException(404,'account not found') from None
+    else:
+        account=next((account for account in permitted_accounts(s, user, row['client_instance_id']) if account['id']==body.account_id), None)
+        if not account: raise HTTPException(404,'account not found')
     active=s.one('SELECT id FROM jobs WHERE conversation_id=? AND status IN ("queued","running") ORDER BY created_at DESC LIMIT 1',(cid,))
     if active:
         raise HTTPException(409,'Bob is still working on this conversation. Stop or wait for the current job before changing accounts.')
+    if resource_id:
+        target=s.one('''SELECT id FROM conversations WHERE user_id=? AND client_instance_id=? AND resource_id=?
+          ORDER BY last_activity_at DESC LIMIT 1''',(user['id'],row['client_instance_id'],resource_id))
+        created=target is None
+        if created:
+            target=create_account_conversation(s,user,row['client_instance_id'],None)
+            s.run('UPDATE conversations SET resource_id=? WHERE id=?',(resource_id,target['id']))
+        return {'ok':True,'account_id':body.account_id,'conversation_id':target['id'],'created':created}
     target=s.one('''SELECT id FROM conversations
       WHERE user_id=? AND client_instance_id=? AND account_id=?
       ORDER BY last_activity_at DESC LIMIT 1''',(user['id'],row['client_instance_id'],body.account_id))
@@ -1680,7 +1702,7 @@ async def conversation_events(cid: str, request: Request):
 @app.post('/api/conversations/{cid}/messages')
 async def message(cid: str, body: MessageIn, request: Request):
     user,row=await conversation(request,cid); s=request.app.state.store; row=dict(row)
-    if not row.get('account_id'):
+    if not row.get('account_id') and not row.get('resource_id'):
         available=permitted_accounts(s,user,row['client_instance_id'])
         if len(available)==1:
             row['account_id']=available[0]['id']
@@ -1690,7 +1712,7 @@ async def message(cid: str, body: MessageIn, request: Request):
         raise HTTPException(409, 'Bob is still working on this conversation. Please wait for the current job or stop it before sending another prompt.')
     assets=validated_message_assets(s,user,row,body.attachment_ids)
     command=schedule_command(body.content)
-    if is_google_setup_request(body.content):
+    if is_google_setup_request(body.content) and not row.get('resource_id'):
         mid,_=insert_user_message(s,cid,body.content,assets)
         reply=hosted_connection_reply(s,user,row['client_instance_id'],f'/?conversation={cid}')
         s.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',(new_id(),cid,'assistant',reply,'completed',now()))
@@ -1835,12 +1857,17 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     schedule_tool = schedule_tool_marker(event)
                     if schedule_tool:
                         handle_schedule_tool_completion(app_instance,jid,schedule_tool)
-                workspace, state_root = prepare_conversation_runtime(row['workspace_id'])
+                package_job = package_chat.prepare_package_job(s,row,STATE_ROOT,ROOT) if row.get('resource_id') else None
+                if package_job:
+                    workspace, state_root = package_job.workspace, package_job.workspace.parent / 'state'
+                    state_root.mkdir(parents=True, exist_ok=True)
+                else:
+                    workspace, state_root = prepare_conversation_runtime(row['workspace_id'])
                 chat_media_root=workspace/'.chat-media'
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
-                runtime_config=None if schedule_action else runtime_google_config(s,row['user_id'],row['client_instance_id'],state_root,row['account_id'])
-                creative_config=None if schedule_action else runtime_creative_config(s,row['client_instance_id'],state_root)
+                runtime_config=None if schedule_action or package_job else runtime_google_config(s,row['user_id'],row['client_instance_id'],state_root,row['account_id'])
+                creative_config=None if schedule_action or package_job else runtime_creative_config(s,row['client_instance_id'],state_root)
                 google_connected = bool(s.one('SELECT id FROM google_ads_connections WHERE user_id=? AND client_instance_id=? AND status="connected"',(row['user_id'],row['client_instance_id'])))
                 environment = {
                     'BOB_STATE_ROOT': str(state_root),
@@ -1856,7 +1883,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     environment['BOB_GOOGLE_ADS_RUNTIME_CONFIG'] = runtime_config
                 if creative_config:
                     environment['BOB_CREATIVE_PROVIDER_CONFIG'] = creative_config
-                environment['BOB_ACCOUNT_PERMISSION'] = account_permission(s, row['user_id'], row['client_instance_id'], row.get('account_id'))
+                environment['BOB_ACCOUNT_PERMISSION'] = package_job.permission if package_job else account_permission(s, row['user_id'], row['client_instance_id'], row.get('account_id'))
+                if package_job: environment.update(package_job.environment)
                 selected_account=s.one('SELECT account_name,customer_id FROM client_accounts WHERE id=? AND client_instance_id=?',(row['account_id'],row['client_instance_id'])) if row.get('account_id') else None
                 if selected_account:
                     environment['BOB_SELECTED_CUSTOMER_ID'] = selected_account['customer_id']
@@ -1873,7 +1901,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 continuity = '' if schedule_action or fresh_start or row['agent_session_id'] else conversation_handoff(s,cid,current['message_id'],selected_account,environment['BOB_ACCOUNT_PERMISSION'])
                 prior_usage = previous_thread_usage(s,cid,jid) if row['agent_session_id'] and not schedule_action else None
                 agent_session_id = None if schedule_action else row['agent_session_id']
-                sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,scope_wrapped_prompt(internal_prompt, selected_account['account_name'] if selected_account else None, environment['BOB_ACCOUNT_PERMISSION'], google_connected, None if agent_session_id else row['client_instance_id'], selected_account['customer_id'] if selected_account else None, continuity, schedule_action, media_instruction),workspace,policy,emit,app_instance.state.cancel.get(jid))
+                sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,package_chat.job_prompt(package_job, internal_prompt, continuity, media_instruction, OFF_SCOPE_SENTINEL) if package_job else scope_wrapped_prompt(internal_prompt, selected_account['account_name'] if selected_account else None, environment['BOB_ACCOUNT_PERMISSION'], google_connected, None if agent_session_id else row['client_instance_id'], selected_account['customer_id'] if selected_account else None, continuity, schedule_action, media_instruction),workspace,policy,emit,app_instance.state.cancel.get(jid))
                 if app_instance.state.cancel.get(jid) and app_instance.state.cancel[jid].is_set():
                     raise asyncio.CancelledError
                 final = final or 'No final response returned.'
@@ -2066,8 +2094,9 @@ async def agent_info(request: Request):
     client = membership(request.app.state.store, user)
     client_row = request.app.state.store.one('SELECT display_name FROM client_instances WHERE id=?', (client['client_instance_id'],)) if client else None
     conversation_id=request.query_params.get('conversation_id')
-    conversation_row=request.app.state.store.one('SELECT account_id FROM conversations WHERE id=? AND user_id=?',(conversation_id,user['id'])) if conversation_id else None
-    account = active_account(request.app.state.store, client['client_instance_id'], conversation_row['account_id'] if conversation_row else None) if client else None
+    conversation_row=request.app.state.store.one('SELECT account_id,resource_id FROM conversations WHERE id=? AND user_id=?',(conversation_id,user['id'])) if conversation_id else None
+    resource_name = package_chat.resource_label(request.app.state.store, client['client_instance_id'], conversation_row['resource_id']) if client and conversation_row else None
+    account = {'account_name': resource_name} if resource_name else active_account(request.app.state.store, client['client_instance_id'], conversation_row['account_id'] if conversation_row else None) if client else None
     configured_model = client_codex_model(request.app.state.store, client['client_instance_id']) if client else ''
     configured_model = configured_model or default_codex_model()
     return {

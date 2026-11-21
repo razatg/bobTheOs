@@ -5,7 +5,7 @@ services:
     mem_limit: 3g
     env_file:
       - .env
-    ports: ["8000:8000"]
+    ports: ["${BOB_PORT:-8000}:8000"]
     environment:
       ADMIN_IDENTIFIER: ${ADMIN_IDENTIFIER:-superadmin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-BobAdmin-2026!}

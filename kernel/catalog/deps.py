@@ -1,0 +1,79 @@
+"""Give a package the Python libraries it declares, without changing Bob's own environment.
+
+Libraries Bob already has are reused read-only. Missing ones are installed into a per-package
+environment once, at test time, and their exact versions are recorded.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+import sysconfig
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+from kernel.catalog.draft import IMPORT_TO_PIP
+
+PIP_TO_IMPORT = {pip: module for module, pip in IMPORT_TO_PIP.items()}
+INSTALL_TIMEOUT_SECONDS = 600
+
+
+class DependencyError(RuntimeError):
+    """Declared libraries could not be installed."""
+
+
+@dataclass(frozen=True)
+class PackageEnvironment:
+    python: str
+    installed: dict[str, str]  # library -> exact version
+
+
+Installer = Callable[[Path, list[str]], None]
+
+
+def missing_libraries(declared: tuple[str, ...]) -> list[str]:
+    return [name for name in declared if importlib.util.find_spec(PIP_TO_IMPORT.get(name, name)) is None]
+
+
+def ensure_environment(package_home: Path, declared: tuple[str, ...], installer: Installer | None = None) -> PackageEnvironment:
+    missing = missing_libraries(declared)
+    if not missing:
+        return PackageEnvironment(python=sys.executable, installed=_versions(sys.executable, list(declared)))
+    venv = package_home / ".venv"
+    python = venv / "bin" / "python"
+    if not python.exists():
+        pip_flag = ["--without-pip"] if shutil.which("uv") else []
+        subprocess.run([sys.executable, "-m", "venv", *pip_flag, str(venv)], check=True, capture_output=True)
+        site = Path(subprocess.check_output([str(python), "-c", "import sysconfig;print(sysconfig.get_paths()['purelib'])"],
+                                            text=True).strip())
+        (site / "bob-base.pth").write_text(sysconfig.get_paths()["purelib"] + "\n")
+    (installer or _uv_install)(python, missing)
+    return PackageEnvironment(python=str(python), installed=_versions(str(python), list(declared)))
+
+
+def _uv_install(python: Path, libraries: list[str]) -> None:
+    uv = shutil.which("uv")
+    command = [uv, "pip", "install", "--python", str(python), *libraries] if uv else \
+        [str(python), "-m", "pip", "install", *libraries]
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        raise DependencyError(f"could not install {', '.join(libraries)}: {detail.strip()[-500:]}") from exc
+
+
+def _versions(python: str, libraries: list[str]) -> dict[str, str]:
+    if not libraries:
+        return {}
+    script = ("import json,sys,importlib.metadata as m\n"
+              "out={}\n"
+              "for n in sys.argv[1:]:\n"
+              "    try: out[n]=m.version(n)\n"
+              "    except m.PackageNotFoundError: out[n]=''\n"
+              "print(json.dumps(out))")
+    output = subprocess.check_output([python, "-c", script, *libraries], text=True)
+    return json.loads(output)

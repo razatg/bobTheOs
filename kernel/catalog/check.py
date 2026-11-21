@@ -1,0 +1,131 @@
+"""Checks a package must pass before an admin can confirm it. Messages are written for non-engineers."""
+
+from __future__ import annotations
+
+import re
+import shlex
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+from kernel.catalog.draft import read_frontmatter
+from kernel.catalog.manifest import PackageManifest, command_placeholders
+
+SHELL_CHARACTERS = set(";|&`$<>")
+TEXT_SUFFIXES = {".md", ".py", ".yaml", ".yml", ".json", ".txt", ".toml", ".cfg", ".ini", ".sh", ""}
+SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"\b1//0[0-9A-Za-z_\-]{20,}"),
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),
+    re.compile(r"\b(developer_token|client_secret|refresh_token|api_key|password)\b\s*[:=]\s*['\"]?[A-Za-z0-9_\-/+]{12,}",
+               re.IGNORECASE),
+)
+SCRIPT_MENTION = re.compile(r"\btools/[\w\-]+\.py\b")
+
+
+@dataclass(frozen=True)
+class Finding:
+    level: str  # "error" blocks confirmation; "warning" is shown to the admin
+    message: str
+
+
+def check_package(package_dir: Path, manifest: PackageManifest, *, uploaded: bool) -> list[Finding]:
+    findings: list[Finding] = []
+    findings += _check_capabilities(manifest, uploaded)
+    findings += _check_commands(package_dir, manifest)
+    findings += _check_skills(package_dir)
+    findings += _check_unused_inputs(manifest)
+    findings += _check_mentions(package_dir, manifest)
+    findings += _check_secrets(package_dir)
+    return findings
+
+
+def has_errors(findings: list[Finding]) -> bool:
+    return any(finding.level == "error" for finding in findings)
+
+
+def command_script(template: str) -> str | None:
+    """The package-relative script a command runs, or None if it is not `python <script.py> ...`."""
+    try:
+        parts = shlex.split(template)
+    except ValueError:
+        return None
+    if len(parts) < 2 or parts[0] != "python" or not parts[1].endswith(".py"):
+        return None
+    return parts[1]
+
+
+def _check_capabilities(manifest: PackageManifest, uploaded: bool) -> list[Finding]:
+    if not uploaded:
+        return []
+    findings = []
+    if manifest.writes != "none" or manifest.proposals:
+        findings.append(Finding("error", "Uploaded packages can only read data. Changes (writes) must be "
+                                         "built and reviewed by an engineer; set writes: none."))
+    if manifest.connection:
+        findings.append(Finding("error", "Uploaded packages cannot declare a connection. Connections are "
+                                         "provided by Bob for engineered packages."))
+    return findings
+
+
+def _check_commands(package_dir: Path, manifest: PackageManifest) -> list[Finding]:
+    findings = []
+    root = package_dir.resolve()
+    for name, template in manifest.commands.items():
+        if SHELL_CHARACTERS & set(template.replace("{", "").replace("}", "")):
+            findings.append(Finding("error", f"Command '{name}' contains shell symbols (; | & ` $ < >). "
+                                             "A command runs one Python script with its arguments only."))
+            continue
+        script = command_script(template)
+        if not script:
+            findings.append(Finding("error", f"Command '{name}' must look like: python tools/<script>.py --option value"))
+            continue
+        path = (package_dir / script).resolve()
+        if PurePosixPath(script).is_absolute() or root not in path.parents or not path.is_file():
+            findings.append(Finding("error", f"Command '{name}' runs {script}, which is not in the package"))
+        for placeholder in command_placeholders(template):
+            if placeholder.startswith("inputs.") and placeholder.split(".", 1)[1] not in manifest.input_names:
+                findings.append(Finding("error", f"Command '{name}' needs input '{placeholder[7:]}', which is not declared"))
+    return findings
+
+
+def _check_skills(package_dir: Path) -> list[Finding]:
+    skills = sorted((package_dir / "skills").glob("*/SKILL.md"))
+    if not skills:
+        return [Finding("error", "A package needs at least one skill: skills/<name>/SKILL.md")]
+    findings = []
+    for skill in skills:
+        if not read_frontmatter(skill).get("description"):
+            findings.append(Finding("error", f"{skill.relative_to(package_dir).as_posix()} needs a description "
+                                             "at the top (Bob uses it to decide when to use the skill)"))
+    return findings
+
+
+def _check_unused_inputs(manifest: PackageManifest) -> list[Finding]:
+    used = {p.split(".", 1)[1] for t in manifest.commands.values() for p in command_placeholders(t)
+            if p.startswith("inputs.")}
+    return [Finding("warning", f"Input '{name}' is not used by any command") for name in
+            sorted(manifest.input_names - used)]
+
+
+def _check_mentions(package_dir: Path, manifest: PackageManifest) -> list[Finding]:
+    declared = {command_script(t) for t in manifest.commands.values()}
+    documents = [package_dir / "AGENTS.md", *sorted((package_dir / "skills").glob("*/SKILL.md"))]
+    mentioned: set[str] = set()
+    for document in documents:
+        if document.exists():
+            mentioned.update(SCRIPT_MENTION.findall(document.read_text(errors="replace")))
+    return [Finding("warning", f"The instructions mention {script}, which is not a command; Bob will not run it")
+            for script in sorted(mentioned - declared)]
+
+
+def _check_secrets(package_dir: Path) -> list[Finding]:
+    findings = []
+    for path in sorted(package_dir.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
+            continue
+        text = path.read_text(errors="replace")
+        if any(pattern.search(text) for pattern in SECRET_PATTERNS):
+            findings.append(Finding("error", f"{path.relative_to(package_dir).as_posix()} looks like it contains a "
+                                             "password, key or token. Remove it before uploading."))
+    return findings

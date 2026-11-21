@@ -13,6 +13,10 @@ class Store:
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript((Path(__file__).with_name('schema.sql')).read_text())
+        from kernel.catalog.registry import SCHEMA as PACKAGE_SCHEMA
+        from kernel.identity.resources import SCHEMA as RESOURCE_SCHEMA
+        self.db.executescript(PACKAGE_SCHEMA + RESOURCE_SCHEMA)
+        self._ensure_column('conversations', 'resource_id', 'TEXT')
         # Keep local development databases created by earlier gateway builds usable.
         self._ensure_column('client_google_configs', 'mcc_name', 'TEXT')
         self._ensure_column('client_instances', 'mcc_id', 'TEXT')

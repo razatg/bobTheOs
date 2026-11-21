@@ -15,6 +15,7 @@ import datapull as dp  # noqa: E402
 
 
 EXPECTED_HANDLERS = {
+    "run": "run_cli",
     "brief": "_run",
     "search": "_run",
     "skills": "_run",

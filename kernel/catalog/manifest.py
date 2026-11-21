@@ -1,0 +1,191 @@
+"""The `package.yaml` contract, parsed into typed records at the YAML boundary."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import yaml
+
+NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
+COMMAND_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
+ALLOWED_TOP_LEVEL = {
+    "name", "version", "owner", "use_when", "writes", "python", "inputs", "commands",
+    "connection", "proposals", "requires",
+}
+
+
+class ManifestError(ValueError):
+    """A manifest that cannot be used; `problems` are plain-language reasons."""
+
+    def __init__(self, problems: list[str]):
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+@dataclass(frozen=True)
+class InputSpec:
+    name: str
+    description: str
+
+
+@dataclass(frozen=True)
+class PackageManifest:
+    name: str
+    version: int
+    owner: str
+    use_when: str
+    writes: str
+    python: tuple[str, ...]
+    inputs: tuple[InputSpec, ...]
+    commands: dict[str, str] = field(default_factory=dict)
+    connection: str = ""
+    proposals: tuple[str, ...] = ()
+    requires: tuple[str, ...] = ()
+
+    @property
+    def input_names(self) -> set[str]:
+        return {item.name for item in self.inputs}
+
+    def to_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "name": self.name,
+            "version": self.version,
+            "owner": self.owner,
+            "use_when": self.use_when,
+            "writes": self.writes,
+            "python": list(self.python),
+            "inputs": [{"name": i.name, "description": i.description} for i in self.inputs],
+            "commands": dict(self.commands),
+        }
+        if self.connection:
+            data["connection"] = self.connection
+        if self.proposals:
+            data["proposals"] = list(self.proposals)
+        if self.requires:
+            data["requires"] = list(self.requires)
+        return data
+
+
+def dump_manifest(data: Mapping[str, object]) -> str:
+    return yaml.safe_dump(dict(data), sort_keys=False, allow_unicode=True, width=100)
+
+
+def load_manifest_text(text: str) -> PackageManifest:
+    try:
+        raw = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ManifestError([f"package.yaml is not valid YAML: {exc}"]) from exc
+    if not isinstance(raw, Mapping):
+        raise ManifestError(["package.yaml must be a set of fields such as name, use_when and commands"])
+    return parse_manifest(raw)
+
+
+def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
+    problems: list[str] = []
+    unknown = sorted(set(raw) - ALLOWED_TOP_LEVEL)
+    if unknown:
+        problems.append(f"unknown fields: {', '.join(unknown)}")
+    name = _text(raw, "name", problems)
+    if name and not NAME_PATTERN.match(name):
+        problems.append("name must be 2-40 lowercase letters, digits or dashes, starting with a letter")
+    version = raw.get("version", 1)
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        problems.append("version must be a whole number of 1 or more")
+        version = 1
+    use_when = _text(raw, "use_when", problems)
+    writes = str(raw.get("writes") or "none").strip()
+    inputs = _inputs(raw.get("inputs"), problems)
+    commands = _commands(raw.get("commands"), problems)
+    _check_placeholders(commands, {i.name for i in inputs}, problems)
+    python = _names(raw.get("python"), "python", problems)
+    proposals = _names(raw.get("proposals"), "proposals", problems)
+    requires = _names(raw.get("requires"), "requires", problems)
+    if problems:
+        raise ManifestError(problems)
+    return PackageManifest(
+        name=name,
+        version=version,
+        owner=str(raw.get("owner") or "").strip(),
+        use_when=" ".join(use_when.split()),
+        writes=writes,
+        python=python,
+        inputs=inputs,
+        commands=commands,
+        connection=str(raw.get("connection") or "").strip(),
+        proposals=proposals,
+        requires=requires,
+    )
+
+
+def command_placeholders(template: str) -> list[str]:
+    return PLACEHOLDER_PATTERN.findall(template)
+
+
+def _text(raw: Mapping[str, Any], key: str, problems: list[str]) -> str:
+    value = raw.get(key)
+    if not isinstance(value, str) or not value.strip():
+        problems.append(f"{key} is required")
+        return ""
+    return value.strip()
+
+
+def _names(value: object, key: str, problems: list[str]) -> tuple[str, ...]:
+    if value in (None, ""):
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        problems.append(f"{key} must be a list of names")
+        return ()
+    return tuple(item.strip() for item in value)
+
+
+def _inputs(value: object, problems: list[str]) -> tuple[InputSpec, ...]:
+    if value in (None, ""):
+        return ()
+    if not isinstance(value, list):
+        problems.append("inputs must be a list")
+        return ()
+    specs: list[InputSpec] = []
+    for item in value:
+        if not isinstance(item, Mapping) or not isinstance(item.get("name"), str):
+            problems.append("every input needs a name")
+            continue
+        name = item["name"].strip()
+        if not COMMAND_NAME_PATTERN.match(name):
+            problems.append(f"input name '{name}' must be lowercase letters, digits or dashes")
+            continue
+        specs.append(InputSpec(name=name, description=str(item.get("description") or "").strip()))
+    names = [spec.name for spec in specs]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        problems.append(f"inputs are listed twice: {', '.join(duplicates)}")
+    return tuple(specs)
+
+
+def _commands(value: object, problems: list[str]) -> dict[str, str]:
+    if not isinstance(value, Mapping) or not value:
+        problems.append("commands is required: at least one name and the script it runs")
+        return {}
+    commands: dict[str, str] = {}
+    for name, template in value.items():
+        if not isinstance(name, str) or not COMMAND_NAME_PATTERN.match(name):
+            problems.append(f"command name '{name}' must be lowercase letters, digits or dashes")
+            continue
+        if not isinstance(template, str) or not template.strip():
+            problems.append(f"command '{name}' has nothing to run")
+            continue
+        commands[name] = " ".join(template.split())
+    return commands
+
+
+def _check_placeholders(commands: Mapping[str, str], inputs: set[str], problems: list[str]) -> None:
+    for name, template in commands.items():
+        for placeholder in command_placeholders(template):
+            if placeholder == "data":
+                continue
+            if placeholder.startswith("inputs.") and placeholder.split(".", 1)[1] in inputs:
+                continue
+            problems.append(f"command '{name}' uses {{{placeholder}}}, which is not {{data}} or a declared input")

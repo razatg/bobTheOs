@@ -25,6 +25,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     from lib.bob.brief import register_commands
     register_commands(sub)
+    from kernel.runtime.cli import register_commands as register_package_run
+    register_package_run(sub)
 
     fetch_parser = sub.add_parser("fetch", help="run one GARF query")
     fetch_parser.add_argument("--query", required=True)
@@ -376,6 +378,9 @@ SETUP
   check-config                  Verify Google Ads credentials
   repair-setup                  Reinstall local dependencies if setup didn't take
   setup-write-credentials       One-time OAuth for bid/budget mutation credentials
+
+PACKAGES
+  run <package> <command>       Run a package command in a package conversation (--list to see them)
 
 DATA
   fetch                         Pull one GARF query from Google Ads
