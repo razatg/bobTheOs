@@ -14,7 +14,7 @@ from .scheduling import DAY_LOOKUP, ScheduleRepository, display_schedule, parse_
 class ScheduleToolContext:
     metadata_db: str
     client_id: str
-    account_id: str
+    resource_id: str
     user_id: str
     conversation_id: str
     host_job_id: str
@@ -24,7 +24,7 @@ class ScheduleToolContext:
         values = {
             "metadata_db": os.getenv("BOB_METADATA_DB", ""),
             "client_id": os.getenv("BOB_CLIENT_INSTANCE_ID", ""),
-            "account_id": os.getenv("BOB_SCHEDULE_ACCOUNT_ID", ""),
+            "resource_id": os.getenv("BOB_SCHEDULE_RESOURCE_ID", ""),
             "user_id": os.getenv("BOB_SCHEDULE_USER_ID", ""),
             "conversation_id": os.getenv("BOB_SCHEDULE_CONVERSATION_ID", ""),
             "host_job_id": os.getenv("BOB_HOST_JOB_ID", ""),
@@ -67,20 +67,20 @@ class ScheduleTools:
             "SELECT id,role,status FROM users WHERE id=?", (c.user_id,)
         )
         conversation = self.store.one(
-            "SELECT id FROM conversations WHERE id=? AND user_id=? AND client_instance_id=? AND account_id=?",
-            (c.conversation_id, c.user_id, c.client_id, c.account_id),
+            "SELECT id FROM conversations WHERE id=? AND user_id=? AND client_instance_id=? AND resource_id=?",
+            (c.conversation_id, c.user_id, c.client_id, c.resource_id),
         )
         account = self.store.one(
-            "SELECT id FROM client_accounts WHERE id=? AND client_instance_id=? AND is_active=1",
-            (c.account_id, c.client_id),
+            "SELECT id FROM resources WHERE id=? AND client_instance_id=? AND is_active=1",
+            (c.resource_id, c.client_id),
         )
         membership = self.store.one(
             "SELECT 1 FROM client_memberships WHERE user_id=? AND client_instance_id=?",
             (c.user_id, c.client_id),
         )
         grant = self.store.one(
-            "SELECT permission,can_schedule FROM user_account_access WHERE user_id=? AND account_id=?",
-            (c.user_id, c.account_id),
+            "SELECT permission,can_schedule FROM resource_grants WHERE user_id=? AND resource_id=?",
+            (c.user_id, c.resource_id),
         )
         if not user or user["status"] != "approved" or not conversation or not account or not membership:
             return _error("ACCESS_DENIED", "This Chat no longer has access to the selected account.")
@@ -94,21 +94,19 @@ class ScheduleTools:
         return None
 
     def _connected(self) -> bool:
-        row = self.store.one(
-            "SELECT 1 FROM google_ads_connections WHERE user_id=? AND client_instance_id=? AND status='connected'",
-            (self.context.user_id, self.context.client_id),
-        )
-        return bool(row)
+        from packages.google_ads.web import connected
+
+        return connected(self.store, self.context.user_id, self.context.client_id)
 
     def _tasks(self) -> list[dict]:
         rows = self.store.all(
             """SELECT * FROM scheduled_tasks
-               WHERE client_instance_id=? AND account_id=? AND owner_user_id=?
+               WHERE client_instance_id=? AND resource_id=? AND owner_user_id=?
                  AND conversation_id=? AND status!='deleted'
                ORDER BY updated_at DESC""",
             (
                 self.context.client_id,
-                self.context.account_id,
+                self.context.resource_id,
                 self.context.user_id,
                 self.context.conversation_id,
             ),
@@ -162,7 +160,7 @@ class ScheduleTools:
         try:
             task = self.repo.create(
                 client_instance_id=self.context.client_id,
-                account_id=self.context.account_id,
+                resource_id=self.context.resource_id,
                 owner_user_id=self.context.user_id,
                 conversation_id=self.context.conversation_id,
                 prompt=clean_prompt,

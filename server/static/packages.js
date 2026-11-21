@@ -112,12 +112,30 @@
           ${p.can_test ? '<button id="pkg-test">RUN TEST</button>' : ''}
           ${p.status === 'tested' ? '<button id="pkg-publish">GO LIVE</button>' : ''}</div>
         ${p.origin === 'built-in' ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>`;
-    if (p.origin === 'built-in') return;
+    if (p.origin === 'built-in') { mountPackageAdmin(p, target); return; }
     const base = `/api/admin/clients/${clientId}/packages/${p.id}`;
     $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved.', () => call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } })));
     $('#pkg-test') && ($('#pkg-test').onclick = () => { status('Installing libraries and running every command on the test inputs…'); act('Test finished.', () => call(`${base}/test`, { method: 'POST' })); });
     $('#pkg-publish') && ($('#pkg-publish').onclick = () => act('Live. Create a resource below.', () => call(`${base}/publish`, { method: 'POST' })));
     target.querySelectorAll('[data-sample]').forEach((input) => { input.onchange = () => act('Test file replaced.', () => upload(`${base}/sample-inputs/${input.dataset.sample}`, input.files[0])); });
+  }
+
+  const loadedScripts = {};
+  async function mountPackageAdmin(p, target) {
+    if (!p.admin_script) return;
+    const holder = document.createElement('div');
+    target.append(holder);
+    if (!loadedScripts[p.admin_script]) {
+      loadedScripts[p.admin_script] = new Promise((resolve, reject) => {
+        const tag = document.createElement('script');
+        tag.src = p.admin_script; tag.onload = resolve; tag.onerror = () => reject(new Error(`could not load ${p.name} admin`));
+        document.head.append(tag);
+      });
+    }
+    try {
+      await loadedScripts[p.admin_script];
+      await window.BobPackageAdmin[p.name](holder, { clientId, call, esc, status });
+    } catch (x) { status(x.message, true); }
   }
 
   async function act(done, fn) {
@@ -133,10 +151,10 @@
       const pkg = data.live_packages.find((p) => p.name === r.package_name);
       const inputs = (pkg?.inputs || []).map((name) => `<div>${esc(name)}: ${esc((r.inputs[name] || ['missing']).join(', '))} <input type="file" data-res="${esc(r.id)}" data-input="${esc(name)}"></div>`).join('');
       const access = data.members.length ? data.members.map((m) => `<div>${esc(m.email_or_identifier)} <select data-grant="${esc(r.id)}" data-user="${esc(m.id)}">${['none', 'read', 'read_write'].map((v) => `<option ${(r.grants[m.id] || 'none') === v ? 'selected' : ''}>${v}</option>`).join('')}</select></div>`).join('') : '<span class="admin-note">Add users to this client first (CLIENTS → USERS & ACCESS).</span>';
-      return `<tr><td><strong>${esc(r.name)}</strong><br><span class="admin-note">${esc(r.package_name)}</span></td><td>${inputs}</td><td>${access}</td></tr>`;
+      const data = pkg ? inputs : `<span class="admin-note">${esc(r.external_id || 'Managed by the package')}</span>`;
+      return `<tr><td><strong>${esc(r.name)}</strong><br><span class="admin-note">${esc(r.package_name)}</span></td><td>${data}</td><td>${access}</td></tr>`;
     }).join('');
-    const builtin = (data.builtin_resources || []).map((r) => `<tr><td><strong>${esc(r.name)}</strong><br><span class="admin-note">${esc(r.package_name)} · ${esc(r.detail)}</span></td><td>Google Ads connection</td><td><span class="admin-note">Managed under CLIENTS → USERS & ACCESS</span></td></tr>`).join('');
-    const allRows = builtin + rows;
+    const allRows = rows;
     target.innerHTML = create + (allRows ? `<table><tr><th>Resource</th><th>Data</th><th>Who can use it</th></tr>${allRows}</table>` : '<p class="admin-note">No resources yet.</p>');
     $('#res-create') && ($('#res-create').onclick = () => act('Resource created.', () => call(`/api/admin/clients/${clientId}/resources`, { method: 'POST', json: { package_name: $('#res-package').value, name: $('#res-name').value } })));
     target.querySelectorAll('[data-input]').forEach((input) => { input.onchange = () => act('Data uploaded.', () => upload(`/api/admin/clients/${clientId}/resources/${input.dataset.res}/inputs/${input.dataset.input}`, input.files[0])); });

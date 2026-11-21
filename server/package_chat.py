@@ -23,16 +23,25 @@ class PackageJob:
     permission: str
 
 
+BUILT_IN_CHAT = {"google-ads"}  # packages whose conversations use their own engineered runtime
+
+
 def picker_entries(store, user, client_instance_id: str) -> list[dict[str, object]]:
-    """Package resources shown in the chat picker next to Google Ads accounts."""
-    return [{"id": r.picker_id, "account_name": r.name, "customer_id": r.package_name.upper(), "kind": "package",
-             "is_active": 1} for r in res.permitted_resources(store, user["id"], user["role"], client_instance_id)]
+    """Every resource the user may open, for the chat picker (Google Ads accounts, IRF, ...)."""
+    return [{"id": r.id, "account_name": r.name, "customer_id": r.external_id or r.package_name.upper(),
+             "kind": r.package_name, "is_active": 1}
+            for r in res.permitted_resources(store, user["id"], user["role"], client_instance_id)]
 
 
-def permitted_resource(store, user, client_instance_id: str, resource_id: str) -> res.Resource:
-    resource = res.get_resource(store, client_instance_id, resource_id)
-    res.resource_permission(store, user["id"], user["role"], resource)
-    return resource
+def is_package_conversation(store, row) -> bool:
+    """True when the conversation's resource belongs to an uploaded package (run through ./bob run)."""
+    if not row.get("resource_id"):
+        return False
+    try:
+        resource = res.get_resource(store, row["client_instance_id"], row["resource_id"])
+    except res.AccessError:
+        return False
+    return resource.package_name not in BUILT_IN_CHAT
 
 
 def resource_label(store, client_instance_id: str, resource_id: str | None) -> str | None:

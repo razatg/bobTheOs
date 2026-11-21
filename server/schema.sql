@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS client_instances (
   id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
   worker_ref TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL,
-  mcc_id TEXT, mcc_name TEXT, codex_model TEXT,
+  codex_model TEXT,
   scheduling_timezone TEXT NOT NULL DEFAULT 'Asia/Kolkata'
 );
 CREATE TABLE IF NOT EXISTS client_memberships (
@@ -29,59 +29,14 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT,
   FOREIGN KEY(user_id) REFERENCES users(id)
 );
-CREATE TABLE IF NOT EXISTS client_accounts (
-  id TEXT PRIMARY KEY, client_instance_id TEXT NOT NULL, customer_id TEXT NOT NULL,
-  account_name TEXT, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL,
-  primary_goal TEXT NOT NULL DEFAULT 'in_app_conversions',
-  currency TEXT NOT NULL DEFAULT '',
-  campaign_goal_type TEXT NOT NULL DEFAULT 'app_in_app_conversions',
-  creative_lookback_days INTEGER NOT NULL DEFAULT 15,
-  creative_min_impressions INTEGER NOT NULL DEFAULT 50000,
-  cac_ceiling REAL NOT NULL DEFAULT 200,
-  bid_budget_change_pct REAL NOT NULL DEFAULT 10,
-  bid_budget_cooldown_days INTEGER NOT NULL DEFAULT 14,
-  FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
-);
-CREATE TABLE IF NOT EXISTS user_account_access (
-  user_id TEXT NOT NULL, account_id TEXT NOT NULL, permission TEXT NOT NULL,
-  can_schedule INTEGER NOT NULL DEFAULT 0,
-  granted_by TEXT, created_at TEXT NOT NULL, PRIMARY KEY(user_id, account_id),
-  FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(account_id) REFERENCES client_accounts(id)
-);
-CREATE TABLE IF NOT EXISTS client_google_configs (
-  client_instance_id TEXT PRIMARY KEY, developer_token_ref TEXT NOT NULL,
-  oauth_client_id TEXT NOT NULL, oauth_client_secret_ref TEXT NOT NULL,
-  mcc_id TEXT, mcc_name TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-  FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
-);
 CREATE TABLE IF NOT EXISTS client_creative_configs (
   client_instance_id TEXT PRIMARY KEY, provider TEXT NOT NULL DEFAULT 'gemini',
   api_key_ref TEXT NOT NULL, image_model TEXT NOT NULL DEFAULT '', -- legacy; model selection is in the versioned catalog
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
 );
-CREATE TABLE IF NOT EXISTS global_google_configs (
-  environment TEXT PRIMARY KEY, developer_token_ref TEXT NOT NULL,
-  oauth_client_id TEXT NOT NULL, oauth_client_secret_ref TEXT NOT NULL,
-  base_url TEXT NOT NULL, redirect_uri TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS google_ads_connections (
-  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_instance_id TEXT NOT NULL,
-  google_subject TEXT, google_email TEXT, refresh_token_ref TEXT NOT NULL,
-  scopes TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'connected',
-  last_verified_at TEXT, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-  UNIQUE(user_id, client_instance_id),
-  FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
-);
-CREATE TABLE IF NOT EXISTS oauth_transactions (
-  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_instance_id TEXT NOT NULL,
-  state_hash TEXT NOT NULL UNIQUE, pkce_verifier_ref TEXT NOT NULL,
-  return_path TEXT, expires_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-  created_at TEXT NOT NULL,
-  FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
-);
 CREATE TABLE IF NOT EXISTS conversations (
-  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_instance_id TEXT NOT NULL, account_id TEXT,
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_instance_id TEXT NOT NULL, resource_id TEXT,
   agent_backend TEXT NOT NULL DEFAULT 'codex', agent_session_id TEXT, workspace_id TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT 'New conversation', created_at TEXT NOT NULL, last_activity_at TEXT NOT NULL,
   thread_input_tokens_estimate INTEGER NOT NULL DEFAULT 0,
@@ -126,7 +81,7 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
   id TEXT PRIMARY KEY,
   client_instance_id TEXT NOT NULL,
-  account_id TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
   owner_user_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL,
   title TEXT NOT NULL,
@@ -143,7 +98,7 @@ CREATE TABLE IF NOT EXISTS scheduled_tasks (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   FOREIGN KEY(client_instance_id) REFERENCES client_instances(id),
-  FOREIGN KEY(account_id) REFERENCES client_accounts(id),
+  FOREIGN KEY(resource_id) REFERENCES resources(id),
   FOREIGN KEY(owner_user_id) REFERENCES users(id),
   FOREIGN KEY(conversation_id) REFERENCES conversations(id)
 );

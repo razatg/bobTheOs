@@ -386,9 +386,23 @@ class ResourceAccessTests(unittest.TestCase):
         with self.assertRaises(res.AccessError):
             res.get_resource(self.store, "c2", self.resource.id)
 
-    def test_picker_ids(self):
-        self.assertEqual(res.parse_picker_id(self.resource.picker_id), self.resource.id)
-        self.assertIsNone(res.parse_picker_id("google-account-id"))
+    def test_settings_goals_external_ids_and_scheduling(self):
+        account = res.create_resource(self.store, "c1", "google-ads", "Demand", "admin", external_id="1112223333",
+                                      settings={"currency": "INR"})
+        self.assertEqual((account.external_id, account.settings), ("1112223333", {"currency": "INR"}))
+        with self.assertRaises(ValueError):
+            res.create_resource(self.store, "c1", "google-ads", "Other", "admin", external_id="1112223333")
+        res.create_resource(self.store, "c2", "google-ads", "Demand", "admin", external_id="1112223333")
+        updated = res.update_resource(self.store, account, goals={"objective": "grow"}, is_active=False)
+        self.assertEqual((updated.goals, updated.is_active, updated.settings), ({"objective": "grow"}, False, {"currency": "INR"}))
+        res.grant(self.store, self.resource, "ana", "read", "admin", can_schedule=True)
+        self.assertTrue(res.can_schedule(self.store, "ana", "member", self.resource))
+        res.grant(self.store, self.resource, "ana", "read_write", "admin")
+        self.assertTrue(res.can_schedule(self.store, "ana", "member", self.resource))
+        self.assertFalse(res.can_schedule(self.store, "ana", "member", updated))
+        self.assertEqual([g.permission for g in res.client_grants(self.store, "c1")], ["read_write"])
+        res.revoke_all(self.store, "c1", "ana")
+        self.assertEqual(res.client_grants(self.store, "c1"), [])
 
 
 class WorkspaceTests(unittest.TestCase):

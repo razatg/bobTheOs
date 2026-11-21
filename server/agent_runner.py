@@ -120,7 +120,7 @@ def bob_mcp_config(environment, schedule_action: str | None = None):
         'BOB_ACCOUNT_PERMISSION',
         'BOB_SELECTED_CUSTOMER_ID',
         'BOB_EXPLORATION_DIR',
-        'BOB_SCHEDULE_ACCOUNT_ID',
+        'BOB_SCHEDULE_RESOURCE_ID',
         'BOB_SCHEDULE_USER_ID',
         'BOB_SCHEDULE_CONVERSATION_ID',
         'BOB_HOST_JOB_ID',

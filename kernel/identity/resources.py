@@ -1,12 +1,15 @@
-"""Resources a package exposes (e.g. "Funnel – India") and per-user grants on them.
+"""Resources a package exposes (an ad account, a funnel dataset) and per-user grants on them.
 
-Google Ads accounts still live in `client_accounts`; they appear here as resources of the built-in package.
+Every package's resources live here, including Google Ads accounts. A package keeps its own
+identifier for the resource in `external_id` (e.g. a customer ID) and its own fields in `settings`.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
@@ -16,18 +19,21 @@ from kernel.runtime.run import ResourcePaths
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS resources (
   id TEXT PRIMARY KEY, client_instance_id TEXT NOT NULL, package_name TEXT NOT NULL, name TEXT NOT NULL,
+  external_id TEXT NOT NULL DEFAULT '', settings_json TEXT NOT NULL DEFAULT '{}', goals_json TEXT NOT NULL DEFAULT '{}',
   is_active INTEGER NOT NULL DEFAULT 1, created_by TEXT NOT NULL, created_at TEXT NOT NULL,
   UNIQUE(client_instance_id, name),
   FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_external
+  ON resources(client_instance_id, package_name, external_id) WHERE external_id <> '';
 CREATE TABLE IF NOT EXISTS resource_grants (
   user_id TEXT NOT NULL, resource_id TEXT NOT NULL, permission TEXT NOT NULL DEFAULT 'read',
-  granted_by TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(user_id, resource_id),
+  can_schedule INTEGER NOT NULL DEFAULT 0, granted_by TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(user_id, resource_id),
   FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(resource_id) REFERENCES resources(id)
 );
 """
 PERMISSIONS = ("read", "read_write")
-RESOURCE_PREFIX = "resource:"
 
 
 class Store(Protocol):
@@ -47,22 +53,42 @@ class Resource:
     package_name: str
     name: str
     is_active: bool
+    external_id: str = ""
+    settings: dict[str, object] = field(default_factory=dict)
+    goals: dict[str, object] = field(default_factory=dict)
 
-    @property
-    def picker_id(self) -> str:
-        return RESOURCE_PREFIX + self.id
+
+@dataclass(frozen=True)
+class Grant:
+    user_id: str
+    resource_id: str
+    permission: str
+    can_schedule: bool
 
 
-def create_resource(store: Store, client_instance_id: str, package_name: str, name: str, created_by: str) -> Resource:
-    clean = " ".join(name.split())
-    if not clean:
-        raise ValueError("a resource needs a name")
-    if store.one("SELECT id FROM resources WHERE client_instance_id=? AND name=?", (client_instance_id, clean)):
-        raise ValueError(f"a resource called '{clean}' already exists")
+def create_resource(store: Store, client_instance_id: str, package_name: str, name: str, created_by: str, *,
+                    external_id: str = "", settings: Mapping[str, object] | None = None) -> Resource:
+    clean = _clean_name(name)
+    _check_unique(store, client_instance_id, package_name, clean, external_id, exclude_id="")
     resource_id = uuid.uuid4().hex
-    store.run("INSERT INTO resources (id,client_instance_id,package_name,name,is_active,created_by,created_at) "
-              "VALUES (?,?,?,?,1,?,?)", (resource_id, client_instance_id, package_name, clean, created_by, _now()))
+    store.run("""INSERT INTO resources (id,client_instance_id,package_name,name,external_id,settings_json,goals_json,
+                 is_active,created_by,created_at) VALUES (?,?,?,?,?,?,'{}',1,?,?)""",
+              (resource_id, client_instance_id, package_name, clean, external_id, json.dumps(dict(settings or {})),
+               created_by, _now()))
     return get_resource(store, client_instance_id, resource_id)
+
+
+def update_resource(store: Store, resource: Resource, *, name: str | None = None, external_id: str | None = None,
+                    is_active: bool | None = None, settings: Mapping[str, object] | None = None,
+                    goals: Mapping[str, object] | None = None) -> Resource:
+    clean = _clean_name(name) if name is not None else resource.name
+    external = resource.external_id if external_id is None else external_id
+    _check_unique(store, resource.client_instance_id, resource.package_name, clean, external, exclude_id=resource.id)
+    store.run("""UPDATE resources SET name=?,external_id=?,is_active=?,settings_json=?,goals_json=? WHERE id=?""",
+              (clean, external, int(resource.is_active if is_active is None else is_active),
+               json.dumps(dict(resource.settings if settings is None else settings)),
+               json.dumps(dict(resource.goals if goals is None else goals)), resource.id))
+    return get_resource(store, resource.client_instance_id, resource.id)
 
 
 def get_resource(store: Store, client_instance_id: str, resource_id: str) -> Resource:
@@ -72,25 +98,40 @@ def get_resource(store: Store, client_instance_id: str, resource_id: str) -> Res
     return _resource(row)
 
 
-def list_resources(store: Store, client_instance_id: str) -> list[Resource]:
-    rows = store.all("SELECT * FROM resources WHERE client_instance_id=? ORDER BY name", (client_instance_id,))
+def list_resources(store: Store, client_instance_id: str, package_name: str | None = None) -> list[Resource]:
+    if package_name:
+        rows = store.all("SELECT * FROM resources WHERE client_instance_id=? AND package_name=? ORDER BY name",
+                         (client_instance_id, package_name))
+    else:
+        rows = store.all("SELECT * FROM resources WHERE client_instance_id=? ORDER BY package_name, name",
+                         (client_instance_id,))
     return [_resource(row) for row in rows]
 
 
-def grant(store: Store, resource: Resource, user_id: str, permission: str, granted_by: str) -> None:
+def grant(store: Store, resource: Resource, user_id: str, permission: str, granted_by: str, *,
+          can_schedule: bool | None = None) -> None:
+    """Set a user's access. `can_schedule=None` keeps the current scheduling permission."""
     if permission not in PERMISSIONS:
         raise ValueError("permission must be read or read_write")
     member = store.one("SELECT 1 FROM client_memberships WHERE user_id=? AND client_instance_id=? AND status='approved'",
                        (user_id, resource.client_instance_id))
     if not member:
         raise AccessError("the user is not a member of this client")
-    store.run("""INSERT INTO resource_grants (user_id,resource_id,permission,granted_by,created_at) VALUES (?,?,?,?,?)
-                 ON CONFLICT(user_id,resource_id) DO UPDATE SET permission=excluded.permission,
-                 granted_by=excluded.granted_by""", (user_id, resource.id, permission, granted_by, _now()))
+    current = store.one("SELECT can_schedule FROM resource_grants WHERE user_id=? AND resource_id=?", (user_id, resource.id))
+    schedule = int(can_schedule) if can_schedule is not None else int(current["can_schedule"]) if current else 0
+    store.run("""INSERT INTO resource_grants (user_id,resource_id,permission,can_schedule,granted_by,created_at)
+                 VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,resource_id) DO UPDATE SET permission=excluded.permission,
+                 can_schedule=excluded.can_schedule, granted_by=excluded.granted_by""",
+              (user_id, resource.id, permission, schedule, granted_by, _now()))
 
 
 def revoke(store: Store, resource: Resource, user_id: str) -> None:
     store.run("DELETE FROM resource_grants WHERE user_id=? AND resource_id=?", (user_id, resource.id))
+
+
+def revoke_all(store: Store, client_instance_id: str, user_id: str) -> None:
+    store.run("DELETE FROM resource_grants WHERE user_id=? AND resource_id IN "
+              "(SELECT id FROM resources WHERE client_instance_id=?)", (user_id, client_instance_id))
 
 
 def grants_for(store: Store, resource: Resource) -> dict[str, str]:
@@ -98,15 +139,25 @@ def grants_for(store: Store, resource: Resource) -> dict[str, str]:
     return {row["user_id"]: row["permission"] for row in rows}
 
 
-def permitted_resources(store: Store, user_id: str, role: str, client_instance_id: str) -> list[Resource]:
-    """Active resources the user may open. Admins see every resource of the client."""
-    if role == "admin":
-        rows = store.all("SELECT * FROM resources WHERE client_instance_id=? AND is_active=1 ORDER BY name",
-                         (client_instance_id,))
-    else:
-        rows = store.all("""SELECT r.* FROM resources r JOIN resource_grants g ON g.resource_id=r.id
-                            WHERE r.client_instance_id=? AND r.is_active=1 AND g.user_id=? ORDER BY r.name""",
-                         (client_instance_id, user_id))
+def client_grants(store: Store, client_instance_id: str) -> list[Grant]:
+    rows = store.all("""SELECT g.* FROM resource_grants g JOIN resources r ON r.id=g.resource_id
+                        WHERE r.client_instance_id=?""", (client_instance_id,))
+    return [Grant(row["user_id"], row["resource_id"], row["permission"], bool(row["can_schedule"])) for row in rows]
+
+
+def permitted_resources(store: Store, user_id: str, role: str, client_instance_id: str, *,
+                        package_name: str | None = None, active_only: bool = True) -> list[Resource]:
+    """Resources the user may open. Admins see every resource of the client."""
+    filters, args = ["r.client_instance_id=?"], [client_instance_id]
+    if active_only:
+        filters.append("r.is_active=1")
+    if package_name:
+        filters.append("r.package_name=?")
+        args.append(package_name)
+    if role != "admin":
+        filters.append("EXISTS (SELECT 1 FROM resource_grants g WHERE g.resource_id=r.id AND g.user_id=?)")
+        args.append(user_id)
+    rows = store.all(f"SELECT r.* FROM resources r WHERE {' AND '.join(filters)} ORDER BY r.name", tuple(args))
     return [_resource(row) for row in rows]
 
 
@@ -122,18 +173,40 @@ def resource_permission(store: Store, user_id: str, role: str, resource: Resourc
     return row["permission"]
 
 
-def parse_picker_id(value: str) -> str | None:
-    """Resource id from a picker value such as 'resource:<id>', or None for a Google Ads account id."""
-    return value[len(RESOURCE_PREFIX):] if value.startswith(RESOURCE_PREFIX) else None
+def can_schedule(store: Store, user_id: str, role: str, resource: Resource) -> bool:
+    if not resource.is_active:
+        return False
+    if role == "admin":
+        return True
+    row = store.one("SELECT can_schedule FROM resource_grants WHERE user_id=? AND resource_id=?", (user_id, resource.id))
+    return bool(row and row["can_schedule"])
 
 
 def resource_paths(state_root: Path, resource: Resource) -> ResourcePaths:
     return ResourcePaths(state_root / "resources" / resource.client_instance_id / resource.id)
 
 
+def _clean_name(name: str) -> str:
+    clean = " ".join(name.split())
+    if not clean:
+        raise ValueError("a resource needs a name")
+    return clean
+
+
+def _check_unique(store: Store, client_instance_id: str, package_name: str, name: str, external_id: str,
+                  exclude_id: str) -> None:
+    if store.one("SELECT id FROM resources WHERE client_instance_id=? AND name=? AND id<>?",
+                 (client_instance_id, name, exclude_id)):
+        raise ValueError(f"a resource called '{name}' already exists")
+    if external_id and store.one("SELECT id FROM resources WHERE client_instance_id=? AND package_name=? "
+                                 "AND external_id=? AND id<>?", (client_instance_id, package_name, external_id, exclude_id)):
+        raise ValueError(f"{package_name} already has a resource with id {external_id}")
+
+
 def _resource(row) -> Resource:
     return Resource(id=row["id"], client_instance_id=row["client_instance_id"], package_name=row["package_name"],
-                    name=row["name"], is_active=bool(row["is_active"]))
+                    name=row["name"], is_active=bool(row["is_active"]), external_id=row["external_id"],
+                    settings=json.loads(row["settings_json"] or "{}"), goals=json.loads(row["goals_json"] or "{}"))
 
 
 def _now() -> str:

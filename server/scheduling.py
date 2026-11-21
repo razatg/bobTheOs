@@ -76,7 +76,7 @@ class ScheduleRepository:
     def __init__(self, store):
         self.store = store
 
-    def create(self, *, client_instance_id: str, account_id: str, owner_user_id: str,
+    def create(self, *, client_instance_id: str, resource_id: str, owner_user_id: str,
                conversation_id: str, prompt: str, day_of_week: int, local_time: str,
                timezone_name: str) -> dict:
         task_id, timestamp = new_id(), now()
@@ -84,10 +84,10 @@ class ScheduleRepository:
         title = task_title(prompt)
         description = f'Runs “{prompt}” and saves the result in Chat and Artifacts.'
         self.store.run('''INSERT INTO scheduled_tasks
-          (id,client_instance_id,account_id,owner_user_id,conversation_id,title,description,prompt,
+          (id,client_instance_id,resource_id,owner_user_id,conversation_id,title,description,prompt,
            day_of_week,local_time,timezone,recurring,status,next_run_at,created_at,updated_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,1,'active',?,?,?)''',
-          (task_id,client_instance_id,account_id,owner_user_id,conversation_id,title,description,
+          (task_id,client_instance_id,resource_id,owner_user_id,conversation_id,title,description,
            prompt,day_of_week,local_time,timezone_name,next_run,timestamp,timestamp))
         return dict(self.store.one('SELECT * FROM scheduled_tasks WHERE id=?', (task_id,)))
 

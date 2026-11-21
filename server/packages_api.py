@@ -33,9 +33,14 @@ class ResourceIn(BaseModel):
     name: str
 
 
+class SettingsIn(BaseModel):
+    base_url: str
+
+
 class GrantIn(BaseModel):
     user_id: str
     permission: str = "read"
+    can_schedule: bool | None = None
 
 
 def state_root() -> Path:
@@ -120,7 +125,7 @@ def builtin_payload(package: BuiltinPackage) -> dict[str, object]:
     findings = check_package(package.folder, manifest, uploaded=False, cli_commands=cli_commands())
     notes = ["Ships with Bob's code; engineered and reviewed, so it is not edited here."]
     if manifest.connection:
-        notes.append(f"Connection: {manifest.connection} (set up under CLIENTS and GOOGLE ADS APP).")
+        notes.append(f"Connection: {manifest.connection} (app settings, manager account and accounts below).")
     if manifest.proposals:
         notes.append("Can change things after explicit approval: " + ", ".join(manifest.proposals) + ".")
     return {
@@ -131,6 +136,7 @@ def builtin_payload(package: BuiltinPackage) -> dict[str, object]:
         "files": {"kept": [], "ignored": [], "inputs": []}, "notes": notes, "questions": package.questions,
         "test": {}, "environment": {}, "findings": [asdict(f) for f in findings], "can_test": False,
         "sample_inputs": [],
+        "admin_script": f"/packages/{manifest.name}/admin.js" if (package.folder / "static" / "admin.js").exists() else "",
     }
 
 
@@ -210,7 +216,7 @@ def resource_payload(store, resource: res.Resource) -> dict[str, object]:
     paths = res.resource_paths(state_root(), resource)
     inputs = {p.name: sorted(f.name for f in p.iterdir() if f.is_file())
               for p in sorted(paths.inputs.iterdir()) if p.is_dir()} if paths.inputs.exists() else {}
-    return {"id": resource.id, "picker_id": resource.picker_id, "name": resource.name,
+    return {"id": resource.id, "picker_id": resource.id, "name": resource.name, "external_id": resource.external_id,
             "package_name": resource.package_name, "is_active": resource.is_active,
             "grants": res.grants_for(store, resource), "inputs": inputs}
 
@@ -225,12 +231,8 @@ async def list_client_resources(client_id: str, request: Request):
         (client_id,))]
     live = [{"name": r.name, "version": r.version, "inputs": [i.name for i in r.manifest().inputs]}
             for r in registry(request).list(client_id) if r.status == "live"]
-    google_accounts = [{"name": row["account_name"] or row["customer_id"], "package_name": "google-ads",
-                        "detail": row["customer_id"]} for row in store.all(
-        "SELECT account_name, customer_id FROM client_accounts WHERE client_instance_id=? AND is_active=1 "
-        "ORDER BY account_name", (client_id,))]
     return {"resources": [resource_payload(store, r) for r in res.list_resources(store, client_id)],
-            "members": members, "live_packages": live, "builtin_resources": google_accounts}
+            "members": members, "live_packages": live}
 
 
 @router.post("/api/admin/clients/{client_id}/resources")
@@ -271,7 +273,7 @@ async def grant_resource(client_id: str, resource_id: str, body: GrantIn, reques
     store = request.app.state.store
     resource = _resource(store, client_id, resource_id)
     try:
-        res.grant(store, resource, body.user_id, body.permission, admin["id"])
+        res.grant(store, resource, body.user_id, body.permission, admin["id"], can_schedule=body.can_schedule)
     except res.AccessError as exc:
         raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:
@@ -293,3 +295,29 @@ def _resource(store, client_id: str, resource_id: str) -> res.Resource:
         return res.get_resource(store, client_id, resource_id)
     except res.AccessError as exc:
         raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/api/admin/settings")
+async def get_settings(request: Request):
+    from kernel.identity.connections import base_url
+    from server.auth import csrf
+
+    user = await csrf(request)
+    if user["role"] != "admin":
+        raise HTTPException(403, "admin required")
+    return {"base_url": base_url(request.app.state.store)}
+
+
+@router.put("/api/admin/settings")
+async def put_settings(body: SettingsIn, request: Request):
+    from kernel.identity.connections import base_url, save_platform_setting
+    from server.auth import csrf
+
+    user = await csrf(request)
+    if user["role"] != "admin":
+        raise HTTPException(403, "admin required")
+    value = body.base_url.strip().rstrip("/")
+    if not value.startswith(("http://", "https://")):
+        raise HTTPException(400, "base URL must start with http:// or https://")
+    save_platform_setting(request.app.state.store, "base_url", value)
+    return {"base_url": base_url(request.app.state.store)}

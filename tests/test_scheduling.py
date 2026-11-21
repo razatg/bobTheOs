@@ -14,6 +14,8 @@ from server.scheduling import (
 )
 
 
+from tests.google_fixtures import add_google_account, connect_google, grant
+
 class ScheduleTimeTests(unittest.TestCase):
     def test_first_occurrence_uses_local_timezone_and_skips_a_passed_time(self):
         before = datetime(2026, 10, 13, 22, 29, tzinfo=timezone.utc)
@@ -41,49 +43,22 @@ class SchedulePersistenceTests(unittest.TestCase):
           ('client','client','Client','client','active',timestamp))
         self.store.run('''INSERT INTO client_memberships VALUES (?,?,?,?,?,?)''',
                        ('owner','client','member','approved','owner',timestamp))
-        self.store.run('''INSERT INTO client_accounts
-          (id,client_instance_id,customer_id,account_name,is_active,created_at)
-          VALUES (?,?,?,?,?,?)''',('account','client','1112223333','Demand',1,timestamp))
-        self.store.run('''INSERT INTO user_account_access
-          (user_id,account_id,permission,can_schedule,granted_by,created_at)
-          VALUES (?,?,?,?,?,?)''',('owner','account','read',1,'owner',timestamp))
+        add_google_account(self.store,'client','account','1112223333','Demand')
+        grant(self.store,'owner','account','read',1)
         self.store.run('''INSERT INTO conversations
-          (id,user_id,client_instance_id,account_id,agent_backend,workspace_id,title,created_at,last_activity_at)
+          (id,user_id,client_instance_id,resource_id,agent_backend,workspace_id,title,created_at,last_activity_at)
           VALUES (?,?,?,?,?,?,?,?,?)''',
           ('conversation','owner','client','account','codex','conversation','Chat',timestamp,timestamp))
-        self.store.run('''INSERT INTO google_ads_connections
-          (id,user_id,client_instance_id,google_subject,google_email,refresh_token_ref,
-           scopes,status,last_verified_at,last_error,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
-          ('connection','owner','client',None,None,'secret:refresh','scope','connected',None,
-           None,timestamp,timestamp))
+        connect_google(self.store,'owner','client',connection_id='connection')
         self.repo = ScheduleRepository(self.store)
 
     def tearDown(self):
         self.store.close()
         self.temp.cleanup()
 
-    def test_store_adds_client_timezone_to_an_existing_database(self):
-        self.store.close()
-        legacy_path = Path(self.temp.name) / 'legacy.sqlite3'
-        db = sqlite3.connect(legacy_path)
-        db.execute('''CREATE TABLE client_instances (
-          id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL,
-          worker_ref TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL,
-          mcc_id TEXT, mcc_name TEXT, codex_model TEXT)''')
-        db.execute('''INSERT INTO client_instances
-          (id,slug,display_name,worker_ref,status,created_at) VALUES (?,?,?,?,?,?)''',
-          ('legacy','legacy','Legacy','legacy','active','2026-10-11T00:00:00+00:00'))
-        db.commit(); db.close()
-        migrated = Store(legacy_path)
-        self.assertEqual(migrated.one('SELECT scheduling_timezone FROM client_instances')['scheduling_timezone'],
-                         'Asia/Kolkata')
-        migrated.close()
-        self.store = Store(Path(self.temp.name) / 'metadata.sqlite3')
-
     def create_task(self):
         return self.repo.create(
-            client_instance_id='client', account_id='account', owner_user_id='owner',
+            client_instance_id='client', resource_id='account', owner_user_id='owner',
             conversation_id='conversation', prompt='Which text ads need changes?',
             day_of_week=2, local_time='04:00', timezone_name='Asia/Kolkata',
         )
@@ -92,7 +67,7 @@ class SchedulePersistenceTests(unittest.TestCase):
         return ScheduleTools(ScheduleToolContext(
             metadata_db=self.store.path,
             client_id='client',
-            account_id='account',
+            resource_id='account',
             user_id='owner',
             conversation_id='conversation',
             host_job_id=host_job_id,
@@ -125,7 +100,7 @@ class SchedulePersistenceTests(unittest.TestCase):
     def test_typed_tools_refuse_to_guess_when_multiple_jobs_exist(self):
         self.create_task()
         self.repo.create(
-            client_instance_id='client', account_id='account', owner_user_id='owner',
+            client_instance_id='client', resource_id='account', owner_user_id='owner',
             conversation_id='conversation', prompt='What happened last week?',
             day_of_week=1, local_time='04:00', timezone_name='Asia/Kolkata',
         )
@@ -152,7 +127,7 @@ class SchedulePersistenceTests(unittest.TestCase):
         self.assertEqual(self.repo.get(task['id'])['next_run_at'], deadline)
 
     def test_typed_tools_enforce_scheduling_permission(self):
-        self.store.run('UPDATE user_account_access SET can_schedule=0 WHERE user_id=?', ('owner',))
+        self.store.run('UPDATE resource_grants SET can_schedule=0 WHERE user_id=?', ('owner',))
         tools = self.schedule_tools()
         try:
             result = tools.create('What happened last week?', 'Tuesday', '04:00')

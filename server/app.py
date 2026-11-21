@@ -242,49 +242,16 @@ class MessageIn(BaseModel):
     attachment_ids: list[str] | None = None
 class AccountKnowledgeIn(BaseModel): customer_id: str; content: str
 class ArtifactContentIn(BaseModel): content: str
-class AccountSelectIn(BaseModel): account_id: str
+class AccountSelectIn(BaseModel): account_id: str  # a resource id
+class BaseUrlIn(BaseModel): base_url: str
 class PasswordIn(BaseModel): current_password: str; new_password: str
-class AccountIn(BaseModel):
-    customer_id: str
-    account_name: str | None = None
-    permission: str = 'read'
-    primary_goal: str = 'in_app_conversions'
-    currency: str = ''
-    creative_lookback_days: int = 15
-    creative_min_impressions: int = 50000
-    cac_ceiling: float = 200
-    bid_budget_change_pct: float = 10
-    bid_budget_cooldown_days: int = 14
 class ClientIn(BaseModel):
     name: str; slug: str | None = None; identifier: str; password: str
-    mcc_name: str | None = None; mcc_id: str | None = None; codex_model: str | None = None
+    codex_model: str | None = None
     scheduling_timezone: str = 'Asia/Kolkata'
-    accounts: list[AccountIn] = []
-class GoogleConfigIn(BaseModel):
-    client_instance_id: str | None = None
-    developer_token: str
-    oauth_client_json: dict | None = None
-    client_id: str | None = None
-    client_secret: str | None = None
-    mcc_id: str | None = None
-    mcc_name: str | None = None
-    base_url: str | None = None
-    redirect_uri: str | None = None
 class CreativeConfigIn(BaseModel):
     api_key: str = ''
-class AccountPermissionIn(BaseModel):
-    permission: str
-    can_schedule: bool | None = None
 class RuntimeSettingsIn(BaseModel): thread_handoff_input_tokens: int
-
-def account_settings(body):
-    goal = body.primary_goal if body.primary_goal in {'installs', 'in_app_conversions'} else None
-    if not goal: raise HTTPException(400, 'primary goal must be installs or in_app_conversions')
-    if body.currency.strip() and (len(body.currency.strip()) != 3 or not body.currency.strip().isalpha()): raise HTTPException(400, 'currency must be a 3-letter code such as INR or USD')
-    if not 1 <= body.creative_lookback_days <= 30: raise HTTPException(400, 'creative lookback must be 1–30 days')
-    if body.creative_min_impressions < 0 or body.cac_ceiling < 0 or body.bid_budget_change_pct < 0 or body.bid_budget_cooldown_days < 0:
-        raise HTTPException(400, 'account reference values must be non-negative')
-    return (goal, body.currency.strip().upper(), 'app_installs' if goal == 'installs' else 'app_in_app_conversions', body.creative_lookback_days, body.creative_min_impressions, body.cac_ceiling, body.bid_budget_change_pct, body.bid_budget_cooldown_days)
 
 def validated_scheduling_timezone(value):
     timezone_name = str(value or '').strip()
@@ -315,10 +282,11 @@ def provision_environment_admin(store):
 async def lifespan(app):
     app.state.store = Store(os.getenv('BOB_METADATA_DB', str(ROOT/'data'/'metadata.sqlite3')))
     app.state.secrets = SecretStore()
+    google_ads.ensure_schema(app.state.store)
     provision_environment_admin(app.state.store)
     for path in (STATE_ROOT / '.bob', STATE_ROOT / 'data', STATE_ROOT / 'garf' / 'outputs' / 'raw', STATE_ROOT / 'wiki', STATE_ROOT / 'logs', STATE_ROOT / 'validation' / 'reports'):
         path.mkdir(parents=True, exist_ok=True)
-    for account in app.state.store.all('SELECT customer_id FROM client_accounts WHERE is_active=1'):
+    for account in app.state.store.all("SELECT customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE is_active=1"):
         ensure_account_kt(account['customer_id'])
     app.state.runner = AgentRunner(); app.state.locks = {}; app.state.cancel = {}
     app.state.conversation_subscribers = {}
@@ -334,6 +302,8 @@ async def lifespan(app):
 app = FastAPI(title='Bob Hosted Gateway', lifespan=lifespan)
 from server.packages_api import router as packages_router
 from server import package_chat
+from packages.google_ads import web as google_ads
+app.include_router(google_ads.router)
 app.include_router(packages_router)
 app.mount('/static', StaticFiles(directory=str(Path(__file__).with_name('static'))), name='static')
 
@@ -348,17 +318,6 @@ def membership(store, user, client=None):
     q='SELECT * FROM client_memberships WHERE user_id=? AND status="approved"'; args=[user['id']]
     if client: q+=' AND client_instance_id=?'; args.append(client)
     return store.one(q,args)
-def permitted_accounts(store, user, client_instance_id, active_only=True):
-    filters = 'WHERE a.client_instance_id=?'
-    args = [client_instance_id]
-    if active_only:
-        filters += ' AND a.is_active=1'
-    if user['role'] != 'admin':
-        filters += ' AND EXISTS (SELECT 1 FROM user_account_access ua WHERE ua.account_id=a.id AND ua.user_id=?)'
-        args.append(user['id'])
-    rows = store.all(f'''SELECT a.id,a.customer_id,a.account_name,a.is_active
-      FROM client_accounts a {filters} ORDER BY a.account_name''', tuple(args))
-    return [dict(row) for row in rows]
 def learned_offscope_path():
     return STATE_ROOT / 'logs' / 'offscope-prompts.json'
 def load_learned_offscope():
@@ -392,7 +351,7 @@ def is_obviously_bob_scope(store, row, prompt):
         return True
     if normalized in load_learned_offscope():
         return False, 'learned'
-    accounts = [a['account_name'].lower() for a in store.all('SELECT account_name FROM client_accounts WHERE client_instance_id=?',(row['client_instance_id'],))]
+    accounts = [a['name'].lower() for a in store.all('SELECT name FROM resources WHERE client_instance_id=?',(row['client_instance_id'],))]
     if any(name and name in normalized for name in accounts):
         return True, 'account'
     if any(term in normalized for term in obvious_allow_terms()):
@@ -441,10 +400,10 @@ def scope_wrapped_prompt(prompt, account_context=None, account_permission='read'
             )
 def prompt_for_selected_account(store, row, prompt):
     """Prevent account names typed in chat from overriding the UI selection."""
-    selected = store.one('SELECT account_name FROM client_accounts WHERE id=? AND client_instance_id=?', (row.get('account_id'), row['client_instance_id'])) if row.get('account_id') else None
+    selected = store.one('SELECT name AS account_name FROM resources WHERE id=? AND client_instance_id=?', (row.get('resource_id'), row['client_instance_id'])) if row.get('resource_id') else None
     if not selected:
         return prompt
-    names = store.all('SELECT account_name FROM client_accounts WHERE client_instance_id=? AND is_active=1 ORDER BY LENGTH(account_name) DESC', (row['client_instance_id'],))
+    names = store.all('SELECT name AS account_name FROM resources WHERE client_instance_id=? AND is_active=1 ORDER BY LENGTH(name) DESC', (row['client_instance_id'],))
     result = prompt
     for account in names:
         name = str(account['account_name'] or '').strip()
@@ -460,52 +419,6 @@ def client_for_user(store, user, client_id=None):
     row = membership(store, user, client_id)
     if not row: raise HTTPException(403, 'no access to client')
     return row['client_instance_id']
-def oauth_client_values(payload):
-    payload = payload or {}
-    block = payload.get('web') or payload.get('installed') or payload
-    return str(block.get('client_id','')).strip(), str(block.get('client_secret','')).strip()
-def environment_name():
-    return os.getenv('BOB_ENVIRONMENT', 'local').strip().lower() or 'local'
-def default_base_url():
-    return os.getenv('BOB_PUBLIC_BASE_URL', 'http://localhost:8000').rstrip('/')
-def redirect_uri():
-    return os.getenv('GOOGLE_OAUTH_REDIRECT_URI', f'{default_base_url()}/api/google-ads/oauth/callback')
-def global_google_config(store):
-    return store.one('SELECT * FROM global_google_configs WHERE environment=?',(environment_name(),))
-def configured_redirect_uri(store):
-    row=global_google_config(store)
-    return row['redirect_uri'] if row and row['redirect_uri'] else redirect_uri()
-def client_google_config(store, client_id):
-    row=store.one('SELECT * FROM client_google_configs WHERE client_instance_id=?',(client_id,))
-    if row:
-        config=dict(row)
-        if not config.get('mcc_id'):
-            client=store.one('SELECT mcc_id,mcc_name FROM client_instances WHERE id=?',(client_id,))
-            if client and client['mcc_id']:
-                config['mcc_id']=client['mcc_id']
-                config['mcc_name']=config.get('mcc_name') or client['mcc_name']
-        return config
-    return global_google_config(store)
-def pkce_challenge(verifier):
-    digest = hashlib.sha256(verifier.encode()).digest()
-    return base64.urlsafe_b64encode(digest).decode().rstrip('=')
-def exchange_google_code(code, client_id, client_secret, verifier, redirect_uri):
-    body = urlencode({'code':code,'client_id':client_id,'client_secret':client_secret,
-                      'redirect_uri':redirect_uri,'grant_type':'authorization_code',
-                      'code_verifier':verifier}).encode()
-    req = URLRequest(os.getenv('GOOGLE_OAUTH_TOKEN_URL','https://oauth2.googleapis.com/token'), data=body,
-                     headers={'Content-Type':'application/x-www-form-urlencoded'}, method='POST')
-    try:
-        with urlopen(req, timeout=15) as response: return json.loads(response.read().decode())
-    except (HTTPError, URLError, TimeoutError, ValueError) as exc:
-        raise HTTPException(502, f'Google authorization exchange failed: {exc}') from exc
-def create_google_oauth_transaction(store, user, client_instance_id, return_path='/'):
-    config=client_google_config(store, client_instance_id)
-    if not config: raise HTTPException(409,'Google Ads has not been configured by an admin')
-    state=secrets.token_urlsafe(32); verifier=secrets.token_urlsafe(48); created=now(); expires=datetime_plus(10/60)
-    store.run('INSERT INTO oauth_transactions VALUES (?,?,?,?,?,?,?,?,?)',(new_id(),user['id'],client_instance_id,hash_code(state),app.state.secrets.put(verifier),return_path or '/',expires,'pending',created))
-    query={'client_id':config['oauth_client_id'],'redirect_uri':configured_redirect_uri(store),'response_type':'code','scope':'https://www.googleapis.com/auth/adwords','access_type':'offline','prompt':'consent','state':state,'code_challenge':pkce_challenge(verifier),'code_challenge_method':'S256'}
-    return os.getenv('GOOGLE_OAUTH_AUTH_URL','https://accounts.google.com/o/oauth2/v2/auth')+'?'+urlencode(query), expires
 def _safe_link(link_path: Path, target_path: Path):
     link_path.parent.mkdir(parents=True, exist_ok=True)
     if link_path.is_symlink():
@@ -590,72 +503,6 @@ def prepare_conversation_runtime(workspace_id: str):
         _replace_runtime_copy(garf_workspace / 'queries', queries_source)
     _safe_link(garf_workspace / 'outputs', state_root / 'garf' / 'outputs')
     return workspace, state_root
-def materialize_runtime_accounts(store, user_id, client_instance_id, state_root: Path, read_config_path: Path, account_id=None):
-    """Build account context independently from live Google authorization."""
-    from lib.bob.platform.goals import account_goals
-    # Rebuild the CLI-facing account registry in the conversation-local state
-    # root so one web conversation's account choice never mutates another's.
-    user=store.one('SELECT role FROM users WHERE id=?',(user_id,))
-    account_sql='SELECT id,customer_id,account_name,is_active,primary_goal,currency,campaign_goal_type,creative_lookback_days,creative_min_impressions,cac_ceiling,bid_budget_change_pct,bid_budget_cooldown_days,goals_json FROM client_accounts WHERE client_instance_id=? AND is_active=1'
-    account_args=[client_instance_id]
-    if not user or user['role']!='admin':
-        account_sql+=' AND EXISTS (SELECT 1 FROM user_account_access ua WHERE ua.account_id=client_accounts.id AND ua.user_id=?)'
-        account_args.append(user_id)
-    account_sql+=' ORDER BY account_name'
-    accounts = [dict(row) for row in store.all(account_sql,tuple(account_args))]
-    registry = state_root / '.bob' / 'accounts.json'
-    registry.parent.mkdir(parents=True, exist_ok=True)
-    selected = account_id or (accounts[0]['id'] if accounts else None)
-    registry.write_text(json.dumps([{
-        'google_ads_customer_id': a['customer_id'],
-        'account_name': a['account_name'],
-        'active': bool(a['is_active']) and a['id'] == selected,
-        'google_ads_read_config_path': str(read_config_path),
-    } for i, a in enumerate(accounts)], indent=2) + '\n')
-    try: registry.chmod(0o600)
-    except OSError: pass
-    for account in accounts:
-        profile_path = state_root / '.bob' / 'accounts' / str(account['customer_id']) / 'profile.json'
-        profile_path.parent.mkdir(parents=True, exist_ok=True)
-        profile_path.write_text(json.dumps({
-            'google_ads_customer_id': account['customer_id'],
-            'account_name': account['account_name'],
-            'google_ads_read_config_path': str(read_config_path),
-            'primary_goal': account['primary_goal'],
-            'currency': account['currency'],
-            'campaign_goal_type': account['campaign_goal_type'],
-            'creative_lookback_days': account['creative_lookback_days'],
-            'creative_min_impressions': account['creative_min_impressions'],
-            'cac_ceiling': account['cac_ceiling'],
-            'bid_budget_change_pct': account['bid_budget_change_pct'],
-            'bid_budget_cooldown_days': account['bid_budget_cooldown_days'],
-            'goals': account_goals(dict(account, goals=json.loads(account['goals_json']))),
-        }, indent=2) + '\n')
-        try: profile_path.chmod(0o600)
-        except OSError: pass
-    return selected
-
-def runtime_google_config(store, user_id, client_instance_id, state_root: Path, account_id=None):
-    config=client_google_config(store, client_instance_id)
-    connection=store.one('SELECT * FROM google_ads_connections WHERE user_id=? AND client_instance_id=? AND status="connected"',(user_id,client_instance_id))
-    path=state_root / '.bob' / 'runtime' / f'google-ads-{user_id}.yaml'
-    # Date resolution, saved-data analysis, and account-scoped instructions
-    # must work for a new user before they complete Google OAuth.
-    materialize_runtime_accounts(store,user_id,client_instance_id,state_root,path,account_id)
-    if not config or not connection:
-        path.unlink(missing_ok=True)
-        return None
-    developer=app.state.secrets.get(config['developer_token_ref'])
-    secret=app.state.secrets.get(config['oauth_client_secret_ref'])
-    refresh=app.state.secrets.get(connection['refresh_token_ref'])
-    path.parent.mkdir(parents=True,exist_ok=True)
-    lines=[f'developer_token: {json.dumps(developer)}',f'client_id: {json.dumps(config["oauth_client_id"])}',f'client_secret: {json.dumps(secret)}',f'refresh_token: {json.dumps(refresh)}','use_proto_plus: true']
-    if config['mcc_id']: lines.append(f'login_customer_id: {json.dumps(config["mcc_id"])}')
-    path.write_text('\n'.join(lines)+'\n')
-    try: path.chmod(0o600)
-    except OSError: pass
-    return str(path)
-
 def runtime_creative_config(store, client_instance_id, state_root: Path):
     config=store.one('SELECT * FROM client_creative_configs WHERE client_instance_id=?',(client_instance_id,))
     path=state_root / '.bob' / 'runtime' / 'creative-provider.json'
@@ -675,40 +522,26 @@ def runtime_creative_config(store, client_instance_id, state_root: Path):
     except OSError: pass
     return str(path)
 
-def account_permission(store, user_id, client_instance_id, account_id):
-    user = store.one('SELECT * FROM users WHERE id=?', (user_id,))
-    if user and user['role'] == 'admin':
-        return 'read_write'
-    row = store.one('SELECT permission FROM user_account_access WHERE user_id=? AND account_id=?', (user_id, account_id))
-    return row['permission'] if row and row['permission'] in {'read', 'read_write'} else 'read'
+def resource_permission(store, user_id, client_instance_id, resource_id):
+    user = store.one('SELECT id, role FROM users WHERE id=?', (user_id,))
+    try:
+        resource = package_chat.res.get_resource(store, client_instance_id, resource_id)
+        return package_chat.res.resource_permission(store, user['id'], user['role'], resource)
+    except (package_chat.res.AccessError, TypeError):
+        return 'read'
 
-def can_schedule_account(store, user, account_id):
-    if not account_id:
+def can_schedule_resource(store, user, resource_id):
+    if not resource_id:
         return False
-    if user['role'] == 'admin':
-        return True
-    row=store.one('SELECT can_schedule FROM user_account_access WHERE user_id=? AND account_id=?',
-                  (user['id'],account_id))
-    return bool(row and row['can_schedule'])
+    try:
+        resource = package_chat.res.get_resource(store, user_client(store, user), resource_id)
+    except package_chat.res.AccessError:
+        return False
+    return package_chat.res.can_schedule(store, user['id'], user['role'], resource)
 
-GOOGLE_SETUP_HANDOFF = "You need to log in to your Google account before I can pull live data. Just say ‘Set me up again.’"
-GOOGLE_REAUTH_HANDOFF = "You need to log in to your Google account again. Just say ‘Set me up again.’"
-OAUTH_SUCCESS_MESSAGE = "You’re all set, mate. Your Google Ads account is connected. What would you like to check first?"
-
-def hosted_connection_state(store, user, client_instance_id):
-    if not client_google_config(store, client_instance_id):
-        return 'admin_configuration_required'
-    if not store.one('SELECT id FROM client_accounts WHERE client_instance_id=? AND is_active=1',(client_instance_id,)):
-        return 'admin_configuration_required'
-    if not permitted_accounts(store, user, client_instance_id):
-        return 'account_access_required'
-    connection=store.one('SELECT status FROM google_ads_connections WHERE user_id=? AND client_instance_id=?',(user['id'],client_instance_id))
-    return connection['status'] if connection else 'authorization_required'
-
-def google_auth_handoff(store, user_id, client_instance_id):
-    user=store.one('SELECT * FROM users WHERE id=?',(user_id,))
-    state=hosted_connection_state(store, user, client_instance_id) if user else 'authorization_required'
-    return GOOGLE_REAUTH_HANDOFF if state=='reauth_required' else GOOGLE_SETUP_HANDOFF
+def user_client(store, user):
+    row = membership(store, user)
+    return row['client_instance_id'] if row else ''
 
 def is_google_setup_request(text):
     normalized=re.sub(r'[^a-z0-9]+',' ',text.casefold()).strip()
@@ -718,16 +551,6 @@ def is_google_setup_request(text):
         or ('authoriz' in normalized and any(term in normalized for term in ('google','ads','access','account')))
     )
 
-def hosted_connection_reply(store, user, client_instance_id, return_path):
-    state=hosted_connection_state(store, user, client_instance_id)
-    if state=='connected':
-        return "You’re already connected to Google Ads with your own Google account. Ask me what you’d like to check."
-    if state=='admin_configuration_required':
-        return "Your Admin needs to configure Google Ads and add an active account for this client before you can connect."
-    if state=='account_access_required':
-        return "Your Admin needs to grant you access to an active Google Ads account before you can connect."
-    url,_=create_google_oauth_transaction(store,user,client_instance_id,return_path)
-    return "Righto — open this Google Ads authorization link and sign in with your own Google account:\n\n"+url+"\n\nOnce Google sends you back, I’ll confirm the connection here."
 def cookie(response, sid): response.set_cookie('bob_session',sid,httponly=True,secure=os.getenv('BOB_SECURE_COOKIES','0')=='1',samesite='lax',max_age=86400)
 
 @app.get('/')
@@ -739,8 +562,8 @@ async def session(request: Request):
     row = request.app.state.store.session_user(request.cookies.get('bob_session'))
     if not row: return {'authenticated':False}
     client = membership(request.app.state.store, row, None)
-    google_connected = bool(client and request.app.state.store.one('SELECT id FROM google_ads_connections WHERE user_id=? AND client_instance_id=? AND status="connected"',(row['id'],client['client_instance_id'])))
-    has_account_access = bool(client and permitted_accounts(request.app.state.store, row, client['client_instance_id']))
+    google_connected = bool(client and google_ads.connected(request.app.state.store,row['id'],client['client_instance_id']))
+    has_account_access = bool(client and permitted_resource_ids(request.app.state.store, row, client['client_instance_id']))
     return {'authenticated':True,'user':{'id':row['id'],'identifier':row['email_or_identifier'],'role':row['role'],'status':row['status']},'google_connected':google_connected,'has_account_access':has_account_access,'csrf':row['csrf_token']}
 @app.post('/auth/bootstrap')
 async def bootstrap(body: Bootstrap, request: Request):
@@ -781,7 +604,7 @@ async def redeem(body: Redeem, request: Request):
     if s.one('SELECT id FROM users WHERE email_or_identifier=?',(identifier,)): raise HTTPException(409,'that email or identifier is already registered')
     client=s.one('SELECT id,display_name FROM client_instances WHERE id=? AND status="active"',(inv['client_instance_id'],))
     if not client: raise HTTPException(400,'workspace is no longer available')
-    accounts=s.all('SELECT id FROM client_accounts WHERE client_instance_id=? AND is_active=1',(inv['client_instance_id'],))
+    accounts=s.all('SELECT id FROM resources WHERE client_instance_id=? AND is_active=1',(inv['client_instance_id'],))
     uid=new_id(); t=now()
     # Claim the code before creating the member so only one concurrent request can redeem it.
     claimed=s.run('UPDATE invites SET used_by=COALESCE(used_by,?),used_at=COALESCE(used_at,?),use_count=use_count+1 WHERE id=? AND use_count<max_uses',(uid,t,inv['id']))
@@ -789,8 +612,8 @@ async def redeem(body: Redeem, request: Request):
     s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(body.password),'member','approved',0,t,None))
     s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,inv['client_instance_id'],'member','approved',inv['created_by'],t))
     for account in accounts:
-        s.run('''INSERT INTO user_account_access
-          (user_id,account_id,permission,can_schedule,granted_by,created_at)
+        s.run('''INSERT INTO resource_grants
+          (user_id,resource_id,permission,can_schedule,granted_by,created_at)
           VALUES (?,?,?,0,?,?)''',(uid,account['id'],'read',inv['created_by'],t))
     sid,token=s.create_session(uid); out=JSONResponse({'ok':True,'csrf':token,'client_id':client['id'],'client_name':client['display_name'],'account_count':len(accounts),'redirect':'chat'}); cookie(out,sid); return out
 
@@ -807,11 +630,11 @@ async def admin_users(request: Request):
     if user['role']!='admin': raise HTTPException(403,'admin required')
     client_id=request.query_params.get('client_instance_id')
     if client_id: client_for_user(request.app.state.store,user,client_id)
-    return [dict(x) for x in request.app.state.store.all('''SELECT u.id,u.email_or_identifier,u.role,u.status,u.password_must_change,
-      u.created_at,u.last_login_at,COALESCE(g.status,'not_connected') google_status
+    rows=request.app.state.store.all('''SELECT u.id,u.email_or_identifier,u.role,u.status,u.password_must_change,
+      u.created_at,u.last_login_at,cm.client_instance_id
       FROM users u JOIN client_memberships cm ON cm.user_id=u.id
-      LEFT JOIN google_ads_connections g ON g.user_id=u.id AND g.client_instance_id=cm.client_instance_id
-      WHERE (? IS NULL OR cm.client_instance_id=?) ORDER BY u.created_at''',(client_id,client_id))]
+      WHERE (? IS NULL OR cm.client_instance_id=?) ORDER BY u.created_at''',(client_id,client_id))
+    return [{**dict(x),'google_status':google_ads.user_status(request.app.state.store,x['id'],x['client_instance_id'])} for x in rows]
 
 @app.get('/api/admin/codex-sessions')
 async def admin_codex_sessions(request: Request):
@@ -822,7 +645,7 @@ async def admin_codex_sessions(request: Request):
       (SELECT json_extract(je.payload,'$.thread_id') FROM job_events je
        WHERE je.job_id=j.id AND je.event_type='agent' AND json_extract(je.payload,'$.type')='thread.started'
        ORDER BY je.event_id LIMIT 1) AS agent_session_id,
-      c.thread_input_tokens_estimate,c.user_id,c.client_instance_id,c.account_id,m.content AS user_prompt,
+      c.thread_input_tokens_estimate,c.user_id,c.client_instance_id,c.resource_id AS account_id,m.content AS user_prompt,
       u.email_or_identifier AS user_identifier,ci.display_name AS client_name,
       COALESCE(NULLIF(ci.codex_model,''),?) AS model,
       a.account_name,a.customer_id,
@@ -834,7 +657,7 @@ async def admin_codex_sessions(request: Request):
       FROM jobs j JOIN conversations c ON c.id=j.conversation_id JOIN messages m ON m.id=j.message_id
       JOIN users u ON u.id=c.user_id
       LEFT JOIN client_instances ci ON ci.id=c.client_instance_id
-      LEFT JOIN client_accounts a ON a.id=c.account_id
+      LEFT JOIN (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') a ON a.id=c.resource_id
       ORDER BY CASE WHEN j.status IN ('queued','running') THEN 0 ELSE 1 END,j.created_at DESC LIMIT 100''',(default_codex_model(),))
     registry=getattr(request.app.state.runner,'process_registry',{})
     result=[]
@@ -856,7 +679,7 @@ async def admin_observability(request: Request):
     if user['role']!='admin': raise HTTPException(403,'admin required')
     memory=cgroup_memory_snapshot(); registry=getattr(request.app.state.runner,'process_registry',{})
     active=s.one('''SELECT j.id AS job_id,j.status,j.started_at,j.conversation_id,a.account_name,a.customer_id
-      FROM jobs j JOIN conversations c ON c.id=j.conversation_id LEFT JOIN client_accounts a ON a.id=c.account_id
+      FROM jobs j JOIN conversations c ON c.id=j.conversation_id LEFT JOIN (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') a ON a.id=c.resource_id
       WHERE j.status IN ('queued','running') ORDER BY j.created_at DESC LIMIT 1''')
     processes=[]; largest=None
     if active and active['job_id'] in registry:
@@ -997,7 +820,7 @@ def explorer_relative_path(path: Path):
     return rel,kind
 
 def explorer_files(kind, client_id=None, account_id=None, store=None):
-    account=store.one('SELECT customer_id FROM client_accounts WHERE id=?',(account_id,)) if account_id else None
+    account=store.one("SELECT customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE id=?",(account_id,)) if account_id else None
     customer=str(account['customer_id']) if account else None
     client_conversations=set()
     if client_id:
@@ -1028,8 +851,8 @@ async def admin_data_explorer(request: Request):
     client_id=request.query_params.get('client_instance_id') or None
     account_id=request.query_params.get('account_id') or None
     if client_id and not s.one('SELECT id FROM client_instances WHERE id=?',(client_id,)): raise HTTPException(404,'client not found')
-    if account_id and not s.one('SELECT id FROM client_accounts WHERE id=?',(account_id,)): raise HTTPException(404,'account not found')
-    return {'files':explorer_files(kind,client_id,account_id,s),'clients':[dict(r) for r in s.all('SELECT id,display_name FROM client_instances ORDER BY display_name')],'accounts':[dict(r) for r in s.all('SELECT id,client_instance_id,account_name,customer_id FROM client_accounts WHERE is_active=1 ORDER BY account_name')]}
+    if account_id and not s.one("SELECT id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE id=?",(account_id,)): raise HTTPException(404,'account not found')
+    return {'files':explorer_files(kind,client_id,account_id,s),'clients':[dict(r) for r in s.all('SELECT id,display_name FROM client_instances ORDER BY display_name')],'accounts':[dict(r) for r in s.all("SELECT id,client_instance_id,account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE is_active=1 ORDER BY account_name")]}
 
 @app.get('/api/admin/data-explorer/file')
 async def admin_data_explorer_file(request: Request):
@@ -1051,18 +874,9 @@ async def admin_clients(request: Request):
     if user['role']!='admin': raise HTTPException(403,'admin required')
     if user['role']=='admin':
         return [dict(x) for x in s.all('''SELECT c.id,c.slug,c.display_name,c.status,c.created_at,c.scheduling_timezone,'admin' role,
-          COALESCE(c.mcc_id,gc.mcc_id,'') mcc_id,COALESCE(c.mcc_name,gc.mcc_name,'') mcc_name,
-          (SELECT COUNT(*) FROM client_accounts a WHERE a.client_instance_id=c.id) account_count,
+          (SELECT COUNT(*) FROM resources r WHERE r.client_instance_id=c.id) resource_count,
           (SELECT COUNT(*) FROM client_memberships m2 WHERE m2.client_instance_id=c.id AND m2.role='member') user_count
-          FROM client_instances c LEFT JOIN client_google_configs gc ON gc.client_instance_id=c.id
-          ORDER BY c.created_at''')]
-    return [dict(x) for x in s.all('''SELECT c.id,c.slug,c.display_name,c.status,c.created_at,c.scheduling_timezone,cm.role,
-      COALESCE(c.mcc_id,gc.mcc_id,'') mcc_id,COALESCE(c.mcc_name,gc.mcc_name,'') mcc_name,
-      (SELECT COUNT(*) FROM client_accounts a WHERE a.client_instance_id=c.id) account_count,
-      (SELECT COUNT(*) FROM client_memberships m2 WHERE m2.client_instance_id=c.id AND m2.role='member') user_count
-      FROM client_instances c JOIN client_memberships cm ON cm.client_instance_id=c.id
-      LEFT JOIN client_google_configs gc ON gc.client_instance_id=c.id
-      WHERE cm.user_id=? AND cm.status="approved" ORDER BY c.created_at''',(user['id'],))]
+          FROM client_instances c ORDER BY c.created_at''')]
 @app.post('/api/admin/clients')
 async def create_client(body: ClientIn, request: Request):
     user=await csrf(request); s=request.app.state.store
@@ -1071,29 +885,14 @@ async def create_client(body: ClientIn, request: Request):
     if not name or not slug or not body.identifier.strip() or len(body.password)<12: raise HTTPException(400,'client name, user identifier, and password (12+ characters) are required')
     if s.one('SELECT id FROM client_instances WHERE slug=?',(slug,)): raise HTTPException(409,'client slug already exists')
     if s.one('SELECT id FROM users WHERE email_or_identifier=?',(body.identifier.strip(),)): raise HTTPException(409,'user identifier already exists')
-    normalized_accounts=[]; seen_accounts=set()
-    for account in body.accounts:
-        customer_id=''.join(ch for ch in account.customer_id if ch.isdigit())
-        if len(customer_id)!=10: raise HTTPException(400,'customer ID must contain 10 digits')
-        if customer_id in seen_accounts: raise HTTPException(409,'duplicate account customer ID')
-        seen_accounts.add(customer_id); normalized_accounts.append((account,customer_id,account_settings(account)))
     scheduling_timezone=validated_scheduling_timezone(body.scheduling_timezone)
-    cid,uid=new_id(),new_id(); t=now(); source_config=s.one('''SELECT g.developer_token_ref,g.oauth_client_id,g.oauth_client_secret_ref
-      FROM client_google_configs g JOIN client_memberships m ON m.client_instance_id=g.client_instance_id
-      WHERE m.user_id=? AND m.role="admin" AND m.status="approved" ORDER BY g.updated_at DESC LIMIT 1''',(user['id'],))
+    cid,uid=new_id(),new_id(); t=now()
     s.run('''INSERT INTO client_instances
-      (id,slug,display_name,worker_ref,status,created_at,mcc_id,mcc_name,codex_model,scheduling_timezone)
-      VALUES (?,?,?,?,?,?,?,?,?,?)''',(cid,slug,name,cid,'active',t,(body.mcc_id or '').replace('-',''),body.mcc_name or '',(body.codex_model or '').strip(),scheduling_timezone)); s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(user['id'],cid,'admin','approved',user['id'],t)); s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,body.identifier.strip(),hash_password(body.password),'member','approved',0,t,None)); s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,cid,'member','approved',user['id'],t))
-    if source_config: s.run('INSERT INTO client_google_configs (client_instance_id,developer_token_ref,oauth_client_id,oauth_client_secret_ref,mcc_id,mcc_name,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',(cid,source_config['developer_token_ref'],source_config['oauth_client_id'],source_config['oauth_client_secret_ref'],(body.mcc_id or '').replace('-',''),body.mcc_name or '',t,t))
-    for account,customer_id,settings in normalized_accounts:
-        if s.one('SELECT id FROM client_accounts WHERE client_instance_id=? AND customer_id=?',(cid,customer_id)): raise HTTPException(409,'duplicate account customer ID')
-        account_id=new_id(); s.run('''INSERT INTO client_accounts
-          (id,client_instance_id,customer_id,account_name,is_active,created_at,primary_goal,currency,campaign_goal_type,creative_lookback_days,creative_min_impressions,cac_ceiling,bid_budget_change_pct,bid_budget_cooldown_days)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(account_id,cid,customer_id,(account.account_name or customer_id).strip(),1,t,*settings))
-        if account.permission in {'read','read_write'}:
-            s.run('''INSERT INTO user_account_access
-              (user_id,account_id,permission,can_schedule,granted_by,created_at)
-              VALUES (?,?,?,0,?,?)''',(uid,account_id,account.permission,user['id'],t))
+      (id,slug,display_name,worker_ref,status,created_at,codex_model,scheduling_timezone)
+      VALUES (?,?,?,?,?,?,?,?)''',(cid,slug,name,cid,'active',t,(body.codex_model or '').strip(),scheduling_timezone))
+    s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(user['id'],cid,'admin','approved',user['id'],t))
+    s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,body.identifier.strip(),hash_password(body.password),'member','approved',0,t,None))
+    s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,cid,'member','approved',user['id'],t))
     return {'ok':True,'client':{'id':cid,'slug':slug,'display_name':name,'scheduling_timezone':scheduling_timezone},'user':{'id':uid,'identifier':body.identifier.strip()}}
 @app.get('/api/admin/clients/{client_id}')
 async def admin_client_detail(client_id: str, request: Request):
@@ -1101,17 +900,17 @@ async def admin_client_detail(client_id: str, request: Request):
     if user['role']!='admin': raise HTTPException(403,'admin required')
     client=s.one('SELECT * FROM client_instances WHERE id=?',(client_id,))
     if not client: raise HTTPException(404,'client not found')
-    cfg=s.one('SELECT mcc_id,mcc_name FROM client_instances WHERE id=?',(client_id,))
-    accounts=[dict(x) for x in s.all('SELECT * FROM client_accounts WHERE client_instance_id=? ORDER BY account_name',(client_id,))]
-    users=[dict(x) for x in s.all('''SELECT u.id,u.email_or_identifier,u.role,m.status,COALESCE(g.status,'not_connected') google_status
-      FROM users u JOIN client_memberships m ON m.user_id=u.id LEFT JOIN google_ads_connections g ON g.user_id=u.id AND g.client_instance_id=m.client_instance_id
+    resources=[{'id':r.id,'name':r.name,'package_name':r.package_name,'external_id':r.external_id,'is_active':r.is_active}
+               for r in package_chat.res.list_resources(s,client_id)]
+    users=[dict(x) for x in s.all('''SELECT u.id,u.email_or_identifier,u.role,m.status
+      FROM users u JOIN client_memberships m ON m.user_id=u.id
       WHERE m.client_instance_id=? AND m.role='member' ORDER BY u.email_or_identifier''',(client_id,))]
-    permissions=[dict(x) for x in s.all('''SELECT ua.user_id,ua.account_id,ua.permission,ua.can_schedule FROM user_account_access ua
-      JOIN client_accounts a ON a.id=ua.account_id WHERE a.client_instance_id=?''',(client_id,))]
+    permissions=[{'user_id':g.user_id,'resource_id':g.resource_id,'permission':g.permission,'can_schedule':g.can_schedule}
+                 for g in package_chat.res.client_grants(s,client_id)]
     creative=s.one('SELECT provider FROM client_creative_configs WHERE client_instance_id=?',(client_id,))
-    return {'client':dict(client),'config':dict(cfg) if cfg else None,
+    return {'client':dict(client),
             'creative_config':{'configured':bool(creative),'provider':creative['provider'] if creative else 'gemini'},
-            'accounts':accounts,'users':users,'permissions':permissions}
+            'resources':resources,'users':users,'permissions':permissions}
 
 @app.get('/api/admin/clients/{client_id}/creative-config')
 async def get_client_creative_config(client_id: str, request: Request):
@@ -1136,110 +935,23 @@ async def put_client_creative_config(client_id: str, body: CreativeConfigIn, req
       provider="gemini",api_key_ref=excluded.api_key_ref,image_model='',updated_at=excluded.updated_at''',
       (client_id,key_ref,created,updated))
     return {'configured':True,'provider':'gemini'}
-@app.post('/api/admin/clients/{client_id}/accounts')
-async def add_client_account(client_id: str, body: AccountIn, request: Request):
-    user=await csrf(request); s=request.app.state.store; client_for_user(s,user,client_id)
-    if user['role']!='admin': raise HTTPException(403,'admin required')
-    customer_id=''.join(ch for ch in body.customer_id if ch.isdigit())
-    if len(customer_id)!=10: raise HTTPException(400,'customer ID must contain 10 digits')
-    if s.one('SELECT id FROM client_accounts WHERE client_instance_id=? AND customer_id=?',(client_id,customer_id)): raise HTTPException(409,'account already exists')
-    settings=account_settings(body); aid=new_id(); t=now()
-    s.run('''INSERT INTO client_accounts
-      (id,client_instance_id,customer_id,account_name,is_active,created_at,primary_goal,currency,campaign_goal_type,creative_lookback_days,creative_min_impressions,cac_ceiling,bid_budget_change_pct,bid_budget_cooldown_days)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',(aid,client_id,customer_id,(body.account_name or customer_id).strip(),1,t,*settings))
-    return {'ok':True,'account':{'id':aid,'customer_id':customer_id,'account_name':body.account_name or customer_id}}
 class ClientUpdateIn(BaseModel):
-    name: str; slug: str; mcc_name: str | None = None; mcc_id: str | None = None; codex_model: str | None = None
+    name: str; slug: str; codex_model: str | None = None
     scheduling_timezone: str | None = None
 @app.patch('/api/admin/clients/{client_id}')
 async def update_client(client_id: str, body: ClientUpdateIn, request: Request):
     user=await csrf(request); s=request.app.state.store; client_for_user(s,user,client_id)
     if user['role']!='admin': raise HTTPException(403,'admin required')
-    name=body.name.strip(); slug=body.slug.strip().lower().replace(' ','-'); mcc_id=''.join(ch for ch in (body.mcc_id or '') if ch.isdigit())
+    name=body.name.strip(); slug=body.slug.strip().lower().replace(' ','-')
     existing=s.one('SELECT scheduling_timezone FROM client_instances WHERE id=?',(client_id,))
     if not existing: raise HTTPException(404,'client not found')
     scheduling_timezone=validated_scheduling_timezone(
         body.scheduling_timezone if body.scheduling_timezone is not None else existing['scheduling_timezone'])
     if not name or not slug: raise HTTPException(400,'client name and slug are required')
-    if len(mcc_id) not in {0,9,10}: raise HTTPException(400,'MCC ID must contain 9 or 10 digits')
     if s.one('SELECT id FROM client_instances WHERE slug=? AND id<>?',(slug,client_id)): raise HTTPException(409,'client slug already exists')
-    s.run('''UPDATE client_instances SET display_name=?,slug=?,mcc_id=?,mcc_name=?,codex_model=?,
-      scheduling_timezone=? WHERE id=?''',(name,slug,mcc_id,body.mcc_name or '',(body.codex_model or '').strip(),scheduling_timezone,client_id))
-    if s.one('SELECT client_instance_id FROM client_google_configs WHERE client_instance_id=?',(client_id,)):
-        s.run('UPDATE client_google_configs SET mcc_id=?,mcc_name=?,updated_at=? WHERE client_instance_id=?',(mcc_id,body.mcc_name or '',now(),client_id))
-    return {'ok':True,'client_id':client_id,'display_name':name,'slug':slug,'mcc_id':mcc_id,'mcc_name':body.mcc_name or '',
-            'scheduling_timezone':scheduling_timezone}
-class AccountUpdateIn(BaseModel):
-    account_name: str = ''
-    customer_id: str
-    is_active: bool = True
-    primary_goal: str = 'in_app_conversions'
-    currency: str = ''
-    creative_lookback_days: int = 15
-    creative_min_impressions: int = 50000
-    cac_ceiling: float = 200
-    bid_budget_change_pct: float = 10
-    bid_budget_cooldown_days: int = 14
-@app.patch('/api/admin/clients/{client_id}/accounts/{account_id}')
-async def update_client_account(client_id: str, account_id: str, body: AccountUpdateIn, request: Request):
-    user=await csrf(request); s=request.app.state.store; client_for_user(s,user,client_id)
-    if user['role']!='admin': raise HTTPException(403,'admin required')
-    customer_id=''.join(ch for ch in body.customer_id if ch.isdigit())
-    account=s.one('SELECT * FROM client_accounts WHERE id=? AND client_instance_id=?',(account_id,client_id))
-    if not account: raise HTTPException(404,'account not found')
-    if len(customer_id)!=10: raise HTTPException(400,'customer ID must contain 10 digits')
-    if s.one('SELECT id FROM client_accounts WHERE client_instance_id=? AND customer_id=? AND id<>?',(client_id,customer_id,account_id)): raise HTTPException(409,'account customer ID already exists')
-    supplied = body.model_fields_set
-    merged = dict(account)
-    merged.update(body.model_dump(exclude_unset=True))
-    body = AccountUpdateIn(**{key: merged[key] for key in AccountUpdateIn.model_fields})
-    name=body.account_name.strip() or customer_id
-    settings=account_settings(body)
-    from lib.bob.platform.goals import account_goals, APPROACH_FIELDS
-    goals = account_goals(dict(account, goals=json.loads(account['goals_json'])))
-    for key, (legacy, _) in APPROACH_FIELDS.items():
-        if legacy in supplied:
-            goals['usual_approach'][key] = merged[legacy]
-    s.run('''UPDATE client_accounts SET account_name=?,customer_id=?,is_active=?,primary_goal=?,currency=?,campaign_goal_type=?,creative_lookback_days=?,creative_min_impressions=?,cac_ceiling=?,bid_budget_change_pct=?,bid_budget_cooldown_days=?,goals_json=? WHERE id=?''',(name,customer_id,int(body.is_active),*settings,json.dumps(goals),account_id))
-    return {'ok':True,'account_id':account_id,'account_name':name,'customer_id':customer_id,'is_active':body.is_active,**dict(zip(('primary_goal','currency','campaign_goal_type','creative_lookback_days','creative_min_impressions','cac_ceiling','bid_budget_change_pct','bid_budget_cooldown_days'),settings))}
-class GoalsIn(BaseModel):
-    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
-    objective: str = ''
-    targets: dict[str, float] = {}
-    usual_approach: dict[str, float | None] = {}
-    priority_order: list[str] = []
-    budget_envelope: dict[str, float] = {}
-    risk_constraints: list[str] = []
-    excluded_entities: list[str] = []
-    protected_names: list[str] = []
-    review_date: str | None = None
-
-@app.put('/api/admin/clients/{client_id}/accounts/{account_id}/goals')
-async def save_account_goals(client_id: str, account_id: str, body: GoalsIn, request: Request):
-    user = await csrf(request)
-    if user['role'] != 'admin':
-        raise HTTPException(403, 'admin required')
-    store = request.app.state.store
-    account = store.one('SELECT * FROM client_accounts WHERE id=? AND client_instance_id=?', (account_id, client_id))
-    if not account:
-        raise HTTPException(404, 'account not found')
-    if set(body.usual_approach) - {'cac_reference', 'typical_change_pct', 'preferred_wait_days'}:
-        raise HTTPException(400, 'unknown usual approach field')
-    if any(value < 0 for value in (*body.targets.values(), *body.budget_envelope.values(),
-                                   *(v for v in body.usual_approach.values() if v is not None))):
-        raise HTTPException(400, 'targets and budget values must be nonnegative')
-    if body.review_date:
-        try:
-            datetime.strptime(body.review_date, '%Y-%m-%d')
-        except ValueError:
-            raise HTTPException(400, 'review date must be YYYY-MM-DD')
-    goals = body.model_dump()
-    if 'usual_approach' not in body.model_fields_set:
-        from lib.bob.platform.goals import account_goals
-        goals['usual_approach'] = account_goals(dict(account, goals=json.loads(account['goals_json'])))['usual_approach']
-    store.run('UPDATE client_accounts SET goals_json=? WHERE id=?', (json.dumps(goals), account_id))
-    return {'ok': True, 'goals': goals}
-
+    s.run('''UPDATE client_instances SET display_name=?,slug=?,codex_model=?,
+      scheduling_timezone=? WHERE id=?''',(name,slug,(body.codex_model or '').strip(),scheduling_timezone,client_id))
+    return {'ok':True,'client_id':client_id,'display_name':name,'slug':slug,'scheduling_timezone':scheduling_timezone}
 class UserCreateIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     identifier: str
@@ -1276,23 +988,13 @@ async def update_client_user(client_id: str, uid: str, body: UserUpdateIn, reque
     if body.status not in {'approved','waitlisted','suspended'}: raise HTTPException(400,'invalid user status')
     s.run('UPDATE client_memberships SET status=? WHERE user_id=? AND client_instance_id=?',(body.status,uid,client_id))
     return {'ok':True,'user_id':uid,'status':body.status}
-@app.post('/api/admin/clients/{client_id}/users/{uid}/google-ads/reauth')
-async def require_user_google_reauth(client_id: str, uid: str, request: Request):
-    admin=await csrf(request); s=request.app.state.store; client_for_user(s,admin,client_id)
-    if admin['role']!='admin': raise HTTPException(403,'admin required')
-    member=s.one('SELECT role FROM client_memberships WHERE user_id=? AND client_instance_id=?',(uid,client_id))
-    if not member or member['role']!='member': raise HTTPException(404,'client user not found')
-    connection=s.one('SELECT id FROM google_ads_connections WHERE user_id=? AND client_instance_id=?',(uid,client_id))
-    if not connection: raise HTTPException(409,'user has no Google Ads connection to renew')
-    s.run('UPDATE google_ads_connections SET status="reauth_required",last_error="Reauthorization requested by an administrator",updated_at=? WHERE id=?',(now(),connection['id']))
-    return {'ok':True,'user_id':uid,'google_status':'reauth_required'}
 @app.delete('/api/admin/clients/{client_id}/users/{uid}')
 async def remove_client_user(client_id: str, uid: str, request: Request):
     admin=await csrf(request); s=request.app.state.store; client_for_user(s,admin,client_id)
     if admin['role']!='admin': raise HTTPException(403,'admin required')
     target=s.one('SELECT * FROM users WHERE id=?',(uid,)); member=s.one('SELECT * FROM client_memberships WHERE user_id=? AND client_instance_id=?',(uid,client_id))
     if not target or target['role']=='admin' or not member: raise HTTPException(404,'client user not found')
-    s.run('DELETE FROM user_account_access WHERE user_id=? AND account_id IN (SELECT id FROM client_accounts WHERE client_instance_id=?)',(uid,client_id))
+    package_chat.res.revoke_all(s,client_id,uid)
     s.run('DELETE FROM client_memberships WHERE user_id=? AND client_instance_id=?',(uid,client_id))
     if not s.one('SELECT 1 FROM client_memberships WHERE user_id=?',(uid,)): s.run('DELETE FROM users WHERE id=?',(uid,))
     return {'ok':True,'user_id':uid,'client_id':client_id}
@@ -1320,96 +1022,14 @@ async def admin_reset_user_password(uid: str, body: AdminPasswordIn, request: Re
     s.run('UPDATE users SET password_hash=?,password_must_change=0 WHERE id=?',(hash_password(body.password),uid))
     return {'ok':True,'user_id':uid}
 
-@app.post('/api/admin/google-ads/config')
-async def save_google_config(body: GoogleConfigIn, request: Request):
-    user=await csrf(request); s=request.app.state.store
-    client_id=body.client_instance_id or client_for_user(s,user)
-    if user['role']!='admin':
-        raise HTTPException(403,'admin required')
-    oauth_id, oauth_secret = oauth_client_values(body.oauth_client_json)
-    oauth_id = body.client_id or oauth_id; oauth_secret = body.client_secret or oauth_secret
-    if not body.developer_token.strip() or not oauth_id or not oauth_secret:
-        raise HTTPException(400,'developer token and OAuth client credentials are required')
-    t=now(); env=environment_name(); existing_global=global_google_config(s)
-    dev_ref=app.state.secrets.put(body.developer_token.strip())
-    secret_ref=app.state.secrets.put(oauth_secret)
-    saved_base_url=(body.base_url or default_base_url()).strip().rstrip('/')
-    saved_redirect=(body.redirect_uri or f'{saved_base_url}/api/google-ads/oauth/callback').strip()
-    if existing_global:
-        s.run('UPDATE global_google_configs SET developer_token_ref=?,oauth_client_id=?,oauth_client_secret_ref=?,base_url=?,redirect_uri=?,updated_at=? WHERE environment=?',(dev_ref,oauth_id,secret_ref,saved_base_url,saved_redirect,t,env))
-    else:
-        s.run('INSERT INTO global_google_configs (environment,developer_token_ref,oauth_client_id,oauth_client_secret_ref,base_url,redirect_uri,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',(env,dev_ref,oauth_id,secret_ref,saved_base_url,saved_redirect,t,t))
-    existing=s.one('SELECT * FROM client_google_configs WHERE client_instance_id=?',(client_id,))
-    mcc_id=(body.mcc_id or '').replace('-',''); mcc_name=body.mcc_name or ''
-    if existing:
-        s.run('UPDATE client_google_configs SET developer_token_ref=?,oauth_client_id=?,oauth_client_secret_ref=?,mcc_id=?,mcc_name=?,updated_at=? WHERE client_instance_id=?',(dev_ref,oauth_id,secret_ref,mcc_id,mcc_name,t,client_id))
-    else:
-        s.run('INSERT INTO client_google_configs (client_instance_id,developer_token_ref,oauth_client_id,oauth_client_secret_ref,mcc_id,mcc_name,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)',(client_id,dev_ref,oauth_id,secret_ref,mcc_id,mcc_name,t,t))
-    return {'ok':True,'client_instance_id':client_id,'environment':env,'oauth_client_id':oauth_id,'base_url':saved_base_url,'redirect_uri':saved_redirect,'mcc_id':mcc_id or None}
-
-@app.get('/api/admin/google-ads/config')
-async def get_google_config(request: Request):
-    user=await csrf(request); s=request.app.state.store; client_id=request.query_params.get('client_instance_id')
-    if user['role']!='admin': raise HTTPException(403,'admin required')
-    if client_id: client_for_user(s,user,client_id)
-    row=global_google_config(s); client=s.one('SELECT client_instance_id,mcc_id,mcc_name,created_at,updated_at FROM client_google_configs WHERE client_instance_id=?',(client_id,)) if client_id else None
-    return {'configured':bool(row),'environment':environment_name(),'oauth_client_id':row['oauth_client_id'] if row else None,'base_url':row['base_url'] if row else default_base_url(),'redirect_uri':row['redirect_uri'] if row else redirect_uri(),'client':dict(client) if client else None}
-@app.post('/api/admin/google-ads/test')
-async def test_google_config(request: Request):
-    user=await csrf(request); s=request.app.state.store
-    if user['role']!='admin': raise HTTPException(403,'admin required')
-    config=global_google_config(s)
-    if not config: return {'status':'not_configured','checks':[],'message':'Configure the Bob Google Ads application first.'}
-    checks=[{'name':'OAuth client configured','ok':bool(config['oauth_client_id'] and config['oauth_client_secret_ref'])},{'name':'Redirect URI configured','ok':bool(config['redirect_uri'])},{'name':'Authorization URL ready','ok':True},{'name':'Developer token present','ok':bool(config['developer_token_ref'])}]
-    return {'status':'ready_for_user_authorization','checks':checks,'message':'Ready for a client user to authorize Google Ads.'}
-
-@app.post('/api/admin/users/{uid}/accounts/{account_id}/grant')
-async def grant_account(uid: str, account_id: str, body: AccountPermissionIn, request: Request):
-    admin=await csrf(request); s=request.app.state.store
-    if admin['role']!='admin': raise HTTPException(403,'admin required')
-    account=s.one('SELECT * FROM client_accounts WHERE id=?',(account_id,)); target=s.one('SELECT * FROM users WHERE id=?',(uid,))
-    if not account or not target: raise HTTPException(404,'user or account not found')
-    if not membership(s,admin,account['client_instance_id']) or not membership(s,target,account['client_instance_id']): raise HTTPException(403,'client membership required')
-    if body.permission not in {'read','read_write'}: raise HTTPException(400,'permission must be read or read_write')
-    current=s.one('SELECT can_schedule FROM user_account_access WHERE user_id=? AND account_id=?',(uid,account_id))
-    can_schedule=int(body.can_schedule) if body.can_schedule is not None else int(current['can_schedule']) if current else 0
-    s.run('''INSERT INTO user_account_access
-      (user_id,account_id,permission,can_schedule,granted_by,created_at)
-      VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,account_id) DO UPDATE SET
-      permission=excluded.permission,can_schedule=excluded.can_schedule,
-      granted_by=excluded.granted_by,created_at=excluded.created_at''',
-      (uid,account_id,body.permission,can_schedule,admin['id'],now()))
-    return {'ok':True,'user_id':uid,'account_id':account_id,'permission':body.permission,'can_schedule':bool(can_schedule)}
-
-@app.post('/api/admin/users/{uid}/accounts/{account_id}/revoke')
-async def revoke_account(uid: str, account_id: str, request: Request):
-    admin=await csrf(request); s=request.app.state.store
-    if admin['role']!='admin': raise HTTPException(403,'admin required')
-    account=s.one('SELECT * FROM client_accounts WHERE id=?',(account_id,))
-    if not account or not membership(s,admin,account['client_instance_id']): raise HTTPException(404,'account not found')
-    s.run('DELETE FROM user_account_access WHERE user_id=? AND account_id=?',(uid,account_id)); return {'ok':True}
-
-@app.get('/api/admin/accounts')
-async def admin_accounts(request: Request):
-    user=await csrf(request); s=request.app.state.store
-    if user['role']!='admin': raise HTTPException(403,'admin required')
-    client_id=client_for_user(s,user)
-    accounts=s.all('SELECT id,customer_id,account_name,is_active FROM client_accounts WHERE client_instance_id=? ORDER BY customer_id',(client_id,))
-    result=[]
-    for account in accounts:
-        grants=s.all('''SELECT u.id user_id,u.email_or_identifier,ua.permission FROM user_account_access ua
-          JOIN users u ON u.id=ua.user_id WHERE ua.account_id=? ORDER BY u.email_or_identifier''',(account['id'],))
-        item=dict(account); item['grants']=[dict(g) for g in grants]; result.append(item)
-    return result
-
 @app.get('/api/admin/codex-sessions/{jid}/conversation')
 async def admin_codex_session_conversation(jid: str, request: Request):
     user=await csrf(request); s=request.app.state.store
     if user['role']!='admin': raise HTTPException(403,'admin required')
     row=s.one('''SELECT j.id AS job_id,c.id AS conversation_id,c.title,u.email_or_identifier AS user_identifier,
-      ci.display_name AS client_name,a.account_name,a.customer_id
+      ci.display_name AS client_name,r.name AS account_name,r.external_id AS customer_id
       FROM jobs j JOIN conversations c ON c.id=j.conversation_id JOIN users u ON u.id=c.user_id
-      LEFT JOIN client_instances ci ON ci.id=c.client_instance_id LEFT JOIN client_accounts a ON a.id=c.account_id
+      LEFT JOIN client_instances ci ON ci.id=c.client_instance_id LEFT JOIN resources r ON r.id=c.resource_id
       WHERE j.id=?''',(jid,))
     if not row: raise HTTPException(404,'job not found')
     messages=s.all('''SELECT m.role,m.content,m.status,m.created_at FROM messages m
@@ -1420,50 +1040,6 @@ async def admin_codex_session_conversation(jid: str, request: Request):
                   ORDER BY event_id DESC LIMIT 1)
       ORDER BY m.created_at,m.id''',(jid,jid))
     return {'job':dict(row),'messages':[dict(message) for message in messages]}
-
-@app.post('/api/google-ads/oauth/start')
-async def google_oauth_start(request: Request):
-    user=await csrf(request); s=request.app.state.store
-    client_id=client_for_user(s,user,request.query_params.get('client_instance_id'))
-    authorization_url,expires=create_google_oauth_transaction(s,user,client_id,request.query_params.get('return_path','/'))
-    return {'authorization_url':authorization_url,'expires_at':expires}
-
-def oauth_return_conversation(store, transaction):
-    query=dict(parse_qsl(urlsplit(transaction['return_path'] or '/').query,keep_blank_values=True))
-    conversation_id=query.get('conversation')
-    if not conversation_id:
-        return None
-    return store.one('SELECT id FROM conversations WHERE id=? AND user_id=? AND client_instance_id=?',(
-        conversation_id,transaction['user_id'],transaction['client_instance_id']))
-
-@app.get('/api/google-ads/oauth/callback')
-async def google_oauth_callback(code: str | None = None, state: str | None = None, error: str | None = None, request: Request = None):
-    if not state: return RedirectResponse(url='/?google_auth=failed', status_code=303)
-    s=request.app.state.store; tx=s.one('SELECT * FROM oauth_transactions WHERE state_hash=? AND status="pending"',(hash_code(state),))
-    if not tx or tx['expires_at'] < now(): return RedirectResponse(url='/?google_auth=failed', status_code=303)
-    def result(status):
-        path=tx['return_path'] or '/'; parts=urlsplit(path); query=dict(parse_qsl(parts.query,keep_blank_values=True)); query['google_auth']=status
-        return RedirectResponse(url=urlunsplit(('', '', parts.path or '/', urlencode(query), '')), status_code=303)
-    if error: s.run('UPDATE oauth_transactions SET status="failed" WHERE id=?',(tx['id'],)); return result('failed')
-    if not code: s.run('UPDATE oauth_transactions SET status="failed" WHERE id=?',(tx['id'],)); return result('failed')
-    config=client_google_config(s,tx['client_instance_id'])
-    try:
-        if not config: raise HTTPException(503,'Google Ads application is not configured')
-        token=exchange_google_code(code,config['oauth_client_id'],app.state.secrets.get(config['oauth_client_secret_ref']),app.state.secrets.get(tx['pkce_verifier_ref']),configured_redirect_uri(s))
-    except Exception as exc:
-        s.run('UPDATE oauth_transactions SET status="failed" WHERE id=?',(tx['id'],)); runtime_log('oauth_failed',user_id=tx['user_id'],client_instance_id=tx['client_instance_id'],error_type=type(exc).__name__); return result('failed')
-    refresh=token.get('refresh_token')
-    if not refresh: s.run('UPDATE oauth_transactions SET status="failed" WHERE id=?',(tx['id'],)); return result('failed')
-    existing=s.one('SELECT id FROM google_ads_connections WHERE user_id=? AND client_instance_id=?',(tx['user_id'],tx['client_instance_id']))
-    ref=app.state.secrets.put(refresh); t=now()
-    if existing: s.run('UPDATE google_ads_connections SET refresh_token_ref=?,scopes=?,status="connected",last_error=NULL,last_verified_at=?,updated_at=? WHERE id=?',(ref,token.get('scope','https://www.googleapis.com/auth/adwords'),t,t,existing['id']))
-    else: s.run('INSERT INTO google_ads_connections VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(new_id(),tx['user_id'],tx['client_instance_id'],None,None,ref,token.get('scope','https://www.googleapis.com/auth/adwords'),'connected',t,None,t,t))
-    s.run('UPDATE oauth_transactions SET status="consumed" WHERE id=?',(tx['id'],))
-    conversation=oauth_return_conversation(s,tx)
-    if conversation:
-        s.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',(new_id(),conversation['id'],'assistant',OAUTH_SUCCESS_MESSAGE,'completed',now()))
-        s.run('UPDATE conversations SET last_activity_at=? WHERE id=?',(now(),conversation['id']))
-    return result('success')
 
 def datetime_plus(hours):
     from datetime import datetime,timedelta,timezone
@@ -1476,27 +1052,23 @@ async def conversation(request, cid):
 async def conversations(request: Request):
     user=await current_user(request); rows=request.app.state.store.all('SELECT * FROM conversations WHERE user_id=? ORDER BY last_activity_at DESC',(user['id'],)); return [dict(x) for x in rows]
 
-def create_account_conversation(store, user, client_instance_id, account_id):
-    """Create the durable, account-bound shell for one user's Bob conversation."""
+def create_resource_conversation(store, user, client_instance_id, resource_id):
+    """Create the durable, resource-bound shell for one user's Bob conversation."""
     cid=new_id(); t=now()
     store.run('''INSERT INTO conversations
-      (id,user_id,client_instance_id,account_id,agent_backend,agent_session_id,workspace_id,title,created_at,last_activity_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?)''',(cid,user['id'],client_instance_id,account_id,'codex',None,cid,'New conversation',t,t))
-    return {'id':cid,'account_id':account_id}
+      (id,user_id,client_instance_id,resource_id,agent_backend,agent_session_id,workspace_id,title,created_at,last_activity_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)''',(cid,user['id'],client_instance_id,resource_id,'codex',None,cid,'New conversation',t,t))
+    return {'id':cid,'resource_id':resource_id}
+
+def permitted_resource_ids(store, user, client_instance_id):
+    return [r.id for r in package_chat.res.permitted_resources(store, user['id'], user['role'], client_instance_id)]
 
 @app.post('/api/conversations')
 async def create_conversation(request: Request):
     user=await csrf(request); s=request.app.state.store; m=membership(s,user)
     if not m: raise HTTPException(403,'no client access')
-    accounts = permitted_accounts(s, user, m['client_instance_id'])
-    account_id = accounts[0]['id'] if accounts else None
-    created = create_account_conversation(s, user, m['client_instance_id'], account_id)
-    packages = [] if accounts else package_chat.picker_entries(s, user, m['client_instance_id'])
-    if packages:
-        resource_id = package_chat.res.parse_picker_id(packages[0]['id'])
-        s.run('UPDATE conversations SET resource_id=? WHERE id=?', (resource_id, created['id']))
-        created['resource_id'] = resource_id
-    return created
+    resources = permitted_resource_ids(s, user, m['client_instance_id'])
+    return create_resource_conversation(s, user, m['client_instance_id'], resources[0] if resources else None)
 
 def asset_payload(row):
     return {
@@ -1638,36 +1210,23 @@ async def download_asset(asset_id: str, request: Request):
 async def user_accounts(request: Request):
     user=await current_user(request); s=request.app.state.store; client=membership(s,user)
     if not client: raise HTTPException(403,'no client access')
-    return permitted_accounts(s, user, client['client_instance_id'])+package_chat.picker_entries(s, user, client['client_instance_id'])
+    return package_chat.picker_entries(s, user, client['client_instance_id'])
 
 @app.post('/api/conversations/{cid}/account')
 async def select_conversation_account(cid: str, body: AccountSelectIn, request: Request):
     user,row=await conversation(request,cid); s=request.app.state.store
-    resource_id=package_chat.res.parse_picker_id(body.account_id)
-    if resource_id:
-        try: package_chat.permitted_resource(s,user,row['client_instance_id'],resource_id)
-        except package_chat.res.AccessError: raise HTTPException(404,'account not found') from None
-    else:
-        account=next((account for account in permitted_accounts(s, user, row['client_instance_id']) if account['id']==body.account_id), None)
-        if not account: raise HTTPException(404,'account not found')
+    resource_id=body.account_id
+    if resource_id not in permitted_resource_ids(s, user, row['client_instance_id']):
+        raise HTTPException(404,'account not found')
     active=s.one('SELECT id FROM jobs WHERE conversation_id=? AND status IN ("queued","running") ORDER BY created_at DESC LIMIT 1',(cid,))
     if active:
         raise HTTPException(409,'Bob is still working on this conversation. Stop or wait for the current job before changing accounts.')
-    if resource_id:
-        target=s.one('''SELECT id FROM conversations WHERE user_id=? AND client_instance_id=? AND resource_id=?
-          ORDER BY last_activity_at DESC LIMIT 1''',(user['id'],row['client_instance_id'],resource_id))
-        created=target is None
-        if created:
-            target=create_account_conversation(s,user,row['client_instance_id'],None)
-            s.run('UPDATE conversations SET resource_id=? WHERE id=?',(resource_id,target['id']))
-        return {'ok':True,'account_id':body.account_id,'conversation_id':target['id'],'created':created}
-    target=s.one('''SELECT id FROM conversations
-      WHERE user_id=? AND client_instance_id=? AND account_id=?
-      ORDER BY last_activity_at DESC LIMIT 1''',(user['id'],row['client_instance_id'],body.account_id))
+    target=s.one('''SELECT id FROM conversations WHERE user_id=? AND client_instance_id=? AND resource_id=?
+      ORDER BY last_activity_at DESC LIMIT 1''',(user['id'],row['client_instance_id'],resource_id))
     created=target is None
     if created:
-        target=create_account_conversation(s,user,row['client_instance_id'],body.account_id)
-    return {'ok':True,'account_id':body.account_id,'conversation_id':target['id'],'created':created}
+        target=create_resource_conversation(s,user,row['client_instance_id'],resource_id)
+    return {'ok':True,'account_id':resource_id,'conversation_id':target['id'],'created':created}
 @app.get('/api/conversations/{cid}')
 async def get_conversation(cid: str, request: Request):
     _,row=await conversation(request,cid); s=request.app.state.store
@@ -1702,22 +1261,21 @@ async def conversation_events(cid: str, request: Request):
 @app.post('/api/conversations/{cid}/messages')
 async def message(cid: str, body: MessageIn, request: Request):
     user,row=await conversation(request,cid); s=request.app.state.store; row=dict(row)
-    if not row.get('account_id') and not row.get('resource_id'):
-        available=permitted_accounts(s,user,row['client_instance_id'])
+    if not row.get('resource_id'):
+        available=permitted_resource_ids(s,user,row['client_instance_id'])
         if len(available)==1:
-            row['account_id']=available[0]['id']
-            s.run('UPDATE conversations SET account_id=?,last_activity_at=? WHERE id=?',(row['account_id'],now(),cid))
+            row['resource_id']=available[0]
+            s.run('UPDATE conversations SET resource_id=?,last_activity_at=? WHERE id=?',(row['resource_id'],now(),cid))
     active = s.one('SELECT id FROM jobs WHERE conversation_id=? AND status IN ("queued","running") ORDER BY created_at DESC LIMIT 1',(cid,))
     if active:
         raise HTTPException(409, 'Bob is still working on this conversation. Please wait for the current job or stop it before sending another prompt.')
     assets=validated_message_assets(s,user,row,body.attachment_ids)
     command=schedule_command(body.content)
-    if is_google_setup_request(body.content) and not row.get('resource_id'):
+    if is_google_setup_request(body.content) and not package_chat.is_package_conversation(s,row):
         mid,_=insert_user_message(s,cid,body.content,assets)
-        reply=hosted_connection_reply(s,user,row['client_instance_id'],f'/?conversation={cid}')
+        reply=google_ads.setup_reply(s,app.state.secrets,user,row['client_instance_id'],f'/?conversation={cid}')
         s.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',(new_id(),cid,'assistant',reply,'completed',now()))
         return {'job_id':None,'message_id':mid,'immediate_response':reply}
-    connection=s.one('SELECT status FROM google_ads_connections WHERE user_id=? AND client_instance_id=?',(user['id'],row['client_instance_id']))
     allowed,_reason = is_obviously_bob_scope(s, row, body.content)
     if not allowed and not assets:
         mid,_=insert_user_message(s,cid,body.content,assets)
@@ -1729,7 +1287,7 @@ async def message(cid: str, body: MessageIn, request: Request):
     if lock.locked(): raise HTTPException(409,'conversation is busy')
     mid,t=insert_user_message(s,cid,body.content,assets); jid=new_id(); s.run('''INSERT INTO jobs
       (id,conversation_id,message_id,status,error,started_at,completed_at,created_at)
-      VALUES (?,?,?,?,?,?,?,?)''',(jid,cid,mid,'queued',None,None,None,t)); runtime_log('job_queued',job_id=jid,conversation_id=cid,user_id=row['user_id'],client_instance_id=row['client_instance_id'],account_id=row.get('account_id'),schedule_action=command); asyncio.create_task(run_job(request.app,jid,cid,body.content,row,lock,schedule_action=command)); return {'job_id':jid,'message_id':mid}
+      VALUES (?,?,?,?,?,?,?,?)''',(jid,cid,mid,'queued',None,None,None,t)); runtime_log('job_queued',job_id=jid,conversation_id=cid,user_id=row['user_id'],client_instance_id=row['client_instance_id'],resource_id=row.get('resource_id'),schedule_action=command); asyncio.create_task(run_job(request.app,jid,cid,body.content,row,lock,schedule_action=command)); return {'job_id':jid,'message_id':mid}
 
 def scheduled_run_for_job(store, job_id):
     row=store.one('SELECT * FROM scheduled_runs WHERE job_id=?',(job_id,))
@@ -1776,18 +1334,17 @@ def fail_scheduled_dispatch(app_instance, task, run, reply, category):
 async def dispatch_scheduled_task(app_instance, task, run):
     s=app_instance.state.store; repo=ScheduleRepository(s)
     user=s.one('SELECT * FROM users WHERE id=? AND status="approved"',(task['owner_user_id'],))
-    account=s.one('SELECT * FROM client_accounts WHERE id=? AND client_instance_id=? AND is_active=1',
-                  (task['account_id'],task['client_instance_id']))
+    account=google_ads.account(s,task['client_instance_id'],task['resource_id'])
     if not user or not membership(s,user,task['client_instance_id']):
         return fail_scheduled_dispatch(app_instance,task,run,
             'I couldn’t run this job because its owner no longer has access. Ask your Admin to review it.',
             'owner_access')
-    if not account or not can_schedule_account(s,user,task['account_id']):
+    if not account or not account['is_active'] or not can_schedule_resource(s,user,task['resource_id']):
         return fail_scheduled_dispatch(app_instance,task,run,
             'I couldn’t run this job because scheduling or account access was removed. Ask your Admin to review it.',
             'account_access')
-    if hosted_connection_state(s,user,task['client_instance_id'])!='connected':
-        return fail_scheduled_dispatch(app_instance,task,run,google_auth_handoff(
+    if google_ads.connection_state(s,user,task['client_instance_id'])!='connected':
+        return fail_scheduled_dispatch(app_instance,task,run,google_ads.auth_handoff(
             s,user['id'],task['client_instance_id']),'google_authorization')
     row=s.one('SELECT * FROM conversations WHERE id=? AND user_id=?',
               (task['conversation_id'],task['owner_user_id']))
@@ -1803,7 +1360,7 @@ async def dispatch_scheduled_task(app_instance, task, run):
     repo.attach_job(run['id'],job_id,message_id)
     publish_conversation_event(app_instance,row['id'],{'type':'scheduled_job','job_id':job_id})
     runtime_log('scheduled_job_queued',job_id=job_id,scheduled_task_id=task['id'],scheduled_run_id=run['id'],
-                conversation_id=row['id'],user_id=row['user_id'],account_id=row['account_id'])
+                conversation_id=row['id'],user_id=row['user_id'],resource_id=row['resource_id'])
     lock=app_instance.state.locks.setdefault(row['id'],asyncio.Lock())
     prompt=(task['prompt']+'\n\nThis is a scheduled read-only run. Always produce a dated customer-facing '
             'Markdown report in the selected account wiki, link it in the final response using Bob’s Artifact marker, '
@@ -1838,7 +1395,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     if changed.rowcount: s.event(jid,'terminal',{'status':'CANCELLED'})
                 if scheduled: ScheduleRepository(s).finish(scheduled['id'],'interrupted','The scheduled run was stopped.')
                 runtime_log('job_cancelled',job_id=jid,conversation_id=cid); return
-            started=time.monotonic(); s.run('UPDATE jobs SET status="running",started_at=? WHERE id=?',(now(),jid)); s.event(jid,'status',{'status':'THINKING'}); runtime_log('job_started',job_id=jid,conversation_id=cid,user_id=row['user_id'],client_instance_id=row['client_instance_id'],account_id=row.get('account_id'),timeout_seconds=job_timeout_seconds())
+            started=time.monotonic(); s.run('UPDATE jobs SET status="running",started_at=? WHERE id=?',(now(),jid)); s.event(jid,'status',{'status':'THINKING'}); runtime_log('job_started',job_id=jid,conversation_id=cid,user_id=row['user_id'],client_instance_id=row['client_instance_id'],resource_id=row.get('resource_id'),timeout_seconds=job_timeout_seconds())
             auth_required = False
             reported_usage = None
             analysis_marked = False
@@ -1857,7 +1414,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     schedule_tool = schedule_tool_marker(event)
                     if schedule_tool:
                         handle_schedule_tool_completion(app_instance,jid,schedule_tool)
-                package_job = package_chat.prepare_package_job(s,row,STATE_ROOT,ROOT) if row.get('resource_id') else None
+                package_job = package_chat.prepare_package_job(s,row,STATE_ROOT,ROOT) if package_chat.is_package_conversation(s,row) else None
                 if package_job:
                     workspace, state_root = package_job.workspace, package_job.workspace.parent / 'state'
                     state_root.mkdir(parents=True, exist_ok=True)
@@ -1866,9 +1423,9 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 chat_media_root=workspace/'.chat-media'
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
-                runtime_config=None if schedule_action or package_job else runtime_google_config(s,row['user_id'],row['client_instance_id'],state_root,row['account_id'])
+                runtime_config=None if schedule_action or package_job else google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,row.get('resource_id'))
                 creative_config=None if schedule_action or package_job else runtime_creative_config(s,row['client_instance_id'],state_root)
-                google_connected = bool(s.one('SELECT id FROM google_ads_connections WHERE user_id=? AND client_instance_id=? AND status="connected"',(row['user_id'],row['client_instance_id'])))
+                google_connected = google_ads.connected(s,row['user_id'],row['client_instance_id'])
                 environment = {
                     'BOB_STATE_ROOT': str(state_root),
                     'BOB_SHARED_STATE_ROOT': str(STATE_ROOT),
@@ -1883,12 +1440,12 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     environment['BOB_GOOGLE_ADS_RUNTIME_CONFIG'] = runtime_config
                 if creative_config:
                     environment['BOB_CREATIVE_PROVIDER_CONFIG'] = creative_config
-                environment['BOB_ACCOUNT_PERMISSION'] = package_job.permission if package_job else account_permission(s, row['user_id'], row['client_instance_id'], row.get('account_id'))
+                environment['BOB_ACCOUNT_PERMISSION'] = package_job.permission if package_job else resource_permission(s, row['user_id'], row['client_instance_id'], row.get('resource_id'))
                 if package_job: environment.update(package_job.environment)
-                selected_account=s.one('SELECT account_name,customer_id FROM client_accounts WHERE id=? AND client_instance_id=?',(row['account_id'],row['client_instance_id'])) if row.get('account_id') else None
+                selected_account=None if package_job else google_ads.account(s,row['client_instance_id'],row.get('resource_id'))
                 if selected_account:
                     environment['BOB_SELECTED_CUSTOMER_ID'] = selected_account['customer_id']
-                    environment['BOB_SCHEDULE_ACCOUNT_ID'] = row['account_id']
+                    environment['BOB_SCHEDULE_RESOURCE_ID'] = row['resource_id']
                 policy=ExecutionPolicy(model=client_codex_model(s,row['client_instance_id']) or default_codex_model(),timeout_seconds=job_timeout_seconds(),environment=environment,job_id=jid,schedule_action=schedule_action)
                 media_instruction = '' if schedule_action else (
                     f"CHAT MEDIA: If you create one user-facing PNG, JPEG, WebP, or MP4 that is not already "
@@ -1921,7 +1478,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     save_learned_offscope(learned)
                     final = final[len(OFF_SCOPE_SENTINEL):].strip() or OFF_SCOPE_REPLY
                 if auth_required:
-                    final = google_auth_handoff(s,row['user_id'],row['client_instance_id'])
+                    final = google_ads.auth_handoff(s,row['user_id'],row['client_instance_id'])
                 final,generated_assets=await generated_chat_assets(s,final,workspace,row)
                 final = sanitize_user_response(
                     final,
@@ -1965,7 +1522,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     runtime_log('job_cancelled',job_id=jid,conversation_id=cid,duration_seconds=round(time.monotonic()-started,2)); runtime_log('job_resource_summary',job_id=jid,conversation_id=cid,status='cancelled',duration_seconds=round(time.monotonic()-started,2),**resource_summary()['resource_summary'])
                 else:
                     if auth_required:
-                        final = google_auth_handoff(s,row['user_id'],row['client_instance_id'])
+                        final = google_ads.auth_handoff(s,row['user_id'],row['client_instance_id'])
                         s.run('UPDATE conversations SET agent_session_id=?,last_activity_at=? WHERE id=?',(sid if 'sid' in locals() else row.get('agent_session_id'),now(),cid))
                         s.run('UPDATE jobs SET status="completed",completed_at=?,error=NULL WHERE id=?',(now(),jid))
                         assistant_message_id=new_id(); s.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',(assistant_message_id,cid,'assistant',final,'completed',now()))
@@ -1998,15 +1555,15 @@ async def active_job(cid: str, request: Request):
 async def jtbd(request: Request):
     user=await current_user(request); s=request.app.state.store; client=membership(s,user)
     if not client: raise HTTPException(403,'no client access')
-    account_ids={item['id'] for item in permitted_accounts(s,user,client['client_instance_id'])}
-    tasks=s.all('''SELECT st.*,a.account_name,a.customer_id,u.email_or_identifier owner_name
-      FROM scheduled_tasks st JOIN client_accounts a ON a.id=st.account_id
+    account_ids=set(permitted_resource_ids(s,user,client['client_instance_id']))
+    tasks=s.all('''SELECT st.*,a.name AS account_name,a.external_id AS customer_id,u.email_or_identifier owner_name
+      FROM scheduled_tasks st JOIN resources a ON a.id=st.resource_id
       JOIN users u ON u.id=st.owner_user_id
       WHERE st.client_instance_id=? AND st.status<>'deleted'
       ORDER BY st.updated_at DESC''',(client['client_instance_id'],))
     result=[]
     for row in tasks:
-        item=dict(row); can_open=item['account_id'] in account_ids or user['role']=='admin'
+        item=dict(row); can_open=item['resource_id'] in account_ids or user['role']=='admin'
         runs=[]
         for stored in s.all('''SELECT id,trigger_type,scheduled_for,started_at,completed_at,status,summary,
           recommendation_count,artifact_path,failure_category FROM scheduled_runs
@@ -2061,9 +1618,9 @@ def bob_ascii():
 
 def active_account(store, client_instance_id, account_id=None):
     if account_id:
-        row = store.one('SELECT account_name,customer_id FROM client_accounts WHERE client_instance_id=? AND id=? LIMIT 1',(client_instance_id,account_id))
+        row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE client_instance_id=? AND id=? LIMIT 1",(client_instance_id,account_id))
     else:
-        row = store.one('SELECT account_name,customer_id FROM client_accounts WHERE client_instance_id=? AND is_active=1 ORDER BY account_name LIMIT 1',(client_instance_id,))
+        row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE client_instance_id=? AND is_active=1 ORDER BY account_name LIMIT 1",(client_instance_id,))
     if row: return dict(row)
     # Compatibility fallback for existing desktop profiles during migration.
     state_root = Path(os.getenv('BOB_STATE_ROOT', str(STATE_ROOT))).expanduser().resolve()
@@ -2072,31 +1629,15 @@ def active_account(store, client_instance_id, account_id=None):
     except (OSError, ValueError, TypeError):
         return None
     return next((account for account in accounts if isinstance(account, dict) and account.get('active')), None) if isinstance(accounts, list) else None
-def sync_state_accounts(store, client_instance_id):
-    state_root=Path(os.getenv('BOB_STATE_ROOT',str(STATE_ROOT))).expanduser().resolve()
-    registry=state_root/'.bob'/'accounts.json'
-    if not registry.exists():
-        registry=ROOT/'.bob'/'accounts.json'
-    try: accounts=json.loads(registry.read_text())
-    except (OSError,ValueError,TypeError): return
-    if not isinstance(accounts,list): return
-    for account in accounts:
-        if not isinstance(account,dict): continue
-        customer=str(account.get('google_ads_customer_id','')).replace('-','').strip()
-        if not customer or store.one('SELECT id FROM client_accounts WHERE client_instance_id=? AND customer_id=?',(client_instance_id,customer)): continue
-        store.run('''INSERT INTO client_accounts
-          (id,client_instance_id,customer_id,account_name,is_active,created_at)
-          VALUES (?,?,?,?,?,?)''',(new_id(),client_instance_id,customer,account.get('account_name') or customer,1,now()))
-
 @app.get('/api/agent-info')
 async def agent_info(request: Request):
     user = await current_user(request)
     client = membership(request.app.state.store, user)
     client_row = request.app.state.store.one('SELECT display_name FROM client_instances WHERE id=?', (client['client_instance_id'],)) if client else None
     conversation_id=request.query_params.get('conversation_id')
-    conversation_row=request.app.state.store.one('SELECT account_id,resource_id FROM conversations WHERE id=? AND user_id=?',(conversation_id,user['id'])) if conversation_id else None
+    conversation_row=request.app.state.store.one('SELECT resource_id FROM conversations WHERE id=? AND user_id=?',(conversation_id,user['id'])) if conversation_id else None
     resource_name = package_chat.resource_label(request.app.state.store, client['client_instance_id'], conversation_row['resource_id']) if client and conversation_row else None
-    account = {'account_name': resource_name} if resource_name else active_account(request.app.state.store, client['client_instance_id'], conversation_row['account_id'] if conversation_row else None) if client else None
+    account = {'account_name': resource_name} if resource_name else active_account(request.app.state.store, client['client_instance_id'], None) if client else None
     configured_model = client_codex_model(request.app.state.store, client['client_instance_id']) if client else ''
     configured_model = configured_model or default_codex_model()
     return {
@@ -2124,15 +1665,15 @@ def artifact_accounts(store, user, conversation_id=None):
     client = membership(store, user)
     if not client:
         return []
-    accounts = permitted_accounts(store, user, client['client_instance_id'])
+    accounts = google_ads.permitted_accounts(store, user, client['client_instance_id'])
     if conversation_id:
         conversation = store.one(
-            'SELECT account_id FROM conversations WHERE id=? AND user_id=? AND client_instance_id=?',
+            'SELECT resource_id FROM conversations WHERE id=? AND user_id=? AND client_instance_id=?',
             (conversation_id, user['id'], client['client_instance_id']),
         )
         if not conversation:
             raise HTTPException(404, 'conversation not found')
-        accounts = [account for account in accounts if account['id'] == conversation['account_id']]
+        accounts = [account for account in accounts if account['id'] == conversation['resource_id']]
     return accounts
 
 def artifact_title(path: Path):
@@ -2220,7 +1761,7 @@ def permitted_artifact(store, user, path: str):
     if not client:
         raise HTTPException(404, 'artifact not found')
     account = next(
-        (account for account in permitted_accounts(store, user, client['client_instance_id'])
+        (account for account in google_ads.permitted_accounts(store, user, client['client_instance_id'])
          if account['customer_id'] == customer_id),
         None,
     )
@@ -2333,7 +1874,7 @@ def account_for_knowledge(store, user, customer_id):
     if not client:
         raise HTTPException(403, 'no client access')
     digits = ''.join(ch for ch in str(customer_id) if ch.isdigit())
-    account = next((a for a in permitted_accounts(store, user, client['client_instance_id']) if a['customer_id'] == digits), None)
+    account = next((a for a in google_ads.permitted_accounts(store, user, client['client_instance_id']) if a['customer_id'] == digits), None)
     if not account:
         raise HTTPException(404, 'account not found')
     return account
