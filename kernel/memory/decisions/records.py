@@ -59,7 +59,9 @@ def record(root: Path, account: str, payload: dict) -> dict:
                                            if key in {"campaign_id", "ad_group_id", "asset_id"}]
     instructions = hashlib.sha256()
     repo = Path(__file__).resolve().parents[3]
-    for path in [repo/'AGENTS.md', repo/'SOUL.md', *sorted((repo/'.agents/skills').rglob('*.md'))]:
+    skill_roots = [repo/'skills', *sorted((repo/'packages').glob('*/skills')), repo/'.agents/skills']
+    skill_files = sorted({p.resolve() for root in skill_roots if root.is_dir() for p in root.rglob('*.md')})
+    for path in [repo/'AGENTS.md', repo/'SOUL.md', *skill_files]:
         instructions.update(str(path.relative_to(repo)).encode())
         instructions.update(path.read_bytes())
     decision = dict(payload, account=account, decision_id=uuid.uuid4().hex,
