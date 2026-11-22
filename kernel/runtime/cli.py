@@ -1,4 +1,5 @@
-"""`./bob run <package> <command> [--resource NAME] [options]` in a conversation.
+"""Kernel commands in a conversation: `./bob run <package> <command> [--resource NAME] [options]` and
+`./bob ledger`.
 
 The conversation's uploaded packages and their resources are listed in the JSON file named by
 BOB_PACKAGES_FILE (written by the gateway for each turn):
@@ -26,12 +27,33 @@ def register_commands(sub) -> None:
     parser.add_argument("--list", action="store_true", help="list the packages' commands and resources")
     parser.add_argument("args", nargs=argparse.REMAINDER, help="--resource NAME, then options passed to the script")
     parser.set_defaults(func=run_cli)
+    ledger = sub.add_parser("ledger", help="what was found, proposed, approved, applied and reviewed for this client")
+    ledger.add_argument("--kind", action="append", choices=("finding", "proposal", "approval", "receipt", "review"),
+                        help="only these post types (repeatable); default all")
+    ledger.add_argument("--days", type=int, default=30, help="look back this many days (default 30)")
+    ledger.add_argument("--limit", type=int, default=50)
+    ledger.set_defaults(func=ledger_cli)
 
 
 def run_cli(args: argparse.Namespace) -> None:
     code = run_package_command(args)
     if code:
         raise SystemExit(code)
+
+
+def ledger_cli(args: argparse.Namespace) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from kernel.memory.ledger import PRECEDENCE, entries
+
+    db, user, client = (os.getenv(key, "") for key in ("BOB_METADATA_DB", "BOB_SCHEDULE_USER_ID", "BOB_CLIENT_INSTANCE_ID"))
+    if not (db and user and client):
+        print("./bob ledger works only in a hosted conversation.", file=sys.stderr)
+        raise SystemExit(2)
+    since = (datetime.now(timezone.utc) - timedelta(days=max(args.days, 0))).isoformat()
+    kinds = args.kind or [*PRECEDENCE, "approval"]
+    found = entries(db, user, client, kinds=kinds, since=since, limit=args.limit)
+    print(json.dumps({"since": since[:10], "posts": found}, indent=2, ensure_ascii=False))
 
 
 def write_packages_file(path: Path, packages: dict[str, dict[str, object]]) -> Path:

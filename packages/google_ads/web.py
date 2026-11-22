@@ -602,7 +602,7 @@ def _confirm_in_conversation(store, tx) -> None:
     conversation = store.one("SELECT id FROM conversations WHERE id=? AND user_id=? AND client_instance_id=?",
                              (query.get("conversation"), tx["user_id"], tx["client_instance_id"]))
     if conversation:
-        store.run("INSERT INTO messages VALUES (?,?,?,?,?,?)",
+        store.run("INSERT INTO messages (id,conversation_id,role,content,status,created_at) VALUES (?,?,?,?,?,?)",
                   (new_id(), conversation["id"], "assistant", OAUTH_SUCCESS_MESSAGE, "completed", now()))
         store.run("UPDATE conversations SET last_activity_at=? WHERE id=?", (now(), conversation["id"]))
 

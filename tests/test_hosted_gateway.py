@@ -1107,7 +1107,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=43', html)
+        self.assertIn('/static/app.js?v=45', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1153,7 +1153,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('state.retries<=5', js)
         self.assertIn('appendActivity', js)
         self.assertIn('pagehide', js)
-        self.assertIn("'conversation_id':target['id']",Path('server/app.py').read_text())
+        self.assertIn("'conversation_id':cid",Path('server/app.py').read_text())
         self.assertIn('create_resource_conversation',Path('server/app.py').read_text())
         self.assertIn('await load(result.conversation_id)',js)
         self.assertIn('await setupAgentPanel();await loadArtifacts()',js)
@@ -1161,10 +1161,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=43')
+        bundle=self.client.get('/static/app.js?v=45')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=43',shell.text)
+        self.assertIn('/static/app.js?v=45',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 
@@ -1251,7 +1251,7 @@ class GatewayTests(unittest.TestCase):
         marker=next(event for event in events if event['event_type']=='custom_analysis')
         self.assertEqual(marker['payload'],{'analysis_name':'Ad-hoc analysis','phase':'identified'})
         self.app.state.store.run(
-            'INSERT INTO messages VALUES (?,?,?,?,?,?)',
+            'INSERT INTO messages (id,conversation_id,role,content,status,created_at) VALUES (?,?,?,?,?,?)',
             ('earlier-message',conversation,'user','Earlier unrelated chat','completed','2000-01-01T00:00:00+00:00'),
         )
         shown=self.client.get(f'/api/admin/codex-sessions/{job}/conversation',headers={'X-CSRF-Token':csrf})
@@ -1301,7 +1301,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(invalid.status_code,400,invalid.text)
         self.assertIn('valid IANA timezone',invalid.text)
 
-    def test_account_switch_opens_a_durable_account_conversation_without_mutating_the_source(self):
+    def test_focus_switch_keeps_the_thread_and_its_history(self):
         admin_csrf=self.bootstrap()
         created=self.create_client(admin_csrf,{
             'name':'Alpha','slug':'alpha','identifier':'owner@alpha.com','password':'alpha-owner-password',
@@ -1314,27 +1314,21 @@ class GatewayTests(unittest.TestCase):
         source=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
         self.app.state.store.run('''UPDATE conversations SET agent_session_id=?,workspace_id=?,title=? WHERE id=?''',
                                  ('demand-thread','demand-workspace','Demand history',source))
-        self.app.state.store.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',
+        self.app.state.store.run('INSERT INTO messages (id,conversation_id,role,content,status,created_at) VALUES (?,?,?,?,?,?)',
                                  ('demand-message',source,'user','Keep this demand context','completed','2026-09-13T00:00:00+00:00'))
 
         switched=self.client.post(f'/api/conversations/{source}/account',headers={'X-CSRF-Token':csrf},
                                   json={'account_id':accounts['Supply']})
         self.assertEqual(switched.status_code,200,switched.text)
         target=switched.json()
-        self.assertTrue(target['created'])
-        self.assertNotEqual(target['conversation_id'],source)
-        self.assertEqual(target['account_id'],accounts['Supply'])
+        # B5: every resource is in scope, so changing the focus keeps the thread and its history.
+        self.assertEqual((target['conversation_id'],target['created'],target['account_id']),(source,False,accounts['Supply']))
         source_row=self.app.state.store.one('SELECT resource_id,agent_session_id,workspace_id,title FROM conversations WHERE id=?',(source,))
-        self.assertEqual(tuple(source_row),(accounts['Demand'],'demand-thread','demand-workspace','Demand history'))
+        self.assertEqual(tuple(source_row),(accounts['Supply'],'demand-thread','demand-workspace','Demand history'))
         self.assertEqual(self.client.get(f'/api/conversations/{source}').json()['messages'][0]['content'],'Keep this demand context')
-        info=self.client.get('/api/agent-info',params={'conversation_id':target['conversation_id']})
+        info=self.client.get('/api/agent-info',params={'conversation_id':source})
         self.assertEqual(info.status_code,200,info.text)
         self.assertEqual(info.json()['account_name'],'Supply')
-        resumed=self.client.post(f"/api/conversations/{target['conversation_id']}/account",headers={'X-CSRF-Token':csrf},
-                                 json={'account_id':accounts['Demand']})
-        self.assertEqual(resumed.status_code,200,resumed.text)
-        self.assertEqual(resumed.json()['conversation_id'],source)
-        self.assertFalse(resumed.json()['created'])
 
     def test_account_switch_is_rejected_while_the_loaded_conversation_has_a_running_job(self):
         admin_csrf=self.bootstrap(); self.app.state.runner=SlowRunner()
@@ -1633,9 +1627,14 @@ class GatewayTests(unittest.TestCase):
         from server import app as app_module
         client_for_run=s.one('SELECT client_instance_id FROM scheduled_tasks WHERE id=?',(scheduled_run['task_id'],))['client_instance_id']
         self.assertTrue((app_module.wiki_root(client_for_run)/Path(scheduled_run['artifact_path']).relative_to('wiki')).exists())
-        messages=self.client.get(f'/api/conversations/{conversation}').json()['messages']
+        # B5: the scheduled job runs in its own thread; the chat that made it gets a pointer.
+        thread=s.one('SELECT c.* FROM conversations c JOIN scheduled_tasks t ON t.conversation_id=c.id WHERE t.id=?',(scheduled_run['task_id'],))
+        self.assertEqual((thread['kind'],thread['title']),('scheduled','Scheduled · Text ad performance review'))
+        messages=self.client.get(f"/api/conversations/{thread['id']}").json()['messages']
         self.assertTrue(any(message['content'].startswith('SCHEDULED ·') for message in messages))
         self.assertIn('[[artifact:',messages[-1]['content'])
+        origin=self.client.get(f'/api/conversations/{conversation}').json()['messages']
+        self.assertIn('now runs in its own thread',origin[-1]['content'])
         self.assertEqual(self.client.get('/api/jtbd').json()[0]['status'],'paused')
         s.run('UPDATE resource_grants SET can_schedule=0 WHERE user_id=? AND resource_id=?',
               (member_id,'scheduled-account'))

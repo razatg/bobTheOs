@@ -17,6 +17,10 @@ class Store:
         from kernel.identity.connections import SCHEMA as CONNECTION_SCHEMA
         from kernel.identity.resources import SCHEMA as RESOURCE_SCHEMA
         self.db.executescript(PACKAGE_SCHEMA + RESOURCE_SCHEMA + CONNECTION_SCHEMA)
+        from kernel.memory.ledger import COLUMNS as LEDGER_COLUMNS
+        for table, columns in LEDGER_COLUMNS.items():
+            for column, definition in columns:
+                self._ensure_column(table, column, definition)
         self.db.commit()
     def _ensure_column(self, table, column, definition):
         columns = {row['name'] for row in self.db.execute(f'PRAGMA table_info({table})')}

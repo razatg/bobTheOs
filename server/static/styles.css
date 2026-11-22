@@ -24,3 +24,14 @@
 .goals-editor select{width:100%;min-width:0;padding:10px;background:var(--base);color:var(--green);border:1px solid var(--line);font:inherit}
 .goals-editor button{justify-self:start;border-color:var(--line)}
 .goals-editor textarea{min-height:70px}
+
+.thread-bar{max-width:900px;width:100%;margin:0 auto 12px;display:flex;gap:10px;align-items:flex-start;flex-shrink:0}
+.thread-bar details{flex:1;border:1px solid var(--line);background:var(--surface);position:relative}
+.thread-bar summary{cursor:pointer;padding:8px 10px;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thread-bar .thread-label{color:var(--muted);font-size:11px}
+.thread-bar ul{list-style:none;margin:0;padding:0;max-height:50vh;overflow-y:auto;border-top:1px solid var(--line)}
+.thread-bar li button{display:block;width:100%;text-align:left;padding:8px 10px;background:none;border:0;border-bottom:1px solid var(--line);color:var(--green);cursor:pointer;font:inherit}
+.thread-bar li button.current{background:var(--base)}
+.thread-bar li small{display:block;color:var(--muted);font-size:10px;margin-top:2px}
+.thread-bar li.empty{padding:8px 10px;color:var(--muted)}
+.msg[data-kind]::before{content:attr(data-kind);display:inline-block;font-size:10px;letter-spacing:.08em;border:1px solid var(--amber);color:var(--amber);padding:1px 6px;margin:0 8px 6px 0}

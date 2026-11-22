@@ -197,10 +197,12 @@ def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
                 compact['item']['text'] = redact_event_text(item.get('text'), 2048)
             elif item_type == 'command_execution':
                 command = str(item.get('command') or '')
-                match = re.search(r'(?:^|\s)(?:\./)?bob\s+([a-z0-9][a-z0-9-]*)', command, re.I)
+                match = re.search(r'(?:^|\s)(?:\./)?bob\s+([a-z0-9][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?', command, re.I)
                 if match:
                     compact['item']['tool'] = 'bob'
                     compact['item']['subcommand'] = match.group(1).lower()
+                    if match.group(1).lower() in {'decision', 'run'} and match.group(2):
+                        compact['item']['action'] = match.group(2).lower()
             elif item_type in {'mcp_tool_call', 'mcp_call'}:
                 compact['item']['server'] = bounded_text(item.get('server') or item.get('server_name'), 64)
                 compact['item']['tool'] = bounded_text(item.get('tool') or item.get('tool_name') or item.get('name'), 128)

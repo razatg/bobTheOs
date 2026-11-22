@@ -307,6 +307,8 @@ from server.packages_api import router as packages_router
 from server import package_chat
 from kernel.memory.wiki import SHARED as WIKI_SHARED, build_view as build_wiki_view, client_wiki, page_tags as wiki_page_tags, save_view as save_wiki_view, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
+from kernel.memory import ledger
+from packages.google_ads.ledger import POST_KINDS as GOOGLE_POST_KINDS
 from kernel.runtime.workspace import prepare_workspace
 from packages.google_ads import web as google_ads
 app.include_router(google_ads.router)
@@ -1053,25 +1055,68 @@ async def conversation(request, cid):
     return user,row
 @app.get('/api/conversations')
 async def conversations(request: Request):
-    user=await current_user(request); rows=request.app.state.store.all('SELECT * FROM conversations WHERE user_id=? ORDER BY last_activity_at DESC',(user['id'],)); return [dict(x) for x in rows]
+    """The user's threads, newest first, with the name of each thread's focus."""
+    user=await current_user(request)
+    rows=request.app.state.store.all('''SELECT c.*, r.name AS focus_name FROM conversations c
+      LEFT JOIN resources r ON r.id=c.resource_id WHERE c.user_id=? ORDER BY c.last_activity_at DESC LIMIT 200''',(user['id'],))
+    return [dict(x) for x in rows]
 
-def create_resource_conversation(store, user, client_instance_id, resource_id):
-    """Create the durable, resource-bound shell for one user's Bob conversation."""
+def create_resource_conversation(store, user, client_instance_id, resource_id, *, kind='chat', title='New conversation', task_id=None):
+    """Start a thread. Its resource is only the focus; every resource the user may open is in scope."""
     cid=new_id(); t=now()
     store.run('''INSERT INTO conversations
-      (id,user_id,client_instance_id,resource_id,agent_backend,agent_session_id,workspace_id,title,created_at,last_activity_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?)''',(cid,user['id'],client_instance_id,resource_id,'codex',None,cid,'New conversation',t,t))
-    return {'id':cid,'resource_id':resource_id}
+      (id,user_id,client_instance_id,resource_id,agent_backend,agent_session_id,workspace_id,title,created_at,last_activity_at,kind,task_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',(cid,user['id'],client_instance_id,resource_id,'codex',None,cid,title,t,t,kind,task_id))
+    return {'id':cid,'resource_id':resource_id,'created':True}
+
+def latest_chat_thread(store, user, client_instance_id):
+    return store.one('''SELECT * FROM conversations WHERE user_id=? AND client_instance_id=? AND kind='chat'
+      ORDER BY last_activity_at DESC LIMIT 1''',(user['id'],client_instance_id))
+
+def thread_focus(store, user, client_instance_id, requested=None):
+    """The focus for a new thread: the one asked for, else the latest thread's, else the first resource."""
+    permitted=permitted_resource_ids(store, user, client_instance_id)
+    latest=latest_chat_thread(store, user, client_instance_id)
+    for candidate in (requested, latest['resource_id'] if latest else None):
+        if candidate in permitted:
+            return candidate
+    return permitted[0] if permitted else None
+
+def open_thread(store, user, client_instance_id):
+    """Opening Bob: continue the latest chat thread, or start a new one after THREAD_IDLE_HOURS away."""
+    latest=latest_chat_thread(store, user, client_instance_id)
+    if latest:
+        idle=datetime.now(timezone.utc)-datetime.fromisoformat(latest['last_activity_at'])
+        if idle<timedelta(hours=ledger.THREAD_IDLE_HOURS):
+            return {'id':latest['id'],'resource_id':latest['resource_id'],'created':False}
+    return create_resource_conversation(store, user, client_instance_id, thread_focus(store, user, client_instance_id))
 
 def permitted_resource_ids(store, user, client_instance_id):
     return [r.id for r in package_chat.res.permitted_resources(store, user['id'], user['role'], client_instance_id)]
 
 @app.post('/api/conversations')
 async def create_conversation(request: Request):
+    """NEW CHAT: always a new thread, focused where the user was (or on the resource asked for)."""
     user=await csrf(request); s=request.app.state.store; m=membership(s,user)
     if not m: raise HTTPException(403,'no client access')
-    resources = permitted_resource_ids(s, user, m['client_instance_id'])
-    return create_resource_conversation(s, user, m['client_instance_id'], resources[0] if resources else None)
+    try: body=await request.json()
+    except ValueError: body={}
+    requested=body.get('resource_id') if isinstance(body,dict) else None
+    return create_resource_conversation(s, user, m['client_instance_id'], thread_focus(s, user, m['client_instance_id'], requested))
+
+@app.post('/api/threads/open')
+async def open_thread_endpoint(request: Request):
+    user=await csrf(request); s=request.app.state.store; m=membership(s,user)
+    if not m: raise HTTPException(403,'no client access')
+    return open_thread(s, user, m['client_instance_id'])
+
+@app.get('/api/ledger')
+async def ledger_posts(request: Request):
+    """Typed posts (findings, proposals, approvals, receipts, reviews) the user may see in their client."""
+    user=await current_user(request); s=request.app.state.store; m=membership(s,user)
+    if not m: raise HTTPException(403,'no client access')
+    kinds=[k for k in request.query_params.get('kinds','').split(',') if k] or [*ledger.PRECEDENCE,'approval']
+    return ledger.entries(s.path,user['id'],m['client_instance_id'],kinds=kinds,limit=100)
 
 def asset_payload(row):
     return {
@@ -1100,10 +1145,35 @@ def validated_message_assets(store, user, conversation_row, asset_ids):
         raise HTTPException(404,'attachment not found')
     return [asset]
 
+def job_commands(store, job_id):
+    """Bob commands and tools that completed successfully in a job, e.g. {'bid-budget-apply', 'decision review'}."""
+    found=set()
+    for event in store.all("SELECT payload FROM job_events WHERE job_id=? AND event_type='agent'",(job_id,)):
+        try: payload=json.loads(event['payload'])
+        except (TypeError,ValueError): continue
+        item=payload.get('item') or {}
+        if payload.get('type')!='item.completed' or item.get('exit_code') not in (None,0): continue
+        if item.get('tool')=='bob' and item.get('subcommand'):
+            found.add(' '.join(filter(None,(item['subcommand'],item.get('action')))))
+        elif item.get('type') in {'mcp_tool_call','mcp_call'} and item.get('tool'):
+            found.add(item['tool'])
+    return found
+
+def record_post(store, job_id, user_message_id, assistant_message_id, final, resource_id):
+    """Type the turn's posts for the ledger from what Bob actually ran (kernel.memory.ledger)."""
+    post=ledger.classify(job_commands(store,job_id),final,GOOGLE_POST_KINDS)
+    store.run('UPDATE messages SET kind=?,refs_json=?,resource_id=? WHERE id=?',
+              (post.kind,json.dumps(post.refs),resource_id,assistant_message_id))
+    store.run('UPDATE messages SET kind=?,resource_id=? WHERE id=?',
+              ('approval' if post.kind=='receipt' else 'message',resource_id,user_message_id))
+    return post
+
 def insert_user_message(store, conversation_id, content, assets):
     message_id=new_id(); created=now()
-    store.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',(
-        message_id,conversation_id,'user',content,'completed',created))
+    store.run('''INSERT INTO messages (id,conversation_id,role,content,status,created_at)
+      VALUES (?,?,?,?,?,?)''',(message_id,conversation_id,'user',content,'completed',created))
+    store.run("UPDATE conversations SET title=? WHERE id=? AND title='New conversation'",
+              (ledger.thread_title(content) or 'New conversation',conversation_id))
     for position,asset in enumerate(assets):
         store.run('INSERT INTO message_attachments VALUES (?,?,?)',(
             message_id,asset['id'],position))
@@ -1224,12 +1294,9 @@ async def select_conversation_account(cid: str, body: AccountSelectIn, request: 
     active=s.one('SELECT id FROM jobs WHERE conversation_id=? AND status IN ("queued","running") ORDER BY created_at DESC LIMIT 1',(cid,))
     if active:
         raise HTTPException(409,'Bob is still working on this conversation. Stop or wait for the current job before changing accounts.')
-    target=s.one('''SELECT id FROM conversations WHERE user_id=? AND client_instance_id=? AND resource_id=?
-      ORDER BY last_activity_at DESC LIMIT 1''',(user['id'],row['client_instance_id'],resource_id))
-    created=target is None
-    if created:
-        target=create_resource_conversation(s,user,row['client_instance_id'],resource_id)
-    return {'ok':True,'account_id':resource_id,'conversation_id':target['id'],'created':created}
+    # Every resource is already in scope; changing the focus keeps the thread.
+    s.run('UPDATE conversations SET resource_id=? WHERE id=?',(resource_id,cid))
+    return {'ok':True,'account_id':resource_id,'conversation_id':cid,'created':False}
 @app.get('/api/conversations/{cid}')
 async def get_conversation(cid: str, request: Request):
     _,row=await conversation(request,cid); s=request.app.state.store
@@ -1277,12 +1344,12 @@ async def message(cid: str, body: MessageIn, request: Request):
     if is_google_setup_request(body.content) and not package_chat.is_package_conversation(s,row):
         mid,_=insert_user_message(s,cid,body.content,assets)
         reply=google_ads.setup_reply(s,app.state.secrets,user,row['client_instance_id'],f'/?conversation={cid}')
-        s.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',(new_id(),cid,'assistant',reply,'completed',now()))
+        insert_assistant_message(s,cid,reply)
         return {'job_id':None,'message_id':mid,'immediate_response':reply}
     allowed,_reason = is_obviously_bob_scope(s, row, body.content)
     if not allowed and not assets:
         mid,_=insert_user_message(s,cid,body.content,assets)
-        s.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',(new_id(),cid,'assistant',OFF_SCOPE_REPLY,'completed',now()))
+        insert_assistant_message(s,cid,OFF_SCOPE_REPLY)
         return {'job_id':None,'message_id':mid,'immediate_response':OFF_SCOPE_REPLY}
     # Serialize only within one conversation. Different conversations get
     # isolated runtime state and may run concurrently.
@@ -1334,6 +1401,16 @@ def fail_scheduled_dispatch(app_instance, task, run, reply, category):
     publish_conversation_event(app_instance,task['conversation_id'],{'type':'refresh'})
     app_instance.state.scheduler.wake()
 
+def scheduled_thread(store, user, task, origin):
+    """Each scheduled job runs in its own thread, created on its first run from the chat that made it."""
+    if origin.get('kind')=='scheduled' and origin.get('task_id')==task['id']:
+        return origin
+    created=create_resource_conversation(store,user,task['client_instance_id'],task['resource_id'],
+                                         kind='scheduled',title=f"Scheduled · {task['title']}",task_id=task['id'])
+    store.run('UPDATE scheduled_tasks SET conversation_id=? WHERE id=?',(created['id'],task['id']))
+    insert_assistant_message(store,origin['id'],f"“{task['title']}” now runs in its own thread: Scheduled · {task['title']}.")
+    return dict(store.one('SELECT * FROM conversations WHERE id=?',(created['id'],)))
+
 async def dispatch_scheduled_task(app_instance, task, run):
     s=app_instance.state.store; repo=ScheduleRepository(s)
     user=s.one('SELECT * FROM users WHERE id=? AND status="approved"',(task['owner_user_id'],))
@@ -1354,7 +1431,8 @@ async def dispatch_scheduled_task(app_instance, task, run):
     if not row:
         return fail_scheduled_dispatch(app_instance,task,run,
             'I couldn’t run this job because its Chat is no longer available.','conversation_missing')
-    row=dict(row); local=datetime.fromisoformat(run['scheduled_for']).astimezone(ZoneInfo(task['timezone']))
+    row=scheduled_thread(s,user,task,dict(row))
+    local=datetime.fromisoformat(run['scheduled_for']).astimezone(ZoneInfo(task['timezone']))
     visible=f"SCHEDULED · {local.strftime('%A %I:%M %p').upper()}\n\n{task['prompt']}"
     message_id,created=insert_user_message(s,row['id'],visible,[]); job_id=new_id()
     s.run('''INSERT INTO jobs
@@ -1513,6 +1591,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 next_lifetime = int(row.get('thread_input_tokens_estimate') or 0) if schedule_action else 0 if handoff else lifetime
                 s.run('UPDATE conversations SET agent_session_id=?,thread_input_tokens_estimate=?,fresh_start_pending=0,last_activity_at=? WHERE id=?',(next_sid,next_lifetime,now(),cid))
                 assistant_message_id=insert_assistant_message(s,cid,final,generated_assets)
+                record_post(s,jid,current['message_id'],assistant_message_id,final,
+                            selected_account['id'] if selected_account else row.get('resource_id'))
                 if estimates:
                     s.run('''UPDATE jobs SET status='completed',completed_at=?,input_tokens_estimate=?,cached_input_tokens_estimate=?,output_tokens_estimate=? WHERE id=?''',(now(),estimates['input_tokens'],estimates['cached_input_tokens'],estimates['output_tokens'],jid))
                 else:
@@ -1542,7 +1622,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                         final = google_ads.auth_handoff(s,row['user_id'],row['client_instance_id'])
                         s.run('UPDATE conversations SET agent_session_id=?,last_activity_at=? WHERE id=?',(sid if 'sid' in locals() else row.get('agent_session_id'),now(),cid))
                         s.run('UPDATE jobs SET status="completed",completed_at=?,error=NULL WHERE id=?',(now(),jid))
-                        assistant_message_id=new_id(); s.run('INSERT INTO messages VALUES (?,?,?,?,?,?)',(assistant_message_id,cid,'assistant',final,'completed',now()))
+                        assistant_message_id=insert_assistant_message(s,cid,final)
                         s.event(jid,'terminal',{'status':'COMPLETED','message_id':assistant_message_id})
                         if scheduled: finish_scheduled_job(s,jid,final,needs_attention=True)
                         if scheduled: publish_conversation_event(app_instance,cid,{'type':'refresh','job_id':jid})

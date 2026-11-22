@@ -33,6 +33,9 @@ safety, scope, permissions or saving.
 - Every proposal names its target resource (for example the Google Ads account). A change is applied
   only after the user explicitly approves that exact proposal, and Bob checks the user's permission on
   that resource when applying. READ permission may analyse and draft; READ & WRITE may apply.
+- For "what did we change, and did it work?", start with `./bob ledger` (`--kind receipt`, `--days N`):
+  the findings, proposals, approvals, receipts and reviews in this client's threads that the user may
+  see. Then check outcomes with the package's review command; say when it is too early to judge.
 - Never treat a recommendation request or tool feedback as approval. Never retry an unknown write
   outcome without reconciling live state. Report each change as applied, held, failed or unknown.
 
