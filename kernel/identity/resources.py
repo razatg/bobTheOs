@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS resources (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_resources_external
   ON resources(client_instance_id, package_name, external_id) WHERE external_id <> '';
+CREATE TABLE IF NOT EXISTS client_packages (
+  client_instance_id TEXT NOT NULL, package_name TEXT NOT NULL, enabled_by TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(client_instance_id, package_name),
+  FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
+);
 CREATE TABLE IF NOT EXISTS resource_grants (
   user_id TEXT NOT NULL, resource_id TEXT NOT NULL, permission TEXT NOT NULL DEFAULT 'read',
   can_schedule INTEGER NOT NULL DEFAULT 0, granted_by TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -64,6 +69,22 @@ class Grant:
     resource_id: str
     permission: str
     can_schedule: bool
+
+
+def enable_package(store: Store, client_instance_id: str, package_name: str, enabled_by: str) -> None:
+    """Switch a package on for a client; its resources then show in that client's chat picker."""
+    store.run("INSERT OR IGNORE INTO client_packages (client_instance_id,package_name,enabled_by,created_at) "
+              "VALUES (?,?,?,?)", (client_instance_id, package_name, enabled_by, _now()))
+
+
+def disable_package(store: Store, client_instance_id: str, package_name: str) -> None:
+    """Switch a package off for a client. Its resources and data are kept but hidden from chat."""
+    store.run("DELETE FROM client_packages WHERE client_instance_id=? AND package_name=?", (client_instance_id, package_name))
+
+
+def enabled_packages(store: Store, client_instance_id: str) -> set[str]:
+    rows = store.all("SELECT package_name FROM client_packages WHERE client_instance_id=?", (client_instance_id,))
+    return {row["package_name"] for row in rows}
 
 
 def create_resource(store: Store, client_instance_id: str, package_name: str, name: str, created_by: str, *,
@@ -147,8 +168,10 @@ def client_grants(store: Store, client_instance_id: str) -> list[Grant]:
 
 def permitted_resources(store: Store, user_id: str, role: str, client_instance_id: str, *,
                         package_name: str | None = None, active_only: bool = True) -> list[Resource]:
-    """Resources the user may open. Admins see every resource of the client."""
-    filters, args = ["r.client_instance_id=?"], [client_instance_id]
+    """Resources the user may open, from packages switched on for the client. Admins see all of those."""
+    filters = ["r.client_instance_id=?", "EXISTS (SELECT 1 FROM client_packages cp WHERE cp.client_instance_id="
+               "r.client_instance_id AND cp.package_name=r.package_name)"]
+    args = [client_instance_id]
     if active_only:
         filters.append("r.is_active=1")
     if package_name:

@@ -13,6 +13,8 @@ def google_schema(store):
 
 
 def add_google_account(store, client_id, resource_id, customer_id, name, *, active=1, settings=None, goals=None):
+    store.run("INSERT OR IGNORE INTO client_packages (client_instance_id,package_name,enabled_by,created_at) "
+              "VALUES (?,?,?,?)", (client_id, "google-ads", "test", STAMP))
     store.run("""INSERT INTO resources (id,client_instance_id,package_name,name,external_id,settings_json,goals_json,
                  is_active,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
               (resource_id, client_id, "google-ads", name, customer_id, json.dumps(settings or {}),

@@ -900,9 +900,12 @@ async def admin_client_detail(client_id: str, request: Request):
     if user['role']!='admin': raise HTTPException(403,'admin required')
     client=s.one('SELECT * FROM client_instances WHERE id=?',(client_id,))
     if not client: raise HTTPException(404,'client not found')
+    enabled_now=package_chat.res.enabled_packages(s,client_id)
     resources=[{'id':r.id,'name':r.name,'package_name':r.package_name,'external_id':r.external_id,'is_active':r.is_active}
-               for r in package_chat.res.list_resources(s,client_id)]
-    users=[dict(x) for x in s.all('''SELECT u.id,u.email_or_identifier,u.role,m.status
+               for r in package_chat.res.list_resources(s,client_id) if r.package_name in enabled_now]
+    enabled=package_chat.res.enabled_packages(s,client_id)
+    users=[{**dict(x),'google_status':google_ads.user_status(s,x['id'],client_id) if 'google-ads' in enabled else None}
+           for x in s.all('''SELECT u.id,u.email_or_identifier,u.role,m.status
       FROM users u JOIN client_memberships m ON m.user_id=u.id
       WHERE m.client_instance_id=? AND m.role='member' ORDER BY u.email_or_identifier''',(client_id,))]
     permissions=[{'user_id':g.user_id,'resource_id':g.resource_id,'permission':g.permission,'can_schedule':g.can_schedule}
@@ -910,7 +913,7 @@ async def admin_client_detail(client_id: str, request: Request):
     creative=s.one('SELECT provider FROM client_creative_configs WHERE client_instance_id=?',(client_id,))
     return {'client':dict(client),
             'creative_config':{'configured':bool(creative),'provider':creative['provider'] if creative else 'gemini'},
-            'resources':resources,'users':users,'permissions':permissions}
+            'resources':resources,'users':users,'permissions':permissions,'enabled_packages':sorted(enabled)}
 
 @app.get('/api/admin/clients/{client_id}/creative-config')
 async def get_client_creative_config(client_id: str, request: Request):

@@ -1,4 +1,5 @@
-"""Admin routes for packages (upload → tested → live) and their resources and grants."""
+"""Admin routes. Global: the package catalog (upload → tested → live) and Bob-wide settings.
+Per client: which packages the client uses, their resources and data, and access grants."""
 
 from __future__ import annotations
 
@@ -53,15 +54,26 @@ def registry(request: Request) -> PackageRegistry:
     return PackageRegistry(request.app.state.store, state_root() / "packages", sandbox=default_sandbox())
 
 
-async def admin_for(request: Request, client_id: str):
+async def admin_only(request: Request):
     from server.auth import csrf
 
     user = await csrf(request)
     if user["role"] != "admin":
         raise HTTPException(403, "admin required")
+    return user
+
+
+async def admin_for(request: Request, client_id: str):
+    user = await admin_only(request)
     if not request.app.state.store.one("SELECT id FROM client_instances WHERE id=?", (client_id,)):
         raise HTTPException(404, "client not found")
     return user
+
+
+def builtins() -> list[BuiltinPackage]:
+    from server import app as gateway
+
+    return builtin_packages(gateway.ROOT / "packages")
 
 
 async def _receive(request: Request) -> Path:
@@ -120,12 +132,12 @@ def cli_commands() -> set[str]:
 
 
 def builtin_payload(package: BuiltinPackage) -> dict[str, object]:
-    """A package that ships with Bob: engineered and reviewed, live for every client, not editable here."""
+    """A package that ships with Bob: engineered and reviewed, always live, not edited here."""
     manifest = package.manifest()
     findings = check_package(package.folder, manifest, uploaded=False, cli_commands=cli_commands())
     notes = ["Ships with Bob's code; engineered and reviewed, so it is not edited here."]
     if manifest.connection:
-        notes.append(f"Connection: {manifest.connection} (app settings, manager account and accounts below).")
+        notes.append(f"Connection: {manifest.connection}. App settings are below; each client's setup is on its client page.")
     if manifest.proposals:
         notes.append("Can change things after explicit approval: " + ", ".join(manifest.proposals) + ".")
     return {
@@ -140,99 +152,148 @@ def builtin_payload(package: BuiltinPackage) -> dict[str, object]:
     }
 
 
-@router.get("/api/admin/clients/{client_id}/packages")
-async def list_packages(client_id: str, request: Request):
-    await admin_for(request, client_id)
+# ------------------------------------------------------------------ global catalog
+
+@router.get("/api/admin/packages")
+async def list_packages(request: Request):
+    await admin_only(request)
     reg = registry(request)
-    from server import app as gateway
-
-    built_in = [builtin_payload(p) for p in builtin_packages(gateway.ROOT / "packages")]
-    return built_in + [package_payload(reg, record) for record in reg.list(client_id)]
+    return [builtin_payload(p) for p in builtins()] + [package_payload(reg, record) for record in reg.list()]
 
 
-@router.post("/api/admin/clients/{client_id}/packages")
-async def upload_package(client_id: str, request: Request):
-    user = await admin_for(request, client_id)
+@router.post("/api/admin/packages")
+async def upload_package(request: Request):
+    user = await admin_only(request)
     filename = request.query_params.get("filename", "package.zip")
     archive = await _receive(request)
     reg = registry(request)
     try:
         record = await run_in_threadpool(lambda: _lifecycle(lambda: reg.upload(
-            client_id, archive, Path(filename).stem, user["id"], user["email_or_identifier"])))
+            archive, Path(filename).stem, user["id"], user["email_or_identifier"])))
     finally:
         archive.unlink(missing_ok=True)
     return package_payload(reg, record)
 
 
-@router.get("/api/admin/clients/{client_id}/packages/{package_id}")
-async def get_package(client_id: str, package_id: str, request: Request):
-    await admin_for(request, client_id)
+@router.get("/api/admin/packages/{package_id}")
+async def get_package(package_id: str, request: Request):
+    await admin_only(request)
     reg = registry(request)
-    return package_payload(reg, _lifecycle(lambda: reg.get(client_id, package_id)))
+    return package_payload(reg, _lifecycle(lambda: reg.get(package_id)))
 
 
-@router.put("/api/admin/clients/{client_id}/packages/{package_id}")
-async def save_package(client_id: str, package_id: str, body: ManifestIn, request: Request):
-    await admin_for(request, client_id)
+@router.put("/api/admin/packages/{package_id}")
+async def save_package(package_id: str, body: ManifestIn, request: Request):
+    await admin_only(request)
     reg = registry(request)
-    record = _lifecycle(lambda: reg.save_manifest(client_id, package_id, body.manifest_yaml, body.questions))
-    return package_payload(reg, record)
+    return package_payload(reg, _lifecycle(lambda: reg.save_manifest(package_id, body.manifest_yaml, body.questions)))
 
 
-@router.post("/api/admin/clients/{client_id}/packages/{package_id}/sample-inputs/{name}")
-async def upload_sample_input(client_id: str, package_id: str, name: str, request: Request):
-    await admin_for(request, client_id)
+@router.post("/api/admin/packages/{package_id}/sample-inputs/{name}")
+async def upload_sample_input(package_id: str, name: str, request: Request):
+    await admin_only(request)
     reg = registry(request)
     source = await _receive(request)
     try:
-        record = _lifecycle(lambda: reg.set_sample_input(client_id, package_id, name, source,
-                                                         request.query_params.get("filename", name)))
+        record = _lifecycle(lambda: reg.set_sample_input(package_id, name, source, request.query_params.get("filename", name)))
     finally:
         source.unlink(missing_ok=True)
     return package_payload(reg, record)
 
 
-@router.post("/api/admin/clients/{client_id}/packages/{package_id}/test")
-async def test_package(client_id: str, package_id: str, request: Request):
-    await admin_for(request, client_id)
+@router.post("/api/admin/packages/{package_id}/test")
+async def test_package(package_id: str, request: Request):
+    await admin_only(request)
     reg = registry(request)
-    record = await run_in_threadpool(lambda: _lifecycle(lambda: reg.test(client_id, package_id)))
+    record = await run_in_threadpool(lambda: _lifecycle(lambda: reg.test(package_id)))
     return package_payload(reg, record)
 
 
-@router.post("/api/admin/clients/{client_id}/packages/{package_id}/publish")
-async def publish_package(client_id: str, package_id: str, request: Request):
-    await admin_for(request, client_id)
+@router.post("/api/admin/packages/{package_id}/publish")
+async def publish_package(package_id: str, request: Request):
+    await admin_only(request)
     reg = registry(request)
-    from server import app as gateway
-
-    name = _lifecycle(lambda: reg.get(client_id, package_id)).name
-    if name in {p.manifest().name for p in builtin_packages(gateway.ROOT / "packages")}:
+    name = _lifecycle(lambda: reg.get(package_id)).name
+    if name in {p.manifest().name for p in builtins()}:
         raise HTTPException(400, f"'{name}' is the name of a package that ships with Bob; rename it in package.yaml")
-    return package_payload(reg, _lifecycle(lambda: reg.publish(client_id, package_id)))
+    return package_payload(reg, _lifecycle(lambda: reg.publish(package_id)))
+
+
+@router.get("/api/admin/settings")
+async def get_settings(request: Request):
+    from kernel.identity.connections import base_url
+
+    await admin_only(request)
+    return {"base_url": base_url(request.app.state.store)}
+
+
+@router.put("/api/admin/settings")
+async def put_settings(body: SettingsIn, request: Request):
+    from kernel.identity.connections import base_url, save_platform_setting
+
+    await admin_only(request)
+    value = body.base_url.strip().rstrip("/")
+    if not value.startswith(("http://", "https://")):
+        raise HTTPException(400, "base URL must start with http:// or https://")
+    save_platform_setting(request.app.state.store, "base_url", value)
+    return {"base_url": base_url(request.app.state.store)}
+
+
+# ------------------------------------------------------------------ per client
+
+class EnabledIn(BaseModel):
+    enabled: bool
 
 
 def resource_payload(store, resource: res.Resource) -> dict[str, object]:
     paths = res.resource_paths(state_root(), resource)
     inputs = {p.name: sorted(f.name for f in p.iterdir() if f.is_file())
               for p in sorted(paths.inputs.iterdir()) if p.is_dir()} if paths.inputs.exists() else {}
-    return {"id": resource.id, "picker_id": resource.id, "name": resource.name, "external_id": resource.external_id,
+    return {"id": resource.id, "name": resource.name, "external_id": resource.external_id,
             "package_name": resource.package_name, "is_active": resource.is_active,
             "grants": res.grants_for(store, resource), "inputs": inputs}
 
 
-@router.get("/api/admin/clients/{client_id}/resources")
-async def list_client_resources(client_id: str, request: Request):
+def live_catalog(request: Request) -> list[dict[str, object]]:
+    """Every package a client can switch on: built-in ones and uploaded ones that are live."""
+    items = []
+    for package in builtins():
+        manifest = package.manifest()
+        script = f"/packages/{manifest.name}/admin.js" if (package.folder / "static" / "admin.js").exists() else ""
+        items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in",
+                      "use_when": manifest.use_when, "inputs": [], "admin_script": script})
+    for record in registry(request).list():
+        if record.status == "live":
+            manifest = record.manifest()
+            items.append({"name": record.name, "version": record.version, "origin": "uploaded",
+                          "use_when": manifest.use_when, "inputs": [asdict(i) for i in manifest.inputs],
+                          "admin_script": ""})
+    return items
+
+
+@router.get("/api/admin/clients/{client_id}/packages")
+async def client_packages(client_id: str, request: Request):
+    """Packages this client can use, whether each is switched on, and the client's resources for it."""
     await admin_for(request, client_id)
     store = request.app.state.store
-    members = [dict(row) for row in store.all(
-        """SELECT u.id, u.email_or_identifier FROM client_memberships m JOIN users u ON u.id=m.user_id
-           WHERE m.client_instance_id=? AND m.status='approved' AND u.role!='admin' ORDER BY u.email_or_identifier""",
-        (client_id,))]
-    live = [{"name": r.name, "version": r.version, "inputs": [i.name for i in r.manifest().inputs]}
-            for r in registry(request).list(client_id) if r.status == "live"]
-    return {"resources": [resource_payload(store, r) for r in res.list_resources(store, client_id)],
-            "members": members, "live_packages": live}
+    enabled = res.enabled_packages(store, client_id)
+    resources = res.list_resources(store, client_id)
+    return [{**item, "enabled": item["name"] in enabled,
+             "resources": [resource_payload(store, r) for r in resources if r.package_name == item["name"]]}
+            for item in live_catalog(request)]
+
+
+@router.put("/api/admin/clients/{client_id}/packages/{name}/enabled")
+async def set_client_package(client_id: str, name: str, body: EnabledIn, request: Request):
+    user = await admin_for(request, client_id)
+    store = request.app.state.store
+    if name not in {item["name"] for item in live_catalog(request)}:
+        raise HTTPException(404, f"package '{name}' is not live")
+    if body.enabled:
+        res.enable_package(store, client_id, name, user["id"])
+    else:
+        res.disable_package(store, client_id, name)
+    return {"name": name, "enabled": body.enabled}
 
 
 @router.post("/api/admin/clients/{client_id}/resources")
@@ -240,9 +301,11 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
     user = await admin_for(request, client_id)
     store = request.app.state.store
     reg = registry(request)
-    package = reg.live(client_id, body.package_name)
+    package = reg.live(body.package_name)
     if not package:
         raise HTTPException(400, f"package '{body.package_name}' is not live")
+    if package.name not in res.enabled_packages(store, client_id):
+        raise HTTPException(409, f"switch {package.name} on for this client first")
     resource = _lifecycle(lambda: res.create_resource(store, client_id, package.name, body.name, user["id"]))
     paths = res.resource_paths(state_root(), resource)
     sample = reg.sample_resource(package.id)
@@ -256,7 +319,7 @@ async def upload_resource_input(client_id: str, resource_id: str, name: str, req
     await admin_for(request, client_id)
     store = request.app.state.store
     resource = _resource(store, client_id, resource_id)
-    package = registry(request).live(client_id, resource.package_name)
+    package = registry(request).live(resource.package_name)
     if not package or name not in package.manifest().input_names:
         raise HTTPException(400, f"'{name}' is not an input of package {resource.package_name}")
     source = await _receive(request)
@@ -295,29 +358,3 @@ def _resource(store, client_id: str, resource_id: str) -> res.Resource:
         return res.get_resource(store, client_id, resource_id)
     except res.AccessError as exc:
         raise HTTPException(404, str(exc)) from exc
-
-
-@router.get("/api/admin/settings")
-async def get_settings(request: Request):
-    from kernel.identity.connections import base_url
-    from server.auth import csrf
-
-    user = await csrf(request)
-    if user["role"] != "admin":
-        raise HTTPException(403, "admin required")
-    return {"base_url": base_url(request.app.state.store)}
-
-
-@router.put("/api/admin/settings")
-async def put_settings(body: SettingsIn, request: Request):
-    from kernel.identity.connections import base_url, save_platform_setting
-    from server.auth import csrf
-
-    user = await csrf(request)
-    if user["role"] != "admin":
-        raise HTTPException(403, "admin required")
-    value = body.base_url.strip().rstrip("/")
-    if not value.startswith(("http://", "https://")):
-        raise HTTPException(400, "base URL must start with http:// or https://")
-    save_platform_setting(request.app.state.store, "base_url", value)
-    return {"base_url": base_url(request.app.state.store)}

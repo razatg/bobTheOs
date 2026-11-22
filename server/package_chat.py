@@ -59,8 +59,8 @@ def prepare_package_job(store, row, state_root: Path, app_root: Path) -> Package
     resource = res.get_resource(store, row["client_instance_id"], row["resource_id"])
     permission = res.resource_permission(store, user["id"], user["role"], resource)
     registry = PackageRegistry(store, state_root / "packages", sandbox=default_sandbox())
-    package = registry.live(row["client_instance_id"], resource.package_name)
-    if not package:
+    package = registry.live(resource.package_name)
+    if not package or resource.package_name not in res.enabled_packages(store, row["client_instance_id"]):
         raise res.AccessError(f"package {resource.package_name} is not live")
     manifest = package.manifest()
     paths = res.resource_paths(state_root, resource)

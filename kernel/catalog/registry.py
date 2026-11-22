@@ -1,4 +1,5 @@
-"""Package lifecycle per org: upload (draft) → tested → live.
+"""Package lifecycle: upload (draft) → tested → live. The catalog is shared by all clients; each client
+switches the packages it uses on (see kernel.identity.resources.enable_package).
 
 Packages are stored as folders on the state volume; their records live in the metadata database.
 """
@@ -23,13 +24,13 @@ from kernel.runtime.run import ResourcePaths, RunResult, run_command
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS packages (
-  id TEXT PRIMARY KEY, client_instance_id TEXT NOT NULL, name TEXT NOT NULL, version INTEGER NOT NULL,
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'draft', origin TEXT NOT NULL DEFAULT 'uploaded',
   manifest_yaml TEXT NOT NULL, files_json TEXT NOT NULL DEFAULT '{}', notes_json TEXT NOT NULL DEFAULT '[]',
   questions_json TEXT NOT NULL DEFAULT '[]', test_json TEXT NOT NULL DEFAULT '{}',
   environment_json TEXT NOT NULL DEFAULT '{}', uploaded_by TEXT NOT NULL,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-  FOREIGN KEY(client_instance_id) REFERENCES client_instances(id)
+  UNIQUE(name, version)
 );
 """
 STATUSES = ("draft", "tested", "live")
@@ -48,7 +49,6 @@ class LifecycleError(ValueError):
 @dataclass(frozen=True)
 class PackageRecord:
     id: str
-    client_instance_id: str
     name: str
     version: int
     status: str
@@ -83,7 +83,7 @@ class PackageRegistry:
     def sample_resource(self, package_id: str) -> ResourcePaths:
         return ResourcePaths(self.home(package_id) / "sample")
 
-    def upload(self, client_instance_id: str, archive: Path, default_name: str, uploaded_by: str, owner: str) -> PackageRecord:
+    def upload(self, archive: Path, default_name: str, uploaded_by: str, owner: str) -> PackageRecord:
         package_id = uuid.uuid4().hex
         sample = self.sample_resource(package_id)
         try:
@@ -102,31 +102,29 @@ class PackageRegistry:
         else:
             notes.insert(0, "package.yaml was missing, so Bob drafted it; please check it")
         files = {"kept": list(cleaned.kept), "ignored": list(cleaned.ignored), "inputs": list(cleaned.offered_inputs)}
-        version = self._next_version(client_instance_id, _manifest_name(manifest_yaml, default_name))
+        version = self._next_version(_manifest_name(manifest_yaml, default_name))
         manifest_yaml = _with_version(manifest_yaml, version)
         now = _now()
         self.store.run(
-            """INSERT INTO packages (id,client_instance_id,name,version,status,origin,manifest_yaml,files_json,
+            """INSERT INTO packages (id,name,version,status,origin,manifest_yaml,files_json,
                notes_json,questions_json,test_json,environment_json,uploaded_by,created_at,updated_at)
-               VALUES (?,?,?,?,'draft','uploaded',?,?,?,?,'{}','{}',?,?,?)""",
-            (package_id, client_instance_id, _manifest_name(manifest_yaml, default_name), version, manifest_yaml,
+               VALUES (?,?,?,'draft','uploaded',?,?,?,?,'{}','{}',?,?,?)""",
+            (package_id, _manifest_name(manifest_yaml, default_name), version, manifest_yaml,
              json.dumps(files), json.dumps(notes), json.dumps(questions), uploaded_by, now, now))
-        return self.get(client_instance_id, package_id)
+        return self.get(package_id)
 
-    def get(self, client_instance_id: str, package_id: str) -> PackageRecord:
-        row = self.store.one("SELECT * FROM packages WHERE id=? AND client_instance_id=?", (package_id, client_instance_id))
+    def get(self, package_id: str) -> PackageRecord:
+        row = self.store.one("SELECT * FROM packages WHERE id=?", (package_id,))
         if not row:
             raise LifecycleError("package not found")
         return _record(row)
 
-    def list(self, client_instance_id: str) -> list[PackageRecord]:
-        rows = self.store.all("SELECT * FROM packages WHERE client_instance_id=? ORDER BY name, version DESC",
-                              (client_instance_id,))
+    def list(self) -> list[PackageRecord]:
+        rows = self.store.all("SELECT * FROM packages ORDER BY name, version DESC")
         return [_record(row) for row in rows]
 
-    def live(self, client_instance_id: str, name: str) -> PackageRecord | None:
-        row = self.store.one("SELECT * FROM packages WHERE client_instance_id=? AND name=? AND status='live' "
-                             "ORDER BY version DESC LIMIT 1", (client_instance_id, name))
+    def live(self, name: str) -> PackageRecord | None:
+        row = self.store.one("SELECT * FROM packages WHERE name=? AND status='live' ORDER BY version DESC LIMIT 1", (name,))
         return _record(row) if row else None
 
     def findings(self, record: PackageRecord) -> list[Finding]:
@@ -136,19 +134,19 @@ class PackageRegistry:
             return [Finding("error", problem) for problem in exc.problems]
         return check_package(self.package_dir(record.id), manifest, uploaded=True)
 
-    def save_manifest(self, client_instance_id: str, package_id: str, manifest_yaml: str, questions: list[str]) -> PackageRecord:
-        record = self.get(client_instance_id, package_id)
+    def save_manifest(self, package_id: str, manifest_yaml: str, questions: list[str]) -> PackageRecord:
+        record = self.get(package_id)
         if record.status == "live":
             raise LifecycleError("a live package cannot be edited; upload a new version")
         name = _manifest_name(manifest_yaml, record.name)
         self.store.run("""UPDATE packages SET manifest_yaml=?,name=?,questions_json=?,status='draft',test_json='{}',
                           updated_at=? WHERE id=?""",
                        (manifest_yaml, name, json.dumps([q.strip() for q in questions if q.strip()]), _now(), package_id))
-        return self.get(client_instance_id, package_id)
+        return self.get(package_id)
 
-    def test(self, client_instance_id: str, package_id: str) -> PackageRecord:
+    def test(self, package_id: str) -> PackageRecord:
         """Install declared libraries, then run every command once on the sample inputs."""
-        record = self.get(client_instance_id, package_id)
+        record = self.get(package_id)
         if record.status == "live":
             raise LifecycleError("this package is already live")
         findings = self.findings(record)
@@ -167,18 +165,18 @@ class PackageRegistry:
         env = {"python": environment.python, "installed": environment.installed}
         self.store.run("UPDATE packages SET status=?,test_json=?,environment_json=?,updated_at=? WHERE id=?",
                        ("tested" if passed else "draft", json.dumps(test), json.dumps(env), _now(), package_id))
-        return self.get(client_instance_id, package_id)
+        return self.get(package_id)
 
-    def publish(self, client_instance_id: str, package_id: str) -> PackageRecord:
-        record = self.get(client_instance_id, package_id)
+    def publish(self, package_id: str) -> PackageRecord:
+        record = self.get(package_id)
         if record.status != "tested":
             raise LifecycleError("only a tested package can go live")
-        self.store.run("UPDATE packages SET status='draft',updated_at=? WHERE client_instance_id=? AND name=? "
-                       "AND status='live'", (_now(), client_instance_id, record.name))
+        self.store.run("UPDATE packages SET status='draft',updated_at=? WHERE name=? AND status='live'",
+                       (_now(), record.name))
         self.store.run("UPDATE packages SET status='live',updated_at=? WHERE id=?", (_now(), package_id))
         # The exact manifest conversations run with; `./bob run` reads it from here.
         (self.home(package_id) / "manifest.yaml").write_text(record.manifest_yaml)
-        return self.get(client_instance_id, package_id)
+        return self.get(package_id)
 
     def _run_sample(self, manifest: PackageManifest, package_id: str, sample: ResourcePaths, command: str,
                     python: str) -> dict[str, object]:
@@ -196,16 +194,15 @@ class PackageRegistry:
         for relative, (name, _description) in draft_inputs(list(offered)).items():
             copy_input(sample, name, sample.root / "offered" / relative, relative)
 
-    def set_sample_input(self, client_instance_id: str, package_id: str, name: str, source: Path, filename: str) -> PackageRecord:
-        record = self.get(client_instance_id, package_id)
+    def set_sample_input(self, package_id: str, name: str, source: Path, filename: str) -> PackageRecord:
+        record = self.get(package_id)
         if name not in record.manifest().input_names:
             raise LifecycleError(f"'{name}' is not an input of this package")
         copy_input(self.sample_resource(package_id), name, source, filename)
         return record
 
-    def _next_version(self, client_instance_id: str, name: str) -> int:
-        row = self.store.one("SELECT MAX(version) AS v FROM packages WHERE client_instance_id=? AND name=?",
-                             (client_instance_id, name))
+    def _next_version(self, name: str) -> int:
+        row = self.store.one("SELECT MAX(version) AS v FROM packages WHERE name=?", (name,))
         latest = row["v"] if row else None
         return int(latest or 0) + 1
 
@@ -262,7 +259,7 @@ def _with_version(manifest_yaml: str, version: int) -> str:
 
 def _record(row) -> PackageRecord:
     return PackageRecord(
-        id=row["id"], client_instance_id=row["client_instance_id"], name=row["name"], version=row["version"],
+        id=row["id"], name=row["name"], version=row["version"],
         status=row["status"], manifest_yaml=row["manifest_yaml"], files=json.loads(row["files_json"]),
         notes=json.loads(row["notes_json"]), questions=json.loads(row["questions_json"]),
         test=json.loads(row["test_json"]), environment=json.loads(row["environment_json"]),

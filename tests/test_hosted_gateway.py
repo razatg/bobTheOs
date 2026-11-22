@@ -185,6 +185,9 @@ class GatewayTests(unittest.TestCase):
         client_id = store.one('SELECT id FROM client_instances')['id']
         user_id = store.one('SELECT id FROM users WHERE role="admin"')['id']
         base = f'/api/admin/clients/{client_id}/packages/google-ads/accounts'
+        refused = self.client.post(base, headers={'X-CSRF-Token': csrf}, json={'customer_id': '1234567890'})
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.client.put(f'/api/admin/clients/{client_id}/packages/google-ads/enabled', headers={'X-CSRF-Token': csrf}, json={'enabled': True})
         created = self.client.post(base, headers={'X-CSRF-Token': csrf},
                                    json={'customer_id': '1234567890', 'account_name': 'Example'})
         self.assertEqual(created.status_code, 200, created.text)
@@ -238,6 +241,8 @@ class GatewayTests(unittest.TestCase):
         created=self.client.post('/api/admin/clients',headers=h,json=payload)
         if created.status_code!=200: return created
         client_id=created.json()['client']['id']; owner=created.json()['user']['id']
+        if accounts or mcc_id or mcc_name:
+            self.client.put(f'/api/admin/clients/{client_id}/packages/google-ads/enabled',headers=h,json={'enabled':True})
         for account in accounts:
             added=self.client.post(f'/api/admin/clients/{client_id}/packages/google-ads/accounts',headers=h,json=account)
             self.assertEqual(added.status_code,200,added.text)
@@ -1050,8 +1055,11 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("client_instance_id:selectedClientId",js)
         self.assertIn('read-only access to all active accounts',js)
         google_admin=(Path('packages/google_ads/static/admin.js')).read_text()
-        for label in ('TEST APPLICATION','MANAGER ACCOUNT','REQUIRE REAUTH','ADD ACCOUNT','GOALS'):
+        for label in ('TEST APPLICATION','MANAGER ACCOUNT','ADD ACCOUNT','GOALS','global','client'):
             self.assertIn(label,google_admin)
+        self.assertIn('REQUIRE REAUTH',js)
+        self.assertIn("data-client-section=\"packages\"",js)
+        self.assertIn('USE FOR THIS CLIENT',(Path('server/static/packages.js')).read_text())
         self.assertIn("$('#admin').classList.add('active')",js)
         self.assertIn("document.querySelector('aside').hidden=true",js)
         self.assertNotIn('client_accounts',Path('server/schema.sql').read_text())
@@ -1064,7 +1072,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=41', html)
+        self.assertIn('/static/app.js?v=43', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1118,10 +1126,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=41')
+        bundle=self.client.get('/static/app.js?v=43')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=41',shell.text)
+        self.assertIn('/static/app.js?v=43',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 

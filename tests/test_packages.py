@@ -263,38 +263,38 @@ class LifecycleTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_upload_test_publish(self):
-        record = self.registry.upload("c1", self.archive, "sales", "admin", "admin")
+        record = self.registry.upload(self.archive, "sales", "admin", "admin")
         self.assertEqual((record.status, record.version), ("draft", 1))
         self.assertIn("Bob drafted it", record.notes[0])
-        tested = self.registry.test("c1", record.id)
+        tested = self.registry.test(record.id)
         self.assertEqual(tested.status, "tested", tested.test)
         self.assertIn("total=12 top=2 leaked=[]", tested.test["results"][0]["output"])
         self.assertEqual(tested.environment["python"], sys.executable)
-        live = self.registry.publish("c1", record.id)
+        live = self.registry.publish(record.id)
         self.assertEqual(live.status, "live")
         self.assertTrue((self.registry.home(record.id) / "manifest.yaml").exists())
         with self.assertRaises(LifecycleError):
-            self.registry.save_manifest("c1", record.id, live.manifest_yaml, [])
-        second = self.registry.upload("c1", self.archive, "sales", "admin", "admin")
+            self.registry.save_manifest(record.id, live.manifest_yaml, [])
+        second = self.registry.upload(self.archive, "sales", "admin", "admin")
         self.assertEqual(second.version, 2)
 
     def test_failing_command_stays_draft_and_untested_cannot_go_live(self):
-        record = self.registry.upload("c1", self.archive, "sales", "admin", "admin")
+        record = self.registry.upload(self.archive, "sales", "admin", "admin")
         broken = record.manifest_yaml.replace("--out {data}/processed", "--out {data}/processed --top notanumber")
-        self.registry.save_manifest("c1", record.id, broken, ["q"])
-        result = self.registry.test("c1", record.id)
+        self.registry.save_manifest(record.id, broken, ["q"])
+        result = self.registry.test(record.id)
         self.assertEqual(result.status, "draft")
         self.assertFalse(result.test["passed"])
         with self.assertRaises(LifecycleError):
-            self.registry.publish("c1", record.id)
+            self.registry.publish(record.id)
 
-    def test_errors_block_testing_and_other_clients_cannot_see_the_package(self):
-        record = self.registry.upload("c1", self.archive, "sales", "admin", "admin")
-        self.registry.save_manifest("c1", record.id, record.manifest_yaml.replace("python tools", "bash tools"), [])
+    def test_errors_block_testing_and_unknown_packages_are_refused(self):
+        record = self.registry.upload(self.archive, "sales", "admin", "admin")
+        self.registry.save_manifest(record.id, record.manifest_yaml.replace("python tools", "bash tools"), [])
         with self.assertRaises(LifecycleError):
-            self.registry.test("c1", record.id)
+            self.registry.test(record.id)
         with self.assertRaises(LifecycleError):
-            self.registry.get("c2", record.id)
+            self.registry.get("no-such-package")
 
     def test_package_yaml_from_upload_is_kept(self):
         files = sales_files()
@@ -306,7 +306,7 @@ class LifecycleTests(unittest.TestCase):
             commands:
               summarise: python tools/summarise.py --raw {inputs.raw} --out {data}/processed
             """)
-        record = self.registry.upload("c1", make_zip(self.root / "with.zip", files), "x", "admin", "admin")
+        record = self.registry.upload(make_zip(self.root / "with.zip", files), "x", "admin", "admin")
         self.assertEqual(record.notes[0], "package.yaml came with the upload")
         self.assertEqual(record.manifest().use_when, "Sales by region.")
 
@@ -350,6 +350,7 @@ class RunTests(unittest.TestCase):
 class ResourceAccessTests(unittest.TestCase):
     def setUp(self):
         self.store = MiniStore()
+        res.enable_package(self.store, "c1", "sales", "admin")
         self.resource = res.create_resource(self.store, "c1", "sales", " Sales  North ", "admin")
 
     def test_names_are_cleaned_and_unique(self):
@@ -370,6 +371,16 @@ class ResourceAccessTests(unittest.TestCase):
         res.revoke(self.store, self.resource, "ana")
         with self.assertRaises(res.AccessError):
             res.resource_permission(self.store, "ana", "member", self.resource)
+
+    def test_switching_a_package_off_hides_its_resources_but_keeps_them(self):
+        res.grant(self.store, self.resource, "ana", "read", "admin")
+        res.disable_package(self.store, "c1", "sales")
+        self.assertEqual(res.permitted_resources(self.store, "ana", "member", "c1"), [])
+        self.assertEqual(res.permitted_resources(self.store, "admin", "admin", "c1"), [])
+        self.assertEqual([r.id for r in res.list_resources(self.store, "c1")], [self.resource.id])
+        res.enable_package(self.store, "c1", "sales", "admin")
+        self.assertEqual(res.enabled_packages(self.store, "c1"), {"sales"})
+        self.assertEqual(len(res.permitted_resources(self.store, "ana", "member", "c1")), 1)
 
     def test_grants_only_to_members_with_valid_permissions(self):
         with self.assertRaises(res.AccessError):
@@ -463,15 +474,20 @@ class GatewayPackageTests(unittest.TestCase):
         csrf, client_id = self.admin()
         h = {"X-CSRF-Token": csrf}
         base = f"/api/admin/clients/{client_id}"
-        uploaded = self.client.post(f"{base}/packages?filename=sales.zip", headers=h, content=self.archive.read_bytes())
+        uploaded = self.client.post("/api/admin/packages?filename=sales.zip", headers=h, content=self.archive.read_bytes())
         self.assertEqual(uploaded.status_code, 200, uploaded.text)
         package = uploaded.json()
         self.assertEqual((package["status"], package["name"]), ("draft", "sales"))
         self.assertIn(".venv/", package["files"]["ignored"])
         self.assertTrue(package["can_test"])
-        tested = self.client.post(f"{base}/packages/{package['id']}/test", headers=h).json()
+        tested = self.client.post(f"/api/admin/packages/{package['id']}/test", headers=h).json()
         self.assertEqual(tested["status"], "tested", tested["test"])
-        self.assertEqual(self.client.post(f"{base}/packages/{package['id']}/publish", headers=h).json()["status"], "live")
+        self.assertEqual(self.client.post(f"/api/admin/packages/{package['id']}/publish", headers=h).json()["status"], "live")
+        refused = self.client.post(f"{base}/resources", headers=h, json={"package_name": "sales", "name": "Sales North"})
+        self.assertEqual(refused.status_code, 409, refused.text)
+        offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
+        self.assertEqual((offered["sales"]["enabled"], offered["google-ads"]["enabled"]), (False, False))
+        self.client.put(f"{base}/packages/sales/enabled", headers=h, json={"enabled": True})
         resource = self.client.post(f"{base}/resources", headers=h, json={"package_name": "sales", "name": "Sales North"}).json()
         self.assertEqual(resource["inputs"], {"raw": ["sales.csv"]})
         member = self.client.post(f"{base}/users", headers=h, json={"identifier": "ana@example.com",
@@ -485,18 +501,18 @@ class GatewayPackageTests(unittest.TestCase):
         # The outsider has no grant: the resource is neither listed nor selectable.
         login = self.client.post("/auth/login", json={"identifier": "bo@example.com", "password": "bo-password-12"}).json()
         bo = {"X-CSRF-Token": login["csrf"]}
-        self.assertNotIn(resource["picker_id"], [a["id"] for a in self.client.get("/api/accounts").json()])
+        self.assertNotIn(resource["id"], [a["id"] for a in self.client.get("/api/accounts").json()])
         cid = self.client.post("/api/conversations", headers=bo).json()["id"]
-        refused = self.client.post(f"/api/conversations/{cid}/account", headers=bo, json={"account_id": resource["picker_id"]})
+        refused = self.client.post(f"/api/conversations/{cid}/account", headers=bo, json={"account_id": resource["id"]})
         self.assertEqual(refused.status_code, 404)
 
         login = self.client.post("/auth/login", json={"identifier": "ana@example.com", "password": "ana-password-1"}).json()
         ana = {"X-CSRF-Token": login["csrf"]}
         self.app.state.store.run("UPDATE users SET password_must_change=0")
         accounts = self.client.get("/api/accounts").json()
-        self.assertEqual([a["id"] for a in accounts], [resource["picker_id"]])
+        self.assertEqual([a["id"] for a in accounts], [resource["id"]])
         cid = self.client.post("/api/conversations", headers=ana).json()["id"]
-        chosen = self.client.post(f"/api/conversations/{cid}/account", headers=ana, json={"account_id": resource["picker_id"]}).json()
+        chosen = self.client.post(f"/api/conversations/{cid}/account", headers=ana, json={"account_id": resource["id"]}).json()
         conversation_id = chosen["conversation_id"]
         info = self.client.get(f"/api/agent-info?conversation_id={conversation_id}").json()
         self.assertEqual(info["account_name"], "Sales North")
@@ -533,7 +549,7 @@ class GatewayPackageTests(unittest.TestCase):
     def test_google_ads_ships_as_a_live_built_in_package_and_its_name_is_reserved(self):
         csrf, client_id = self.admin()
         h = {"X-CSRF-Token": csrf}
-        listed = self.client.get(f"/api/admin/clients/{client_id}/packages", headers=h).json()
+        listed = self.client.get("/api/admin/packages", headers=h).json()
         google = next(p for p in listed if p["name"] == "google-ads")
         self.assertEqual((google["status"], google["origin"], google["can_test"]), ("live", "built-in", False))
         self.assertEqual([f for f in google["findings"] if f["level"] == "error"], [])
@@ -543,10 +559,9 @@ class GatewayPackageTests(unittest.TestCase):
         files["sales/package.yaml"] = ("name: google-ads\nuse_when: x\ninputs:\n  - name: raw\ncommands:\n"
                                        "  summarise: python tools/summarise.py --raw {inputs.raw} --out {data}/processed\n")
         archive = make_zip(Path(self.tmp.name) / "clash.zip", files)
-        pkg = self.client.post(f"/api/admin/clients/{client_id}/packages?filename=c.zip", headers=h,
-                               content=archive.read_bytes()).json()
-        self.assertEqual(self.client.post(f"/api/admin/clients/{client_id}/packages/{pkg['id']}/test", headers=h).json()["status"], "tested")
-        refused = self.client.post(f"/api/admin/clients/{client_id}/packages/{pkg['id']}/publish", headers=h)
+        pkg = self.client.post("/api/admin/packages?filename=c.zip", headers=h, content=archive.read_bytes()).json()
+        self.assertEqual(self.client.post(f"/api/admin/packages/{pkg['id']}/test", headers=h).json()["status"], "tested")
+        refused = self.client.post(f"/api/admin/packages/{pkg['id']}/publish", headers=h)
         self.assertEqual(refused.status_code, 400)
         self.assertIn("ships with Bob", refused.json()["detail"])
 
@@ -555,7 +570,7 @@ class GatewayPackageTests(unittest.TestCase):
         self.client.post(f"/api/admin/clients/{client_id}/users", headers={"X-CSRF-Token": csrf},
                          json={"identifier": "ana@example.com", "password": "ana-password-1"})
         login = self.client.post("/auth/login", json={"identifier": "ana@example.com", "password": "ana-password-1"}).json()
-        response = self.client.post(f"/api/admin/clients/{client_id}/packages?filename=s.zip",
+        response = self.client.post("/api/admin/packages?filename=s.zip",
                                     headers={"X-CSRF-Token": login["csrf"]}, content=self.archive.read_bytes())
         self.assertEqual(response.status_code, 403)
 

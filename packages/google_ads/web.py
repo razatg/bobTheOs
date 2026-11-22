@@ -177,6 +177,8 @@ def account(store, client_instance_id: str, resource_id: str | None) -> dict[str
 
 def create_account(store, client_instance_id: str, customer_id: str, name: str, settings: dict[str, object],
                    created_by: str) -> res.Resource:
+    if PACKAGE not in res.enabled_packages(store, client_instance_id):
+        raise HTTPException(409, "switch google-ads on for this client first")
     digits = customer_digits(customer_id)
     try:
         return res.create_resource(store, client_instance_id, PACKAGE, name.strip() or digits, created_by,
