@@ -304,7 +304,9 @@ async def lifespan(app):
 
 app = FastAPI(title='Bob Hosted Gateway', lifespan=lifespan)
 from server.packages_api import router as packages_router
+from server.brains import router as brains_router
 from server import package_chat
+from server import brains
 from kernel.memory.wiki import SHARED as WIKI_SHARED, build_view as build_wiki_view, client_wiki, page_tags as wiki_page_tags, save_view as save_wiki_view, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
@@ -313,6 +315,7 @@ from kernel.runtime.workspace import prepare_workspace
 from packages.google_ads import web as google_ads
 app.include_router(google_ads.router)
 app.include_router(packages_router)
+app.include_router(brains_router)
 app.mount('/static', StaticFiles(directory=str(Path(__file__).with_name('static'))), name='static')
 
 @app.middleware('http')
@@ -1066,7 +1069,7 @@ def create_resource_conversation(store, user, client_instance_id, resource_id, *
     cid=new_id(); t=now()
     store.run('''INSERT INTO conversations
       (id,user_id,client_instance_id,resource_id,agent_backend,agent_session_id,workspace_id,title,created_at,last_activity_at,kind,task_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',(cid,user['id'],client_instance_id,resource_id,'codex',None,cid,title,t,t,kind,task_id))
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',(cid,user['id'],client_instance_id,resource_id,brains.client_brain(store,client_instance_id),None,cid,title,t,t,kind,task_id))
     return {'id':cid,'resource_id':resource_id,'created':True}
 
 def latest_chat_thread(store, user, client_instance_id):
@@ -1462,6 +1465,16 @@ def handle_schedule_tool_completion(app_instance, host_job_id, tool_name):
     if task:
         app_instance.state.scheduler.dispatch_claimed(dict(task),dict(run))
 
+def thread_on_client_brain(store, row):
+    """Move a thread to the client's current brain. A harness can't resume another's session, so the
+    thread restarts with the summary hand-off (conversation_handoff) on its next turn."""
+    brain=brains.client_brain(store,row['client_instance_id'])
+    if row.get('agent_backend')==brain:
+        return row
+    store.run('UPDATE conversations SET agent_backend=?,agent_session_id=NULL,thread_input_tokens_estimate=0 WHERE id=?',(brain,row['id']))
+    runtime_log('thread_brain_changed',conversation_id=row['id'],brain=brain)
+    return {**row,'agent_backend':brain,'agent_session_id':None}
+
 def job_secret_root(app_instance) -> Path:
     """Per-job credential folders, under the secret store and outside every conversation folder."""
     return Path(app_instance.state.secrets.root) / 'jobs'
@@ -1540,7 +1553,9 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     ensure_account_kt(row['client_instance_id'], selected_account['customer_id'])
                     environment['BOB_SELECTED_CUSTOMER_ID'] = selected_account['customer_id']
                     environment['BOB_SCHEDULE_RESOURCE_ID'] = selected_account['id']
-                policy=ExecutionPolicy(model=client_codex_model(s,row['client_instance_id']) or default_codex_model(),timeout_seconds=job_timeout_seconds(),environment=environment,job_id=jid,schedule_action=schedule_action)
+                row=thread_on_client_brain(s,row)
+                brain=row['agent_backend']
+                policy=ExecutionPolicy(model=brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),timeout_seconds=job_timeout_seconds(),environment=environment,job_id=jid,schedule_action=schedule_action,credentials=brains.brain_credentials(s,app.state.secrets,brain))
                 media_instruction = '' if schedule_action else (
                     f"CHAT MEDIA: If you create one user-facing PNG, JPEG, WebP, or MP4 that is not already "
                     f"presented through an artifact, save the final file in {chat_media_root} and append "
@@ -1550,7 +1565,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 internal_prompt=attachment_context+prompt_for_selected_account(s,row,prompt)
                 fresh_start = bool(row.get('fresh_start_pending'))
                 continuity = '' if schedule_action or fresh_start or row['agent_session_id'] else conversation_handoff(s,cid,current['message_id'],selected_account,environment['BOB_ACCOUNT_PERMISSION'])
-                prior_usage = previous_thread_usage(s,cid,jid) if row['agent_session_id'] and not schedule_action else None
+                # Codex reports cumulative thread counters; Claude Code reports each run's own.
+                prior_usage = previous_thread_usage(s,cid,jid) if row['agent_session_id'] and not schedule_action and brain=='codex' else None
                 agent_session_id = None if schedule_action else row['agent_session_id']
                 sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,scope_wrapped_prompt(internal_prompt, selected_account['account_name'] if selected_account else None, environment['BOB_ACCOUNT_PERMISSION'], google_connected, None if agent_session_id else row['client_instance_id'], selected_account['customer_id'] if selected_account else None, (sources_note(scope.packages) if len(scope.packages)>1 and not schedule_action else '')+continuity, schedule_action, media_instruction) if scope.has_google else conversation_prompt(internal_prompt, scope.packages, continuity=continuity, media_instruction=media_instruction, off_scope_sentinel=OFF_SCOPE_SENTINEL),workspace,policy,emit,app_instance.state.cancel.get(jid))
                 if app_instance.state.cancel.get(jid) and app_instance.state.cancel[jid].is_set():
@@ -1742,8 +1758,8 @@ async def agent_info(request: Request):
     conversation_row=request.app.state.store.one('SELECT resource_id FROM conversations WHERE id=? AND user_id=?',(conversation_id,user['id'])) if conversation_id else None
     resource_name = package_chat.resource_label(request.app.state.store, client['client_instance_id'], conversation_row['resource_id']) if client and conversation_row else None
     account = {'account_name': resource_name} if resource_name else active_account(request.app.state.store, client['client_instance_id'], None) if client else None
-    configured_model = client_codex_model(request.app.state.store, client['client_instance_id']) if client else ''
-    configured_model = configured_model or default_codex_model()
+    brain = brains.client_brain(request.app.state.store, client['client_instance_id']) if client else 'codex'
+    configured_model = brains.brain_model(request.app.state.store, client['client_instance_id'], brain, default_codex_model()) if client else default_codex_model()
     return {
         'ascii': bob_ascii(),
         'photo_url': '/static/assets/bob-agent-card.png',
@@ -1754,7 +1770,7 @@ async def agent_info(request: Request):
         'description': 'Bob calls the signal, cuts the noise, and gives you the next move. Direct, opinionated, and backed by the numbers.',
         'client_name': client_row['display_name'] if client_row else 'Unknown client',
         'account_name': account.get('account_name', 'Unnamed account') if account else 'No active account',
-        'model': f'CODEX / {configured_model}' if configured_model else 'CODEX / DEFAULT',
+        'model': f'{brains.LABELS[brain].upper()} / {configured_model}' if configured_model else f'{brains.LABELS[brain].upper()} / DEFAULT',
     }
 
 def safe_wiki_path(client_instance_id: str, path: str):

@@ -46,7 +46,8 @@ def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: P
             _remove(workspace / name)
     _copy_skills(workspace, packages, kernel_skills)
     (workspace / "AGENTS.md").write_text(agents_text(packages))
-    (workspace / "CLAUDE.md").write_text("# CLAUDE.md\n\nFollow `AGENTS.md`. It holds all instructions.\n")
+    # Claude Code reads CLAUDE.md, not AGENTS.md, when both exist; the import loads the same instructions.
+    (workspace / "CLAUDE.md").write_text("# CLAUDE.md\n\n@AGENTS.md\n")
     soul = app_root / "SOUL.md"
     if soul.exists():
         shutil.copyfile(soul, workspace / "SOUL.md")

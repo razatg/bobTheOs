@@ -106,8 +106,8 @@ def schedule_tool_marker(event):
         return None
     return str(tool_name)
 
-def bob_mcp_config(environment, schedule_action: str | None = None):
-    """Return Codex overrides for a secret-minimal local STDIO MCP child."""
+def bob_mcp_server(environment, schedule_action: str | None = None):
+    """Bob's secret-minimal local STDIO MCP child: (command, args, cwd, enabled tool names)."""
     safe_keys = (
         'BOB_AGENT_MODEL',
         'BOB_DISABLE_WRITES',
@@ -126,7 +126,8 @@ def bob_mcp_config(environment, schedule_action: str | None = None):
         'BOB_HOST_JOB_ID',
     )
     python = str(Path(sys.executable))
-    child_args = ['-i', f'PATH={Path(python).parent}:/usr/local/bin:/usr/bin:/bin', 'PYTHONUNBUFFERED=1']
+    child_args = ['-i', f'PATH={Path(python).parent}:/usr/local/bin:/usr/bin:/bin', 'PYTHONUNBUFFERED=1',
+                  f'PYTHONPATH={Path(__file__).resolve().parents[1]}']
     child_args.extend(f'{key}={environment[key]}' for key in safe_keys if environment.get(key))
     child_args.extend([python, '-m', 'lib.bob.mcp.server'])
     tools = [
@@ -153,10 +154,15 @@ def bob_mcp_config(environment, schedule_action: str | None = None):
             'sch-pause': ['bob_schedule_list', 'bob_schedule_pause'],
             'sch-resume': ['bob_schedule_list', 'bob_schedule_resume'],
         }[schedule_action]
+    return '/usr/bin/env', child_args, str(Path(__file__).resolve().parents[1]), tools
+
+def bob_mcp_config(environment, schedule_action: str | None = None):
+    """Return Codex overrides for Bob's MCP child."""
+    command, child_args, cwd, tools = bob_mcp_server(environment, schedule_action)
     return [
-        ('mcp_servers.bob.command', '/usr/bin/env'),
+        ('mcp_servers.bob.command', command),
         ('mcp_servers.bob.args', child_args),
-        ('mcp_servers.bob.cwd', str(Path(__file__).resolve().parents[1])),
+        ('mcp_servers.bob.cwd', cwd),
         ('mcp_servers.bob.required', True),
         ('mcp_servers.bob.enabled_tools', tools),
         # Hosted jobs cannot pause for an interactive MCP approval. These tools
@@ -226,6 +232,8 @@ class ExecutionPolicy:
     environment: dict[str, str] | None = None
     job_id: str | None = None
     schedule_action: str | None = None
+    # Secrets for the harness process only (e.g. the Claude token); never logged or persisted.
+    credentials: dict[str, str] | None = None
 
 class AgentRunner:
     SHELL_ENV_KEYS = (
@@ -286,8 +294,9 @@ class AgentRunner:
         return bytes(data)
 
     @staticmethod
-    async def _read_jsonl(stream, max_output_bytes, emit, session_id=None):
-        """Read Codex JSONL without asyncio's default 64 KiB line limit."""
+    async def _read_jsonl(stream, max_output_bytes, emit, session_id=None, translate=None):
+        """Read the harness's JSONL without asyncio's default 64 KiB line limit. `translate` turns another
+        harness's events into Codex-shaped ones, which is what the rest of Bob records and reads."""
         output = 0
         pending = bytearray()
         thread_id = session_id
@@ -302,6 +311,11 @@ class AgentRunner:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 event = {'type':'stdout','text':line}
+            for translated in (translate(event) if translate else [event]):
+                await handle_event(translated)
+
+        async def handle_event(event):
+            nonlocal thread_id, final
             if event.get('type') == 'thread.started':
                 thread_id = event.get('thread_id', thread_id)
             item = event.get('item') or {}
@@ -334,7 +348,17 @@ class AgentRunner:
         return thread_id, final
 
     async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
-        if backend != 'codex': raise ValueError('only the Codex backend is enabled in Phase 1')
+        """Run one turn on the chosen brain; returns (session id, final answer)."""
+        if backend == 'claude':
+            from server.claude_runner import claude_command, ClaudeEvents
+            args, environment = claude_command(self, session_id, prompt, workspace, policy)
+            return await self._execute(args, environment, workspace, policy, emit, cancel_event, session_id, ClaudeEvents())
+        if backend != 'codex':
+            raise ValueError(f'unknown brain: {backend}')
+        args, environment = self._codex_command(session_id, prompt, workspace, policy)
+        return await self._execute(args, environment, workspace, policy, emit, cancel_event, session_id, None)
+
+    def _codex_command(self, session_id, prompt, workspace, policy):
         runtime = os.getenv('BOB_RUNTIME', 'hosted').strip().lower()
         environment = os.environ.copy()
         if policy.environment: environment.update(policy.environment)
@@ -389,11 +413,16 @@ class AgentRunner:
         if policy.model: args += ['--model', policy.model]
         if session_id: args.append(session_id)
         args.append(prompt)
+        return args, environment
+
+    async def _execute(self, args, environment, workspace, policy, emit, cancel_event, session_id, translate):
+        runtime = os.getenv('BOB_RUNTIME', 'hosted').strip().lower()
         if not Path(workspace).exists(): Path(workspace).mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
         self._debug('codex start runtime=%s session=%s cwd=%s args=%r', runtime, bool(session_id), workspace, args[:-1])
         proc = await asyncio.create_subprocess_exec(
             *args,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=str(workspace),
@@ -409,7 +438,7 @@ class AgentRunner:
             }
         thread_id = session_id; final = ''
         async def read():
-            return await self._read_jsonl(proc.stdout, policy.max_output_bytes, emit, session_id)
+            return await self._read_jsonl(proc.stdout, policy.max_output_bytes, emit, session_id, translate)
         task = None; stderr_task = asyncio.create_task(self._read_stderr(proc.stderr))
         try:
             task = asyncio.create_task(read())
@@ -440,6 +469,8 @@ class AgentRunner:
                 await asyncio.gather(task, return_exceptions=True)
             if not stderr_task.done():
                 await asyncio.gather(stderr_task, return_exceptions=True)
+        if translate is not None and getattr(translate, 'error', ''):
+            raise RuntimeError(translate.error)
         if proc.returncode != 0:
             err = (await stderr_task).decode(errors='replace')[-4000:]
             self._debug('codex failed exit=%s duration=%.2fs stderr=%s', proc.returncode, time.monotonic() - started, err)

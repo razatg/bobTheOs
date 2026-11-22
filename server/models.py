@@ -21,6 +21,9 @@ class Store:
         for table, columns in LEDGER_COLUMNS.items():
             for column, definition in columns:
                 self._ensure_column(table, column, definition)
+        from server.brains import COLUMNS as BRAIN_COLUMNS
+        for column, definition in BRAIN_COLUMNS:
+            self._ensure_column('client_instances', column, definition)
         self.db.commit()
     def _ensure_column(self, table, column, definition):
         columns = {row['name'] for row in self.db.execute(f'PRAGMA table_info({table})')}

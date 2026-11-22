@@ -14,17 +14,20 @@ services:
       BOB_STATE_ROOT: /data/client
       BOB_SECRET_ROOT: /data/secrets
       CODEX_HOME: /data/codex
+      CLAUDE_CONFIG_DIR: /data/claude
       BOB_CODEX_MODEL: ${BOB_CODEX_MODEL:-gpt-5.6-luna}
       BOB_RUNTIME: ${BOB_RUNTIME:-hosted}
     volumes:
       - bob-data:/data/client
       - secret-data:/data/secrets
       - codex-data:/data/codex
+      - claude-data:/data/claude
       - metadata-data:/data/metadata
     init: true
     security_opt: [no-new-privileges:true]
 volumes:
   bob-data:
   codex-data:
+  claude-data:
   metadata-data:
   secret-data:
