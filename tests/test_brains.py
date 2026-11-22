@@ -160,7 +160,10 @@ class BrainGatewayTests(unittest.TestCase):
         api_key = self.client.put("/api/admin/brains/claude", headers=self.h, json={"token": "sk-ant-api03-" + "y" * 60})
         self.assertEqual(api_key.status_code, 400)
         self.assertIn("API key", api_key.json()["detail"])
-        saved = self.client.put("/api/admin/brains/claude", headers=self.h, json={"token": TOKEN}).json()
+        wrapped = TOKEN[:30] + "\n  " + TOKEN[30:] + "\n"  # as copied from a wrapped terminal line
+        saved = self.client.put("/api/admin/brains/claude", headers=self.h, json={"token": wrapped}).json()
+        ref = self.app.state.store.one("SELECT value FROM platform_settings WHERE key='claude_oauth_token_ref'")
+        self.assertEqual(self.app.state.secrets.get(ref["value"]), TOKEN)
         self.assertTrue(saved["ready"])
         self.assertNotIn(TOKEN, json.dumps(self.client.get("/api/admin/brains", headers=self.h).json()))
 
@@ -184,3 +187,19 @@ class BrainGatewayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClaudeCheckTests(unittest.TestCase):
+    def test_check_reports_whether_the_token_works(self):
+        from server.brains import run_claude_check
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "claude"
+            fake.write_text('#!/bin/sh\nif [ "$CLAUDE_CODE_OAUTH_TOKEN" = good ]; then echo \'{"is_error":false,"result":"OK"}\'; '
+                            'else echo \'{"is_error":true,"result":"Invalid API key"}\'; exit 1; fi\n')
+            fake.chmod(0o755)
+            with patch.dict(os.environ, {"BOB_CLAUDE_BIN": str(fake)}):
+                ok = asyncio.run(run_claude_check({"CLAUDE_CODE_OAUTH_TOKEN": "good"}, "claude-sonnet-5-5"))
+                bad = asyncio.run(run_claude_check({"CLAUDE_CODE_OAUTH_TOKEN": "bad"}, "claude-sonnet-5-5"))
+        self.assertEqual((ok["ok"], ok["message"]), (True, "Claude answered on claude-sonnet-5-5: OK"))
+        self.assertEqual((bad["ok"], bad["message"]), (False, "Invalid API key"))

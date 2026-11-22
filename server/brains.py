@@ -95,11 +95,12 @@ async def get_brains(request: Request):
 async def put_claude(body: ClaudeIn, request: Request):
     await _admin(request)
     store, vault = request.app.state.store, request.app.state.secrets
-    token = body.token.strip()
+    # The terminal wraps the long token across lines; a copy keeps the breaks, so drop all whitespace.
+    token = "".join(body.token.split())
     if token:
         if token.startswith(("sk-ant-api", "sk-ant-admin")):
             raise HTTPException(400, "that is an API key; Bob uses only a Claude plan sign-in token from `claude setup-token`")
-        if not token.startswith("sk-ant-oat") or len(token) < 40 or any(c.isspace() for c in token):
+        if len(token) < 20 or not token.isascii() or not token.isprintable():
             raise HTTPException(400, "that does not look like a token from `claude setup-token`")
         save_platform_setting(store, TOKEN_KEY, vault.put(token))
     if body.model.strip():
@@ -132,3 +133,41 @@ async def put_client_brain(client_id: str, body: ClientBrainIn, request: Request
     store.run("UPDATE client_instances SET agent_backend=?, claude_model=? WHERE id=?",
               (body.brain, body.model.strip(), client_id))
     return await get_client_brain(client_id, request)
+
+
+@router.post("/api/admin/brains/claude/test")
+async def test_claude(request: Request):
+    """Ask Claude for one word with the saved token: proves the sign-in works (uses a sliver of the plan)."""
+    await _admin(request)
+    store, vault = request.app.state.store, request.app.state.secrets
+    try:
+        credentials = brain_credentials(store, vault, "claude")
+    except RuntimeError as exc:
+        return {"ok": False, "message": str(exc)}
+    return await run_claude_check(credentials, claude_default_model(store))
+
+
+async def run_claude_check(credentials: dict[str, str], model: str, timeout: float = 90) -> dict[str, object]:
+    import asyncio
+    import json
+    import tempfile
+
+    from server.claude_runner import PASSTHROUGH, QUIET, claude_executable
+
+    environment = {key: os.environ[key] for key in PASSTHROUGH if os.environ.get(key)} | QUIET | credentials
+    args = [claude_executable(), "-p", "Reply with the single word OK.", "--output-format", "json", "--max-turns", "1",
+            "--model", model, "--strict-mcp-config"]
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            proc = await asyncio.create_subprocess_exec(*args, cwd=folder, env=environment, stdin=asyncio.subprocess.DEVNULL,
+                                                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await asyncio.wait_for(proc.communicate(), timeout)
+        except (OSError, asyncio.TimeoutError) as exc:
+            return {"ok": False, "message": f"Claude did not answer: {exc or 'timed out'}"}
+    try:
+        result = json.loads(out.decode(errors="replace").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"ok": False, "message": (err.decode(errors="replace") or "no answer")[-500:]}
+    if result.get("is_error"):
+        return {"ok": False, "message": str(result.get("result") or result.get("subtype"))[:500]}
+    return {"ok": True, "message": f"Claude answered on {model}: {str(result.get('result') or '').strip()[:80]}"}

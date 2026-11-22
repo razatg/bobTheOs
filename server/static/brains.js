@@ -15,13 +15,19 @@
       <p>Claude: <span class="pill ${claude.ready ? 'live' : ''}">${claude.ready ? 'token saved' : 'no token'}</span> <small>${esc(claude.how)}</small></p>
       <div class="pkg-row"><label>Claude token <input id="brain-claude-token" type="password" placeholder="${claude.ready ? 'Saved · leave blank to keep' : 'sk-ant-oat01-…'}" size="34"></label>
         <label>Default Claude model <input id="brain-claude-model" value="${esc(claude.default_model)}" size="18"></label>
-        <button id="brain-claude-save">SAVE</button></div><p data-note class="admin-note"></p></div>`;
+        <button id="brain-claude-save">SAVE</button>${claude.ready ? '<button id="brain-claude-test">TEST CLAUDE</button>' : ''}</div><p data-note class="admin-note"></p></div>`;
     root.querySelector('#brain-claude-save').onclick = async () => {
       try {
         await api('/api/admin/brains/claude', { method: 'PUT', body: JSON.stringify({
           token: root.querySelector('#brain-claude-token').value, model: root.querySelector('#brain-claude-model').value }) });
         await renderGlobal(root); note(root, 'Saved.');
       } catch (x) { note(root, x.message, true); }
+    };
+    const test = root.querySelector('#brain-claude-test');
+    if (test) test.onclick = async () => {
+      note(root, 'Asking Claude…');
+      try { const r = await api('/api/admin/brains/claude/test', { method: 'POST' }); note(root, r.message, !r.ok); }
+      catch (x) { note(root, x.message, true); }
     };
   }
 
