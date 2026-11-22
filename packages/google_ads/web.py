@@ -389,7 +389,8 @@ def _account_resource(store, client_id: str, resource_id: str) -> res.Resource:
 @router.get("/packages/google-ads/admin.js")
 async def admin_script():
     """The package's own admin screen, loaded by the PACKAGES page when google-ads is opened."""
-    return FileResponse(Path(__file__).with_name("static") / "admin.js", media_type="text/javascript")
+    return FileResponse(Path(__file__).with_name("static") / "admin.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/api/admin/packages/google-ads/app")

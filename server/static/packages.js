@@ -158,8 +158,11 @@
     for (const p of packages.filter((x) => x.enabled)) {
       const holder = container.querySelector(`[data-client-setup="${CSS.escape(p.name)}"]`);
       if (p.admin_script) {
-        try { const ui = await packageAdmin(p.admin_script, p.name); if (ui.client) await ui.client(holder, { clientId, call, esc, status: clientStatus }); }
-        catch (x) { clientStatus(x.message, true); }
+        try {
+          const ui = await packageAdmin(p.admin_script, p.name);
+          if (typeof ui.client !== 'function') throw new Error(`${p.name}'s client setup did not load. Reload the page (Cmd+Shift+R).`);
+          await ui.client(holder, { clientId, call, esc, status: clientStatus });
+        } catch (x) { holder.innerHTML = `<p class="error">${esc(x.message)}</p>`; clientStatus(x.message, true); }
       } else {
         renderUploadedSetup(holder, p, clientId, clientStatus, again);
       }

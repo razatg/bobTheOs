@@ -70,6 +70,16 @@ async def admin_for(request: Request, client_id: str):
     return user
 
 
+def admin_script(package: BuiltinPackage, name: str) -> str:
+    """URL of a built-in package's admin screen, versioned by content so browsers never run a stale copy."""
+    import hashlib
+
+    script = package.folder / "static" / "admin.js"
+    if not script.exists():
+        return ""
+    return f"/packages/{name}/admin.js?v={hashlib.sha256(script.read_bytes()).hexdigest()[:12]}"
+
+
 def builtins() -> list[BuiltinPackage]:
     from server import app as gateway
 
@@ -148,7 +158,7 @@ def builtin_payload(package: BuiltinPackage) -> dict[str, object]:
         "files": {"kept": [], "ignored": [], "inputs": []}, "notes": notes, "questions": package.questions,
         "test": {}, "environment": {}, "findings": [asdict(f) for f in findings], "can_test": False,
         "sample_inputs": [],
-        "admin_script": f"/packages/{manifest.name}/admin.js" if (package.folder / "static" / "admin.js").exists() else "",
+        "admin_script": admin_script(package, manifest.name),
     }
 
 
@@ -259,9 +269,8 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
     items = []
     for package in builtins():
         manifest = package.manifest()
-        script = f"/packages/{manifest.name}/admin.js" if (package.folder / "static" / "admin.js").exists() else ""
         items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in",
-                      "use_when": manifest.use_when, "inputs": [], "admin_script": script})
+                      "use_when": manifest.use_when, "inputs": [], "admin_script": admin_script(package, manifest.name)})
     for record in registry(request).list():
         if record.status == "live":
             manifest = record.manifest()
