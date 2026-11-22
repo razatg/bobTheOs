@@ -19,8 +19,8 @@ RUN uv sync --no-dev --extra video --no-install-project
 COPY . .
 COPY docker/entrypoint.sh /usr/local/bin/bob-entrypoint
 RUN .venv/bin/python -c "from lib.datapull import _write_bob_launcher; _write_bob_launcher()" \
-    && mkdir -p /data/client /data/codex /data/claude /data/metadata \
-    && chown -R bob:bob /app /data
+    && mkdir -p /data/client /data/codex /data/claude /data/metadata /data/secrets \
+    && chown -R bob:bob /app /data && chmod 700 /data/secrets
 USER bob
 ENV PATH=/home/bob/.local/bin:$PATH \
     DISABLE_UPDATES=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1

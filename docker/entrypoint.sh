@@ -9,6 +9,12 @@ if [ ! -x "$APP_ROOT/bob" ]; then
   exit 1
 fi
 
+SECRET_ROOT=${BOB_SECRET_ROOT:-/data/secrets}
+if [ ! -w "$SECRET_ROOT" ]; then
+  echo "Bob cannot write its secret store $SECRET_ROOT (owned by another user). Fix once with:" >&2
+  echo "  docker compose exec -u root web chown -R $(id -u):$(id -g) $SECRET_ROOT" >&2
+fi
+
 mkdir -p \
   "$STATE_ROOT/.bob" \
   "$STATE_ROOT/data" \
