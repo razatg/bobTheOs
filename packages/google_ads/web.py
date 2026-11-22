@@ -27,7 +27,10 @@ from kernel.identity import resources as res
 
 PACKAGE = "google-ads"
 ADWORDS_SCOPE = "https://www.googleapis.com/auth/adwords"
-CALLBACK_PATH = "/api/packages/google-ads/oauth/callback"
+# The address registered in Google Cloud for Bob's OAuth app (kept from before packages, so existing
+# registrations keep working). The package-style path is served too.
+CALLBACK_PATH = "/api/google-ads/oauth/callback"
+PACKAGE_CALLBACK_PATH = "/api/packages/google-ads/oauth/callback"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS google_ads_connections (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_instance_id TEXT NOT NULL,
@@ -549,6 +552,7 @@ def _member_client(store, user, client_id: str | None) -> str:
 
 
 @router.get(CALLBACK_PATH)
+@router.get(PACKAGE_CALLBACK_PATH)
 async def oauth_callback(request: Request, code: str | None = None, state: str | None = None, error: str | None = None):
     from server.auth import hash_code
 

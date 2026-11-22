@@ -667,9 +667,11 @@ class GatewayTests(unittest.TestCase):
         query=parse_qs(urlparse(start.json()['authorization_url']).query)
         self.assertEqual(query['scope'],['https://www.googleapis.com/auth/adwords'])
         self.assertEqual(query['access_type'],['offline'])
+        # The address registered in Google Cloud; the package-style path is served too.
+        self.assertTrue(query['redirect_uri'][0].endswith('/api/google-ads/oauth/callback'),query['redirect_uri'])
         from server import app as app_module
         with patch('packages.google_ads.web.exchange_code',return_value={'refresh_token':'user-refresh','scope':'https://www.googleapis.com/auth/adwords'}):
-            callback=self.client.get('/api/packages/google-ads/oauth/callback',params={'code':'auth-code','state':query['state'][0]})
+            callback=self.client.get('/api/google-ads/oauth/callback',params={'code':'auth-code','state':query['state'][0]})
         self.assertEqual(callback.status_code,200,callback.text)
         self.assertTrue(self.client.get('/auth/session').json()['google_connected'])
         connection=self.app.state.store.one('SELECT * FROM google_ads_connections')
