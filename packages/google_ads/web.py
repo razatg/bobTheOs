@@ -535,8 +535,10 @@ async def oauth_start(request: Request):
     user = await csrf(request)
     store = request.app.state.store
     client_id = _member_client(store, user, request.query_params.get("client_instance_id"))
-    url, expires = start_authorization(store, request.app.state.secrets, user, client_id,
-                                       request.query_params.get("return_path", "/"))
+    return_path = request.query_params.get("return_path", "/")
+    if return_path.startswith("/"):
+        return_path = request_origin(request) + return_path
+    url, expires = start_authorization(store, request.app.state.secrets, user, client_id, return_path)
     return {"authorization_url": url, "expires_at": expires}
 
 
@@ -566,11 +568,11 @@ async def oauth_callback(request: Request, code: str | None = None, state: str |
     refresh = None if error or not code else _refresh_token(store, request.app.state.secrets, tx, code)
     if not refresh:
         store.run("UPDATE oauth_transactions SET status='failed' WHERE id=?", (tx["id"],))
-        return _return(tx, "failed")
+        return _return(tx, "failed", store)
     _store_connection(store, request.app.state.secrets, tx, refresh)
     store.run("UPDATE oauth_transactions SET status='consumed' WHERE id=?", (tx["id"],))
     _confirm_in_conversation(store, tx)
-    return _return(tx, "success")
+    return _return(tx, "success", store)
 
 
 def _refresh_token(store, vault, tx, code: str) -> dict | None:
@@ -611,8 +613,25 @@ def _confirm_in_conversation(store, tx) -> None:
         store.run("UPDATE conversations SET last_activity_at=? WHERE id=?", (now(), conversation["id"]))
 
 
-def _return(tx, status: str) -> RedirectResponse:
+def _return(tx, status: str, store=None) -> RedirectResponse:
+    """Back to where sign-in started. Google returns to the registered address (say 127.0.0.1); if the
+    user started on another address of this Bob (say localhost), go back there, where their session is."""
     parts = urlsplit(tx["return_path"] or "/")
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     query["google_auth"] = status
-    return RedirectResponse(url=urlunsplit(("", "", parts.path or "/", urlencode(query), "")), status_code=303)
+    origin = (parts.scheme, parts.netloc) if store is not None and _own_address(store, parts) else ("", "")
+    return RedirectResponse(url=urlunsplit((*origin, parts.path or "/", urlencode(query), "")), status_code=303)
+
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _own_address(store, parts) -> bool:
+    """Only this Bob's own addresses: a local host, or the configured base URL. Never an open redirect."""
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        return False
+    return (parts.hostname or "") in LOCAL_HOSTS or parts.netloc == urlsplit(conn.base_url(store)).netloc
+
+
+def request_origin(request: Request) -> str:
+    return f"{request.url.scheme}://{request.headers.get('host') or request.url.netloc}"

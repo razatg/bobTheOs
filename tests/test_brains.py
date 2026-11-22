@@ -203,3 +203,19 @@ class ClaudeCheckTests(unittest.TestCase):
                 bad = asyncio.run(run_claude_check({"CLAUDE_CODE_OAUTH_TOKEN": "bad"}, "claude-sonnet-5-5"))
         self.assertEqual((ok["ok"], ok["message"]), (True, "Claude answered on claude-sonnet-5-5: OK"))
         self.assertEqual((bad["ok"], bad["message"]), (False, "Invalid API key"))
+
+
+class GoogleReturnAddressTests(unittest.TestCase):
+    def test_sign_in_returns_to_the_address_it_started_from_and_never_elsewhere(self):
+        from packages.google_ads import web
+
+        def location(return_path):
+            with patch.object(web.conn, "base_url", return_value="https://bob.example.com"):
+                return web._return({"return_path": return_path}, "success", object()).headers["location"]
+
+        self.assertEqual(location("http://localhost:8000/?conversation=c1"),
+                         "http://localhost:8000/?conversation=c1&google_auth=success")
+        self.assertEqual(location("https://bob.example.com/?conversation=c1"),
+                         "https://bob.example.com/?conversation=c1&google_auth=success")
+        self.assertEqual(location("https://evil.example.net/?conversation=c1"), "/?conversation=c1&google_auth=success")
+        self.assertEqual(location("/?conversation=c1"), "/?conversation=c1&google_auth=success")

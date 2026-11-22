@@ -1346,7 +1346,7 @@ async def message(cid: str, body: MessageIn, request: Request):
     command=schedule_command(body.content)
     if is_google_setup_request(body.content) and not package_chat.is_package_conversation(s,row):
         mid,_=insert_user_message(s,cid,body.content,assets)
-        reply=google_ads.setup_reply(s,app.state.secrets,user,row['client_instance_id'],f'/?conversation={cid}')
+        reply=google_ads.setup_reply(s,app.state.secrets,user,row['client_instance_id'],f'{google_ads.request_origin(request)}/?conversation={cid}')
         insert_assistant_message(s,cid,reply)
         return {'job_id':None,'message_id':mid,'immediate_response':reply}
     allowed,_reason = is_obviously_bob_scope(s, row, body.content)
