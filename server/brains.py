@@ -1,7 +1,8 @@
 """Replaceable brains: which agent harness (Codex or Claude Code) runs a client's conversations.
 
-Global (admin dashboard): the Claude sign-in token (from `claude setup-token`, kept in the secret
-store) and the default Claude model. Per client (client overview): the brain and its model. A thread
+Global (admin dashboard): the Claude plan sign-in token (from `claude setup-token`, kept in the secret
+store) and the default Claude model. Claude runs only on a Claude plan (Pro/Max/Team/Enterprise): API
+keys are refused here and never passed to the Claude process, so nothing is billed per token. Per client (client overview): the brain and its model. A thread
 keeps the brain it started with until the client's brain changes; then it moves over with the usual
 summary hand-off, because a harness's session cannot be resumed by another.
 """
@@ -96,7 +97,9 @@ async def put_claude(body: ClaudeIn, request: Request):
     store, vault = request.app.state.store, request.app.state.secrets
     token = body.token.strip()
     if token:
-        if not token.startswith("sk-ant-") or len(token) < 40 or any(c.isspace() for c in token):
+        if token.startswith(("sk-ant-api", "sk-ant-admin")):
+            raise HTTPException(400, "that is an API key; Bob uses only a Claude plan sign-in token from `claude setup-token`")
+        if not token.startswith("sk-ant-oat") or len(token) < 40 or any(c.isspace() for c in token):
             raise HTTPException(400, "that does not look like a token from `claude setup-token`")
         save_platform_setting(store, TOKEN_KEY, vault.put(token))
     if body.model.strip():
