@@ -30,12 +30,13 @@ CUSTOMER_ARTIFACT_SUFFIXES = {
     '.md': 'markdown', '.csv': 'csv', '.png': 'image', '.jpg': 'image',
     '.jpeg': 'image', '.webp': 'image', '.mp4': 'video',
 }
-_WIKI_TARGET = r'(?:wiki/\d{9,10}/[^\s)>|\]]+|/(?:app|data|home|tmp)/[^\s)>|\]]*/wiki/\d{9,10}/[^\s)>|\]]+)'
+_WIKI_FOLDER = r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}'  # a resource's folder in the client wiki, or shared
+_WIKI_TARGET = rf'(?:wiki/{_WIKI_FOLDER}/[^\s)>|\]]+|/(?:app|data|home|tmp)/[^\s)>|\]]*/wiki/{_WIKI_FOLDER}/[^\s)>|\]]+)'
 _CHAT_MEDIA_MARKER = re.compile(r'\[\[chat-media:([^|\]\r\n]+)\|[^\]\r\n]{1,240}\]\]')
 _SAFE_CHAT_MEDIA_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,179}')
 
-def _safe_artifact_marker(target, label='', customer_id=None):
-    match = re.search(r'(?:^|/)wiki/(\d{9,10})/(.+)$', str(target).strip('<>'))
+def _safe_artifact_marker(target, label='', customer_id=None, wiki=None):
+    match = re.search(rf'(?:^|/)wiki/({_WIKI_FOLDER})/(.+)$', str(target).strip('<>'))
     if not match:
         return '[artifact unavailable]'
     customer, relative = match.groups()
@@ -43,12 +44,12 @@ def _safe_artifact_marker(target, label='', customer_id=None):
     parts = Path(relative).parts
     if Path(relative).suffix.lower() in {'.yaml', '.yml'} and not any(part in {'.', '..'} for part in parts):
         review = Path(relative).with_suffix('.review.csv')
-        wiki = (STATE_ROOT / 'wiki' / customer).resolve()
-        candidate = wiki / review
-        if candidate.resolve().is_relative_to(wiki) and candidate.is_file() and not candidate.is_symlink():
+        folder = ((wiki or STATE_ROOT / 'wiki') / customer).resolve()
+        candidate = folder / review
+        if candidate.resolve().is_relative_to(folder) and candidate.is_file() and not candidate.is_symlink():
             relative = review.as_posix()
             label = 'Review proposal and results'
-    if (customer_id and customer != str(customer_id).replace('-', '')
+    if (customer_id and customer.isdigit() and customer != str(customer_id).replace('-', '')
             or not parts or any(part in {'', '.', '..'} for part in parts)
             or re.search(r'[\[\]|]', relative)
             or Path(relative).suffix.lower() not in CUSTOMER_ARTIFACT_SUFFIXES):
@@ -56,7 +57,7 @@ def _safe_artifact_marker(target, label='', customer_id=None):
     safe_label = re.sub(r'[\[\]|]+', '', str(label)).strip() or Path(relative).stem.replace('-', ' ').replace('_', ' ').title()
     return f'[[artifact:wiki/{customer}/{relative}|{safe_label}]]'
 
-def sanitize_user_response(text, *, technical=False, customer_id=None):
+def sanitize_user_response(text, *, technical=False, customer_id=None, wiki=None):
     """Keep accidental runtime detail out of ordinary Bob answers."""
     value = str(text or '').strip()
     if not value:
@@ -67,27 +68,27 @@ def sanitize_user_response(text, *, technical=False, customer_id=None):
     # ARTIFACT envelope. This keeps the frontend input deterministic.
     value = re.sub(
         rf'\[([^\]\n]+)\]\(\s*\[\[artifact:({_WIKI_TARGET})\|[^\]]+\]\]\s*\)',
-        lambda match: _safe_artifact_marker(match.group(2), match.group(1), customer_id),
+        lambda match: _safe_artifact_marker(match.group(2), match.group(1), customer_id, wiki),
         value,
         flags=re.I,
     )
     value = re.sub(
         rf'\[\[ARTIFACT:\s*({_WIKI_TARGET})(?:\|([^\]]+))?\s*\]\]',
-        lambda match: _safe_artifact_marker(match.group(1), match.group(2) or '', customer_id),
+        lambda match: _safe_artifact_marker(match.group(1), match.group(2) or '', customer_id, wiki),
         value,
         flags=re.I,
     )
     value = re.sub(
         rf'\[([^\]\n]+)\]\((?:<)?({_WIKI_TARGET})(?:>)?\)',
-        lambda match: _safe_artifact_marker(match.group(2), match.group(1), customer_id),
+        lambda match: _safe_artifact_marker(match.group(2), match.group(1), customer_id, wiki),
         value,
     )
     value = re.sub(
         rf'(?<![\w/:])({_WIKI_TARGET})',
-        lambda match: _safe_artifact_marker(match.group(1), customer_id=customer_id),
+        lambda match: _safe_artifact_marker(match.group(1), customer_id=customer_id, wiki=wiki),
         value,
     )
-    value = re.sub(r'(?<![\w/])wiki/\d{9,10}/[^\s)>]+\.(?:ya?ml|json|txt)\b', '[internal artifact]', value, flags=re.I)
+    value = re.sub(rf'(?<![\w/])wiki/{_WIKI_FOLDER}/[^\s)>]+\.(?:ya?ml|json|txt)\b', '[internal artifact]', value, flags=re.I)
     lines=[]; in_fence=False; redacted=False
     for line in value.splitlines():
         if not technical and re.search(r'\b(?:approval|proposal|plan)[ _-]*hash\b|\b[a-fA-F0-9]{64}\b', line, re.I):
@@ -288,8 +289,8 @@ async def lifespan(app):
     provision_environment_admin(app.state.store)
     for path in (STATE_ROOT / '.bob', STATE_ROOT / 'data', STATE_ROOT / 'garf' / 'outputs' / 'raw', STATE_ROOT / 'wiki', STATE_ROOT / 'logs', STATE_ROOT / 'validation' / 'reports'):
         path.mkdir(parents=True, exist_ok=True)
-    for account in app.state.store.all("SELECT customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE is_active=1"):
-        ensure_account_kt(account['customer_id'])
+    for account in app.state.store.all("SELECT client_instance_id, external_id AS customer_id FROM resources WHERE package_name='google-ads' AND is_active=1"):
+        ensure_account_kt(account['client_instance_id'], account['customer_id'])
     app.state.runner = AgentRunner(); app.state.locks = {}; app.state.cancel = {}
     app.state.conversation_subscribers = {}
     app.state.job_slots = asyncio.Semaphore(max_concurrent_jobs())
@@ -304,6 +305,9 @@ async def lifespan(app):
 app = FastAPI(title='Bob Hosted Gateway', lifespan=lifespan)
 from server.packages_api import router as packages_router
 from server import package_chat
+from kernel.memory.wiki import SHARED as WIKI_SHARED, build_view as build_wiki_view, client_wiki, page_tags as wiki_page_tags, save_view as save_wiki_view, wiki_folder
+from kernel.runtime.prompt import conversation_prompt, sources_note
+from kernel.runtime.workspace import prepare_workspace
 from packages.google_ads import web as google_ads
 app.include_router(google_ads.router)
 app.include_router(packages_router)
@@ -449,7 +453,7 @@ def prepare_conversation_runtime(workspace_id: str):
     state_root = conv_root / 'state'
     workspace.mkdir(parents=True, exist_ok=True)
     state_root.mkdir(parents=True, exist_ok=True)
-    for shared in ('data', 'wiki', 'logs', 'validation', 'garf', 'decisions', 'search'):
+    for shared in ('data', 'logs', 'validation', 'garf', 'decisions', 'search'):
         target = STATE_ROOT / shared
         target.mkdir(parents=True, exist_ok=True)
         _safe_link(state_root / shared, target)
@@ -469,17 +473,10 @@ def prepare_conversation_runtime(workspace_id: str):
     # from the writable workspace to /app/.agents makes bubblewrap reject the
     # whole command before any tool can run. Refresh small, disposable runtime
     # snapshots instead; authoritative code remains image-owned under ROOT.
-    for name in ('CLAUDE.md', 'SOUL.md', 'pyproject.toml'):
-        target = ROOT / name
-        if target.exists():
-            _replace_runtime_copy(workspace / name, target)
-    _replace_runtime_copy(workspace / 'AGENTS.md', ROOT / 'AGENTS.md')
-    agents_source = ROOT / '.agents'
-    if agents_source.exists():
-        _replace_runtime_copy(workspace / '.agents', agents_source)
-        hosted_onboarding_skill = workspace / '.agents' / 'skills' / 'bob-accounts'
-        if hosted_onboarding_skill.exists():
-            shutil.rmtree(hosted_onboarding_skill)
+    # AGENTS.md, CLAUDE.md, SOUL.md and skills come from kernel.runtime.workspace.prepare_workspace.
+    target = ROOT / 'pyproject.toml'
+    if target.exists():
+        _replace_runtime_copy(workspace / 'pyproject.toml', target)
 
     # Do not expose image-owned bin/lib trees through writable symlinks. The
     # local wrapper executes the image launcher, which resolves /app/.venv and
@@ -505,9 +502,10 @@ def prepare_conversation_runtime(workspace_id: str):
         _replace_runtime_copy(garf_workspace / 'queries', queries_source)
     _safe_link(garf_workspace / 'outputs', state_root / 'garf' / 'outputs')
     return workspace, state_root
-def runtime_creative_config(store, client_instance_id, state_root: Path):
+def runtime_creative_config(store, client_instance_id, secret_dir: Path):
+    """The creative provider key for this job, beside the Google config in the job's secret folder."""
     config=store.one('SELECT * FROM client_creative_configs WHERE client_instance_id=?',(client_instance_id,))
-    path=state_root / '.bob' / 'runtime' / 'creative-provider.json'
+    path=secret_dir / 'creative-provider.json'
     if not config:
         path.unlink(missing_ok=True)
         return None
@@ -1311,7 +1309,7 @@ def scheduled_artifact(store, job_id, selected_account, final):
     customer=''.join(ch for ch in selected_account['customer_id'] if ch.isdigit())
     stamp=datetime.fromisoformat(run['scheduled_for']).astimezone(ZoneInfo(task['timezone'])).strftime('%Y-%m-%d')
     relative=f'Scheduled/{task["id"]}/{stamp}-{run["id"][:8]}.md'
-    path=STATE_ROOT/'wiki'/customer/relative
+    path=wiki_root(task['client_instance_id'])/customer/relative
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_text(f'# {task["title"]} — {stamp}\n\n{final.strip()}\n',encoding='utf-8')
     marker=f'[[artifact:wiki/{customer}/{relative}|{task["title"]} — {stamp}]]'
@@ -1409,6 +1407,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
             reported_usage = None
             analysis_marked = False
             job_secret_dir = job_secret_root(app_instance) / jid
+            wiki_view = None
             try:
                 async def emit(event):
                     nonlocal auth_required, reported_usage, analysis_marked
@@ -1424,17 +1423,23 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     schedule_tool = schedule_tool_marker(event)
                     if schedule_tool:
                         handle_schedule_tool_completion(app_instance,jid,schedule_tool)
-                package_job = package_chat.prepare_package_job(s,row,STATE_ROOT,ROOT) if package_chat.is_package_conversation(s,row) else None
-                if package_job:
-                    workspace, state_root = package_job.workspace, package_job.workspace.parent / 'state'
-                    state_root.mkdir(parents=True, exist_ok=True)
-                else:
+                scope = package_chat.conversation_scope(s,row,STATE_ROOT,ROOT)
+                if scope.has_google:
                     workspace, state_root = prepare_conversation_runtime(row['workspace_id'])
+                else:
+                    workspace = STATE_ROOT/'runtime'/'conversations'/row['workspace_id']/'workspace'
+                    state_root = workspace.parent/'state'
+                    state_root.mkdir(parents=True, exist_ok=True)
+                prepare_workspace(workspace, scope.packages, ROOT, ROOT/'skills')
+                wiki_view = (state_root/'wiki', client_wiki(STATE_ROOT,row['client_instance_id']))
+                build_wiki_view(*wiki_view, scope.folders)
+                _safe_link(workspace/'wiki', wiki_view[0])
+                google_job = scope.has_google and not schedule_action
                 chat_media_root=workspace/'.chat-media'
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
-                runtime_config=None if schedule_action or package_job else google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,row.get('resource_id'),secret_dir=job_secret_dir)
-                creative_config=None if schedule_action or package_job else runtime_creative_config(s,row['client_instance_id'],state_root)
+                runtime_config=google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,scope.google_account_id,secret_dir=job_secret_dir) if google_job else None
+                creative_config=runtime_creative_config(s,row['client_instance_id'],job_secret_dir) if google_job else None
                 google_connected = google_ads.connected(s,row['user_id'],row['client_instance_id'])
                 environment = {
                     'BOB_STATE_ROOT': str(state_root),
@@ -1450,12 +1455,13 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     environment['BOB_GOOGLE_ADS_RUNTIME_CONFIG'] = runtime_config
                 if creative_config:
                     environment['BOB_CREATIVE_PROVIDER_CONFIG'] = creative_config
-                environment['BOB_ACCOUNT_PERMISSION'] = package_job.permission if package_job else resource_permission(s, row['user_id'], row['client_instance_id'], row.get('resource_id'))
-                if package_job: environment.update(package_job.environment)
-                selected_account=None if package_job else google_ads.account(s,row['client_instance_id'],row.get('resource_id'))
+                environment['BOB_ACCOUNT_PERMISSION'] = scope.permission
+                environment.update(package_chat.scope_environment(scope, state_root))
+                selected_account=google_ads.account(s,row['client_instance_id'],scope.google_account_id) if scope.google_account_id else None
                 if selected_account:
+                    ensure_account_kt(row['client_instance_id'], selected_account['customer_id'])
                     environment['BOB_SELECTED_CUSTOMER_ID'] = selected_account['customer_id']
-                    environment['BOB_SCHEDULE_RESOURCE_ID'] = row['resource_id']
+                    environment['BOB_SCHEDULE_RESOURCE_ID'] = selected_account['id']
                 policy=ExecutionPolicy(model=client_codex_model(s,row['client_instance_id']) or default_codex_model(),timeout_seconds=job_timeout_seconds(),environment=environment,job_id=jid,schedule_action=schedule_action)
                 media_instruction = '' if schedule_action else (
                     f"CHAT MEDIA: If you create one user-facing PNG, JPEG, WebP, or MP4 that is not already "
@@ -1468,7 +1474,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 continuity = '' if schedule_action or fresh_start or row['agent_session_id'] else conversation_handoff(s,cid,current['message_id'],selected_account,environment['BOB_ACCOUNT_PERMISSION'])
                 prior_usage = previous_thread_usage(s,cid,jid) if row['agent_session_id'] and not schedule_action else None
                 agent_session_id = None if schedule_action else row['agent_session_id']
-                sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,package_chat.job_prompt(package_job, internal_prompt, continuity, media_instruction, OFF_SCOPE_SENTINEL) if package_job else scope_wrapped_prompt(internal_prompt, selected_account['account_name'] if selected_account else None, environment['BOB_ACCOUNT_PERMISSION'], google_connected, None if agent_session_id else row['client_instance_id'], selected_account['customer_id'] if selected_account else None, continuity, schedule_action, media_instruction),workspace,policy,emit,app_instance.state.cancel.get(jid))
+                sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,scope_wrapped_prompt(internal_prompt, selected_account['account_name'] if selected_account else None, environment['BOB_ACCOUNT_PERMISSION'], google_connected, None if agent_session_id else row['client_instance_id'], selected_account['customer_id'] if selected_account else None, (sources_note(scope.packages) if len(scope.packages)>1 and not schedule_action else '')+continuity, schedule_action, media_instruction) if scope.has_google else conversation_prompt(internal_prompt, scope.packages, continuity=continuity, media_instruction=media_instruction, off_scope_sentinel=OFF_SCOPE_SENTINEL),workspace,policy,emit,app_instance.state.cancel.get(jid))
                 if app_instance.state.cancel.get(jid) and app_instance.state.cancel[jid].is_set():
                     raise asyncio.CancelledError
                 final = final or 'No final response returned.'
@@ -1494,6 +1500,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     final,
                     technical=user_requested_technical_help(prompt),
                     customer_id=selected_account['customer_id'] if selected_account else None,
+                    wiki=wiki_view[1],
                 )
                 artifact_path=None
                 if scheduled and not auth_required:
@@ -1551,6 +1558,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
             finally:
                 # The Google Ads config lives only while its job runs.
                 shutil.rmtree(job_secret_dir, ignore_errors=True)
+                if wiki_view:
+                    save_wiki_view(*wiki_view)
 @app.get('/api/jobs/{jid}')
 async def job(jid: str, request: Request):
     user=await current_user(request); row=request.app.state.store.one('SELECT j.*,c.user_id FROM jobs j JOIN conversations c ON c.id=j.conversation_id WHERE j.id=? AND c.user_id=?',(jid,user['id']));
@@ -1600,19 +1609,21 @@ async def scheduler_health(request: Request):
     if user['role']!='admin': raise HTTPException(403,'admin required')
     return request.app.state.scheduler.health()
 
-def wiki_root(): return STATE_ROOT / 'wiki'
+def wiki_root(client_instance_id: str) -> Path:
+    """The client's wiki (kernel.memory.wiki); conversations see a filtered view of it."""
+    return client_wiki(STATE_ROOT, client_instance_id)
 
-def account_kt_path(customer_id):
+def account_kt_path(client_instance_id, customer_id):
     digits = ''.join(ch for ch in str(customer_id) if ch.isdigit())
     if not digits:
         raise HTTPException(400, 'invalid customer ID')
-    return wiki_root() / digits / 'KT.md'
+    return wiki_root(client_instance_id) / digits / 'KT.md'
 
 def default_account_kt():
         return '''# Account Knowledge\n\nAdd one confirmed clarification per bullet, in plain language. This page is specific to this Google Ads account.\n\n## Clarifications\n\n- Add an account-specific meaning here.\n- Add an account-specific campaign naming or metric rule here.\n\n## When Bob should ask\n\n- Ask when an unfamiliar term or unclear scope could change the metric, data pull, or recommendation.\n- Otherwise use the confirmed meaning and continue.\n'''
 
-def ensure_account_kt(customer_id):
-    path = account_kt_path(customer_id)
+def ensure_account_kt(client_instance_id, customer_id):
+    path = account_kt_path(client_instance_id, customer_id)
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(default_account_kt(), encoding='utf-8')
@@ -1666,8 +1677,8 @@ async def agent_info(request: Request):
         'model': f'CODEX / {configured_model}' if configured_model else 'CODEX / DEFAULT',
     }
 
-def safe_wiki_path(path: str):
-    root=wiki_root().resolve(); target=(root/path).resolve()
+def safe_wiki_path(client_instance_id: str, path: str):
+    root=wiki_root(client_instance_id).resolve(); target=(root/path).resolve()
     if target!=root and root not in target.parents: raise HTTPException(400,'invalid wiki path')
     return target
 
@@ -1678,16 +1689,25 @@ def artifact_accounts(store, user, conversation_id=None):
     client = membership(store, user)
     if not client:
         return []
-    accounts = google_ads.permitted_accounts(store, user, client['client_instance_id'])
-    if conversation_id:
-        conversation = store.one(
-            'SELECT resource_id FROM conversations WHERE id=? AND user_id=? AND client_instance_id=?',
-            (conversation_id, user['id'], client['client_instance_id']),
-        )
-        if not conversation:
-            raise HTTPException(404, 'conversation not found')
-        accounts = [account for account in accounts if account['id'] == conversation['resource_id']]
-    return accounts
+    if conversation_id and not store.one(
+            'SELECT 1 FROM conversations WHERE id=? AND user_id=? AND client_instance_id=?',
+            (conversation_id, user['id'], client['client_instance_id'])):
+        raise HTTPException(404, 'conversation not found')
+    # A conversation sees every resource the user may open, so its artifacts do too.
+    resources = package_chat.res.permitted_resources(store, user['id'], user['role'], client['client_instance_id'])
+    folders = [{'id': r.id, 'account_name': r.name, 'customer_id': wiki_folder(r.external_id, r.id),
+                'client_instance_id': client['client_instance_id']} for r in resources]
+    if folders:
+        folders.append({'id': 'shared', 'account_name': 'Shared', 'customer_id': WIKI_SHARED,
+                        'client_instance_id': client['client_instance_id']})
+    return folders
+
+def shared_page_visible(path: Path, accounts) -> bool:
+    """A shared page shows only to users who may open every resource it is tagged with."""
+    if path.suffix.lower() != '.md':
+        return False
+    tags = wiki_page_tags(path.read_text(errors='replace'))
+    return bool(tags) and set(tags) <= {a['customer_id'] for a in accounts}
 
 def artifact_title(path: Path):
     if path.suffix.lower() == '.md':
@@ -1767,21 +1787,16 @@ def editable_artifact(path: Path, target: Path) -> bool:
 def permitted_artifact(store, user, path: str):
     normalized = path.strip('/')
     parts = Path(normalized).parts
-    if len(parts) < 2 or not parts[0].isdigit():
+    if len(parts) < 2:
         raise HTTPException(404, 'artifact not found')
-    customer_id = parts[0]
-    client = membership(store, user)
-    if not client:
-        raise HTTPException(404, 'artifact not found')
-    account = next(
-        (account for account in google_ads.permitted_accounts(store, user, client['client_instance_id'])
-         if account['customer_id'] == customer_id),
-        None,
-    )
+    accounts = artifact_accounts(store, user)
+    account = next((account for account in accounts if account['customer_id'] == parts[0]), None)
     if not account:
         raise HTTPException(404, 'artifact not found')
-    target = safe_wiki_path(normalized)
+    target = safe_wiki_path(account['client_instance_id'], normalized)
     if target.is_symlink() or not visible_artifact_path(Path(normalized)) or not target.is_file():
+        raise HTTPException(404, 'artifact not found')
+    if account['customer_id'] == WIKI_SHARED and not shared_page_visible(target, accounts):
         raise HTTPException(404, 'artifact not found')
     return target, account
 
@@ -1795,10 +1810,12 @@ def user_facing_artifact_markdown(path: Path) -> str:
 @app.get('/api/artifacts')
 async def artifact_index(request: Request):
     user = await current_user(request)
-    root = wiki_root()
+    accounts = artifact_accounts(request.app.state.store, user, request.query_params.get('conversation_id'))
+    if not accounts:
+        return []
+    root = wiki_root(accounts[0]['client_instance_id'])
     if not root.exists():
         return []
-    accounts = artifact_accounts(request.app.state.store, user, request.query_params.get('conversation_id'))
     results = []
     for account in accounts:
         account_root = root / account['customer_id']
@@ -1811,6 +1828,8 @@ async def artifact_index(request: Request):
                 continue
             resolved = path.resolve()
             if account_root.resolve() not in resolved.parents:
+                continue
+            if account['customer_id'] == WIKI_SHARED and not shared_page_visible(path, accounts):
                 continue
             relative = str(path.relative_to(root))
             results.append({
@@ -1870,12 +1889,15 @@ async def update_artifact(path: str, body: ArtifactContentIn, request: Request):
 
 @app.get('/api/wiki')
 async def wiki_index(request: Request):
-    user=await current_user(request); root=wiki_root()
-    if not root.exists(): return []
+    user=await current_user(request)
     accounts=artifact_accounts(request.app.state.store,user,request.query_params.get('conversation_id'))
+    if not accounts: return []
+    root=wiki_root(accounts[0]['client_instance_id'])
+    if not root.exists(): return []
     allowed={account['customer_id'] for account in accounts}
     return [{'path':str(p.relative_to(root)),'updated_at':p.stat().st_mtime}
-            for p in root.rglob('*.md') if p.is_file() and p.relative_to(root).parts[0] in allowed]
+            for p in root.rglob('*.md') if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] in allowed
+            and (p.relative_to(root).parts[0]!=WIKI_SHARED or shared_page_visible(p,accounts))]
 @app.get('/api/wiki/{path:path}')
 async def wiki_page(path: str, request: Request):
     user=await current_user(request); target,_=permitted_artifact(request.app.state.store,user,path)
@@ -1895,14 +1917,14 @@ def account_for_knowledge(store, user, customer_id):
 @app.get('/api/account-knowledge')
 async def account_knowledge(request: Request):
     user=await current_user(request); account=account_for_knowledge(request.app.state.store,user,request.query_params.get('customer_id',''))
-    path=ensure_account_kt(account['customer_id'])
-    return {'path':str(path.relative_to(wiki_root())),'customer_id':account['customer_id'],'account_name':account['account_name'],'content':path.read_text(encoding='utf-8',errors='replace'),'updated_at':path.stat().st_mtime}
+    path=ensure_account_kt(account['client_instance_id'],account['customer_id'])
+    return {'path':str(path.relative_to(wiki_root(account['client_instance_id']))),'customer_id':account['customer_id'],'account_name':account['account_name'],'content':path.read_text(encoding='utf-8',errors='replace'),'updated_at':path.stat().st_mtime}
 
 @app.put('/api/account-knowledge')
 async def update_account_knowledge(body: AccountKnowledgeIn, request: Request):
     user=await csrf(request); account=account_for_knowledge(request.app.state.store,user,body.customer_id)
     if len(body.content)>100_000: raise HTTPException(413,'account KT is limited to 100,000 characters')
-    path=ensure_account_kt(account['customer_id']); path.write_text(body.content, encoding='utf-8')
+    path=ensure_account_kt(account['client_instance_id'],account['customer_id']); path.write_text(body.content, encoding='utf-8')
     return {'ok':True,'updated_at':path.stat().st_mtime}
 
 @app.get('/api/jobs/{jid}/events')

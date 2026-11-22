@@ -18,6 +18,7 @@ from kernel.catalog.manifest import ManifestError
 from kernel.catalog.registry import LifecycleError, PackageRecord, PackageRegistry, copy_input
 from kernel.catalog.upload import UploadError
 from kernel.identity import resources as res
+from kernel.memory.wiki import slug as wiki_slug
 from kernel.runtime.run import default_sandbox
 
 router = APIRouter()
@@ -322,7 +323,9 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
         raise HTTPException(400, f"package '{body.package_name}' is not live")
     if package.name not in res.enabled_packages(store, client_id):
         raise HTTPException(409, f"switch {package.name} on for this client first")
-    resource = _lifecycle(lambda: res.create_resource(store, client_id, package.name, body.name, user["id"]))
+    # The slug is the resource's folder in the client wiki; it stays put if the resource is renamed.
+    resource = _lifecycle(lambda: res.create_resource(store, client_id, package.name, body.name, user["id"],
+                                                      external_id=wiki_slug(body.name)))
     paths = res.resource_paths(state_root(), resource)
     sample = reg.sample_resource(package.id)
     if sample.inputs.exists():

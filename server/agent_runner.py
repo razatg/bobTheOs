@@ -228,9 +228,7 @@ class ExecutionPolicy:
 class AgentRunner:
     SHELL_ENV_KEYS = (
         'BOB_AGENT_MODEL',
-        'BOB_PACKAGE_HOME',
-        'BOB_PACKAGE_PYTHON',
-        'BOB_RESOURCE_DIR',
+        'BOB_PACKAGES_FILE',
         'BOB_PACKAGE_SANDBOX',
         'BOB_DISABLE_WRITES',
         'BOB_ALLOW_FETCH',

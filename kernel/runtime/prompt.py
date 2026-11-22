@@ -1,22 +1,36 @@
-"""The per-turn scope wrapper for a package conversation, built from the package's own description."""
+"""Per-turn scope text: which packages and resources this conversation can use."""
 
 from __future__ import annotations
 
-PACKAGE_OFF_SCOPE = "BOB_OFF_SCOPE"
+from kernel.runtime.workspace import ScopePackage
+
+OFF_SCOPE = "BOB_OFF_SCOPE"
 
 
-def package_prompt(prompt: str, *, resource_name: str, package_name: str, use_when: str, permission: str,
-                   continuity: str = "", media_instruction: str = "", off_scope_sentinel: str = PACKAGE_OFF_SCOPE) -> str:
+def sources_note(packages: list[ScopePackage]) -> str:
+    """One line per package in scope, so Bob picks the right one without the user naming it."""
+    if not packages:
+        return "No package resources are available to this user. Say so and suggest asking their Admin.\n\n"
+    lines = ["Packages and resources in this conversation (pick by the question; the user need not name one):"]
+    for package in packages:
+        names = ", ".join(f"{r.name} ({r.permission}{', focus' if r.focus else ''})" for r in package.resources)
+        how = "./bob <command>" if package.engineered else f"./bob run {package.name} <command>"
+        lines.append(f"- {package.name} [{how}]: {package.use_when.strip()} Resources: {names}.")
+    lines.append("When a question spans packages, use each that applies, keep their numbers separate and compare "
+                 "only at a grain both share; say when sources cannot be joined.")
+    return "\n".join(lines) + "\n\n"
+
+
+def conversation_prompt(prompt: str, packages: list[ScopePackage], *, continuity: str = "",
+                        media_instruction: str = "", off_scope_sentinel: str = OFF_SCOPE) -> str:
+    """The scope wrapper when no engineered package is in scope."""
     return (
-        f"You are Bob for this workspace only. This conversation is about the resource '{resource_name}' "
-        f"from the package '{package_name}'. The package is for: {use_when}\n"
-        "Answer questions about this resource and its data. If the user asks for unrelated general "
-        f"knowledge, reply with {off_scope_sentinel} followed by one short sentence refusing as out of scope.\n\n"
-        "Follow AGENTS.md. Use the package skill and run its scripts only through ./bob run. Every number "
-        "you report must come from a command you ran. Scheduling and other packages are not available in this "
-        "conversation.\n\n"
-        f"Permission on this resource: {permission}. This package can only read data.\n\n"
-        + continuity + media_instruction
+        "You are Bob for this client's workspace only. Answer questions about the resources below and their "
+        f"data. If the user asks for unrelated general knowledge, reply with {off_scope_sentinel} followed by one "
+        "short sentence refusing as out of scope.\n\n"
+        "Follow AGENTS.md. Use the packages' skills and run uploaded packages' scripts only through ./bob run. "
+        "Every number you report must come from a command you ran. Uploaded packages can only read data.\n\n"
+        + sources_note(packages) + continuity + media_instruction
         + "Return user-facing Markdown directly.\n\n"
-        + f"User message:\n{prompt}\n\nAUTHORITATIVE CURRENT RESOURCE: {resource_name} ({package_name})."
+        + f"User message:\n{prompt}"
     )

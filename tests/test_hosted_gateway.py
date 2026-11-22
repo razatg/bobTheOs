@@ -797,14 +797,7 @@ class GatewayTests(unittest.TestCase):
             prepared, state_root = app_module.prepare_conversation_runtime('sandbox-safe')
 
         self.assertEqual(prepared, workspace)
-        self.assertFalse((prepared / '.agents').is_symlink())
-        self.assertTrue((prepared / '.agents' / 'skills').is_dir())
-        self.assertFalse((prepared / 'AGENTS.md').is_symlink())
-        hosted_instructions=(prepared / 'AGENTS.md').read_text()
-        self.assertEqual(hosted_instructions, (app_module.ROOT / 'AGENTS.md').read_text())
-        self.assertIn('Hosted configuration is Admin-owned',hosted_instructions)
-        self.assertIn('Image-to-video must show a storyboard',hosted_instructions)
-        self.assertFalse((prepared / '.agents' / 'skills' / 'bob-accounts').exists())
+        # B4: AGENTS.md and skills come from kernel.runtime.workspace (see test_packages).
         self.assertTrue((app_module.ROOT / '.agents' / 'skills' / 'bob-accounts').is_dir())
         self.assertFalse((prepared / 'garf' / 'queries').is_symlink())
         self.assertFalse((prepared / 'bob').is_symlink())
@@ -831,8 +824,8 @@ class GatewayTests(unittest.TestCase):
         user_id = store.one('SELECT id FROM users WHERE email_or_identifier=?', ('artifact-user',))['id']
         from server import app as app_module
         runtime_root = Path(self.workspace)
-        demand_root = runtime_root / 'wiki' / '1112223333'
-        supply_root = runtime_root / 'wiki' / '9998887777'
+        demand_root = runtime_root / 'clients' / client_id / 'wiki' / '1112223333'
+        supply_root = runtime_root / 'clients' / client_id / 'wiki' / '9998887777'
         (demand_root / 'action-items').mkdir(parents=True)
         supply_root.mkdir(parents=True)
         (demand_root / 'Index.md').write_text(
@@ -864,6 +857,7 @@ class GatewayTests(unittest.TestCase):
                 '1112223333/action-items/bid-budget.csv',
                 '1112223333/design/DESIGN.md',
                 '1112223333/design/DESIGN_STRATEGY.md',
+                '9998887777/secret.md',  # B4: a conversation sees every resource the user may open
             ])
             csv_page = self.client.get('/api/artifacts/1112223333/action-items/bid-budget.csv')
             self.assertEqual(csv_page.status_code, 200, csv_page.text)
@@ -910,7 +904,7 @@ class GatewayTests(unittest.TestCase):
         add_google_account(store,client_id,'video-account','1234567890','Video account',active=1)
         from server import app as app_module
         runtime_root = Path(self.workspace)
-        run = runtime_root / 'wiki' / '1234567890' / 'creative-runs' / 'video-run-001'
+        run = runtime_root / 'clients' / client_id / 'wiki' / '1234567890' / 'creative-runs' / 'video-run-001'
         (run / 'outputs').mkdir(parents=True)
         (run / 'index.md').write_text('<!-- bob-video-storyboard -->\n# Video storyboard\n')
         (run / 'outputs' / 'master-9x16-v1.mp4').write_bytes(b'video')
@@ -951,13 +945,23 @@ class GatewayTests(unittest.TestCase):
             (client_id,))['api_key_ref'],row['api_key_ref'])
 
         add_google_account(store,client_id,'creative-account','1234567890','Creative account',active=1)
+        seen={}
+        class KeyRunner(FakeRunner):
+            async def run(inner, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
+                path=Path(policy.environment['BOB_CREATIVE_PROVIDER_CONFIG'])
+                seen.update(path=path, content=json.loads(path.read_text()), workspace=Path(workspace))
+                return await FakeRunner.run(inner, backend, session_id, prompt, workspace, policy, emit, cancel_event)
+        self.app.state.runner=KeyRunner()
         conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
         sent=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},json={'content':'Check static creatives'})
         self.assertEqual(sent.status_code,200,sent.text)
-        import time; time.sleep(.05)
-        environment=self.app.state.runner.calls[-1]['environment']
-        runtime=Path(environment['BOB_CREATIVE_PROVIDER_CONFIG'])
-        self.assertEqual(json.loads(runtime.read_text()),{'provider':'gemini','api_key':'gemini-secret-value'})
+        import time
+        for _ in range(100):
+            if seen and not seen['path'].exists(): break
+            time.sleep(.05)
+        self.assertEqual(seen['content'],{'provider':'gemini','api_key':'gemini-secret-value'})
+        self.assertFalse(seen['path'].is_relative_to(seen['workspace'].parent))
+        self.assertFalse(seen['path'].exists())
         self.assertNotIn('gemini-secret-value',self.app.state.runner.calls[-1]['prompt'])
 
     def test_set_me_up_is_a_chat_response_with_google_url(self):
@@ -1627,7 +1631,8 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(scheduled_run['status'],'completed')
         self.assertTrue(scheduled_run['artifact_path'])
         from server import app as app_module
-        self.assertTrue((app_module.STATE_ROOT/scheduled_run['artifact_path']).exists())
+        client_for_run=s.one('SELECT client_instance_id FROM scheduled_tasks WHERE id=?',(scheduled_run['task_id'],))['client_instance_id']
+        self.assertTrue((app_module.wiki_root(client_for_run)/Path(scheduled_run['artifact_path']).relative_to('wiki')).exists())
         messages=self.client.get(f'/api/conversations/{conversation}').json()['messages']
         self.assertTrue(any(message['content'].startswith('SCHEDULED ·') for message in messages))
         self.assertIn('[[artifact:',messages[-1]['content'])

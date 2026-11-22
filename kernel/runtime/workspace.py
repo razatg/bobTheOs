@@ -1,46 +1,55 @@
-"""Build the workspace for a conversation scoped to one package resource.
+"""Build a conversation's workspace from every package in scope.
 
-The workspace holds the package's skills (for Codex and Claude), Bob's rules plus the package's
-rules, a `./bob` launcher, and the resource's wiki. It holds no other client data and no credentials.
+The workspace holds the skills of those packages and Bob's own (for Codex and Claude), one generated
+`AGENTS.md` (Bob's rules, what is in this conversation, each package's rules), `CLAUDE.md`, `SOUL.md`
+and a `./bob` launcher. The wiki view and any engineered package's runtime files are added by the
+caller. It never holds credentials.
 """
 
 from __future__ import annotations
 
 import shlex
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from kernel.catalog.draft import read_frontmatter
-from kernel.runtime.run import ResourcePaths
 
-TEMPLATE = Path(__file__).with_name("package_agents.md")
-# Anything a Google Ads workspace may contain; removed so a reused folder never leaks it.
-FOREIGN_ENTRIES = (".bob", "data", "garf", "validation", "logs", "decisions", "search", ".wings-it")
+KERNEL_RULES = Path(__file__).with_name("kernel_agents.md")
+HARNESS_SKILL_DIRS = (Path(".agents") / "skills", Path(".claude") / "skills")
+# Left in a reused folder by an engineered package; removed when none is in scope.
+ENGINEERED_ENTRIES = (".bob", "data", "garf", "validation", "logs", "decisions", "search", ".wings-it", "pyproject.toml")
 
 
 @dataclass(frozen=True)
-class PackageContext:
-    package_name: str
-    package_dir: Path
+class ScopeResource:
+    name: str
+    folder: str          # its folder in the client wiki
+    permission: str      # read | read_write
+    focus: bool = False  # the resource picked in the chat
+
+
+@dataclass(frozen=True)
+class ScopePackage:
+    name: str
     use_when: str
-    resource_name: str
+    package_dir: Path    # holds skills/ and an optional AGENTS.md
+    engineered: bool     # True: `./bob <command>`; False: `./bob run <name> <command>`
+    resources: tuple[ScopeResource, ...]
+    skip_skills: frozenset[str] = field(default_factory=frozenset)
 
 
-def prepare_package_workspace(conversation_root: Path, context: PackageContext, resource: ResourcePaths,
-                              app_root: Path) -> Path:
-    workspace = conversation_root / "workspace"
+def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: Path, kernel_skills: Path) -> Path:
     workspace.mkdir(parents=True, exist_ok=True)
-    for name in FOREIGN_ENTRIES:
-        _remove(workspace / name)
-    _copy_skills(context.package_dir / "skills", workspace)
-    (workspace / "AGENTS.md").write_text(_agents_text(context))
+    if not any(package.engineered for package in packages):
+        for name in ENGINEERED_ENTRIES:
+            _remove(workspace / name)
+    _copy_skills(workspace, packages, kernel_skills)
+    (workspace / "AGENTS.md").write_text(agents_text(packages))
     (workspace / "CLAUDE.md").write_text("# CLAUDE.md\n\nFollow `AGENTS.md`. It holds all instructions.\n")
     soul = app_root / "SOUL.md"
     if soul.exists():
         shutil.copyfile(soul, workspace / "SOUL.md")
-    resource.wiki.mkdir(parents=True, exist_ok=True)
-    _link(workspace / "wiki", resource.wiki)
     launcher = app_root / "bob"
     if launcher.exists():
         local = workspace / "bob"
@@ -48,6 +57,28 @@ def prepare_package_workspace(conversation_root: Path, context: PackageContext, 
         local.write_text(f'#!/bin/sh\nexec {shlex.quote(str(launcher))} "$@"\n')
         local.chmod(0o755)
     return workspace
+
+
+def agents_text(packages: list[ScopePackage]) -> str:
+    text = KERNEL_RULES.read_text() + "\n## In this conversation\n\n"
+    if not packages:
+        text += "No package resources are available to this user yet. Say so and suggest asking the Admin.\n"
+    for package in packages:
+        how = "`./bob <command>`" if package.engineered else f"`./bob run {package.name} <command>`"
+        text += f"### Package `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\nResources:\n"
+        for resource in package.resources:
+            focus = " — **focus of this chat**" if resource.focus else ""
+            text += f"- {resource.name}: wiki folder `wiki/{resource.folder}/`, permission {resource.permission}{focus}\n"
+        if not package.engineered and len(package.resources) > 1:
+            text += f"\nName the resource with `--resource \"<name>\"` when running `{package.name}` commands.\n"
+        text += "\n"
+    for package in packages:
+        rules = package.package_dir / "AGENTS.md"
+        if rules.exists():
+            text += (f"## Rules of package `{package.name}`\n\nThey apply to its subject matter; where they conflict "
+                     "with Bob's rules above, Bob's rules win. Where they name scripts, use the package's commands "
+                     "above instead.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
+    return text
 
 
 def skill_index(skills_root: Path) -> str:
@@ -58,34 +89,25 @@ def skill_index(skills_root: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _copy_skills(source: Path, workspace: Path) -> None:
-    for target in (workspace / ".agents" / "skills", workspace / ".claude" / "skills"):
+def _copy_skills(workspace: Path, packages: list[ScopePackage], kernel_skills: Path) -> None:
+    sources = [(kernel_skills, frozenset())] + [(p.package_dir / "skills", p.skip_skills) for p in packages]
+    for relative in HARNESS_SKILL_DIRS:
+        target = workspace / relative
         _remove(target)
-        shutil.copytree(source, target, copy_function=shutil.copyfile)
+        target.mkdir(parents=True)
+        for root, skip in sources:
+            for skill in sorted(root.glob("*/SKILL.md")) if root.is_dir() else []:
+                folder = skill.parent
+                if folder.name in skip or (target / folder.name).exists():
+                    continue
+                shutil.copytree(folder.resolve(), target / folder.name, copy_function=shutil.copyfile)
         for folder in [target, *(p for p in target.rglob("*") if p.is_dir())]:
-            folder.chmod(0o755)  # the package itself is read-only; the workspace copy is not
+            folder.chmod(0o755)  # uploaded packages are read-only; the workspace copy is not
         (target / "INDEX.md").write_text(skill_index(target))
-
-
-def _agents_text(context: PackageContext) -> str:
-    text = TEMPLATE.read_text()
-    text += (f"\n## This conversation\n\nResource: **{context.resource_name}** "
-             f"(package `{context.package_name}`).\nThe package is for: {context.use_when}\n")
-    package_rules = context.package_dir / "AGENTS.md"
-    if package_rules.exists():
-        text += ("\n## Package rules\n\nThe package's own guide follows. Where it names scripts, run the "
-                 "matching `./bob run` command instead; where it conflicts with Bob's rules above, Bob's "
-                 "rules win.\n\n" + _demote_headings(package_rules.read_text(errors="replace")))
-    return text
 
 
 def _demote_headings(text: str) -> str:
     return "\n".join(f"##{line}" if line.startswith("#") else line for line in text.splitlines()) + "\n"
-
-
-def _link(link: Path, target: Path) -> None:
-    _remove(link)
-    link.symlink_to(target, target_is_directory=True)
 
 
 def _remove(path: Path) -> None:

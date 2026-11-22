@@ -149,7 +149,7 @@ def customer_digits(value: str) -> str:
 def account_view(resource: res.Resource) -> dict[str, object]:
     """A Google Ads account as the rest of the gateway and the CLI profile expect it."""
     return {"id": resource.id, "customer_id": resource.external_id, "account_name": resource.name,
-            "is_active": int(resource.is_active), **{**SETTING_DEFAULTS, **resource.settings},
+            "client_instance_id": resource.client_instance_id, "is_active": int(resource.is_active), **{**SETTING_DEFAULTS, **resource.settings},
             "goals": account_goals(resource)}
 
 
@@ -325,7 +325,8 @@ def write_runtime_config(store, vault, user_id: str, client_instance_id: str, st
 def remove_conversation_credentials(state_root: Path) -> list[Path]:
     """Delete Google Ads API configs left in a conversation's state by earlier versions of Bob."""
     bob = state_root / ".bob"
-    found = [*bob.glob("runtime/google-ads*.yaml"), *bob.glob("accounts/*/google-ads*.yaml")]
+    found = [*bob.glob("runtime/google-ads*.yaml"), *bob.glob("accounts/*/google-ads*.yaml"),
+             *bob.glob("runtime/creative-provider.json")]
     for path in found:
         if path.is_file() and not path.is_symlink():
             path.unlink()

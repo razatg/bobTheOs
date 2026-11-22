@@ -61,7 +61,8 @@ def record(root: Path, account: str, payload: dict) -> dict:
     repo = Path(__file__).resolve().parents[3]
     skill_roots = [repo/'skills', *sorted((repo/'packages').glob('*/skills')), repo/'.agents/skills']
     skill_files = sorted({p.resolve() for root in skill_roots if root.is_dir() for p in root.rglob('*.md')})
-    for path in [repo/'AGENTS.md', repo/'SOUL.md', *skill_files]:
+    rules = [repo/'kernel/runtime/kernel_agents.md', *sorted((repo/'packages').glob('*/AGENTS.md'))]
+    for path in [repo/'AGENTS.md', repo/'SOUL.md', *rules, *skill_files]:
         instructions.update(str(path.relative_to(repo)).encode())
         instructions.update(path.read_bytes())
     decision = dict(payload, account=account, decision_id=uuid.uuid4().hex,

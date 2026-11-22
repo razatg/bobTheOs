@@ -20,7 +20,8 @@ from kernel.catalog.registry import SCHEMA as PACKAGE_SCHEMA, LifecycleError, Pa
 from kernel.catalog.upload import MACOS_METADATA, UploadError, classify, clean_archive
 from kernel.identity import resources as res
 from kernel.runtime.run import ResourcePaths, RunError, build_argv, run_command
-from kernel.runtime.workspace import PackageContext, prepare_package_workspace
+from kernel.memory import wiki
+from kernel.runtime.workspace import ScopePackage, ScopeResource, prepare_workspace
 
 SKILL = """---
 name: sales-review
@@ -416,29 +417,149 @@ class ResourceAccessTests(unittest.TestCase):
         self.assertEqual(res.client_grants(self.store, "c1"), [])
 
 
+def skill(root: Path, name: str, description: str) -> None:
+    (root / name).mkdir(parents=True)
+    (root / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {description}\n---\nbody\n")
+
+
 class WorkspaceTests(unittest.TestCase):
-    def test_workspace_has_skills_for_both_harnesses_rules_and_no_foreign_data(self):
+    def build(self, root: Path, packages):
+        kernel_skills = root / "kernel-skills"
+        if not kernel_skills.exists():
+            skill(kernel_skills, "bob-scheduling", "Schedule jobs.")
+        app_root = root / "app"
+        app_root.mkdir(exist_ok=True)
+        (app_root / "SOUL.md").write_text("voice")
+        (app_root / "bob").write_text("#!/bin/sh\n")
+        return prepare_workspace(root / "conv" / "workspace", packages, app_root, kernel_skills)
+
+    def test_one_workspace_holds_every_package_in_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             clean_archive(make_zip(root / "s.zip", sales_files()), root / "pkg", root / "in")
-            conversation = root / "conv"
+            ads = root / "ads"
+            skill(ads / "skills", "ads-analysis", "Ad performance.")
+            skill(ads / "skills", "ads-onboarding", "Local setup.")
+            (ads / "AGENTS.md").write_text("# Ads rules\n\nUse ./bob brief.\n")
+            packages = [
+                ScopePackage("ads", "Ad spend and installs.", ads, True,
+                             (ScopeResource("Demand", "1112223333", "read_write", True),), frozenset({"ads-onboarding"})),
+                ScopePackage("sales", "Sales by region.", root / "pkg", False,
+                             (ScopeResource("Sales North", "sales-north", "read"),
+                              ScopeResource("Sales South", "sales-south", "read"))),
+            ]
+            workspace = self.build(root, packages)
+            for harness in (".agents", ".claude"):
+                index = (workspace / harness / "skills" / "INDEX.md").read_text()
+                for name in ("sales-review", "ads-analysis", "bob-scheduling"):
+                    self.assertIn(name, index)
+                self.assertNotIn("ads-onboarding", index)
+            agents = (workspace / "AGENTS.md").read_text()
+            self.assertIn("You are Bob, a marketing analyst", agents)
+            self.assertIn("### Package `ads` (commands: `./bob <command>`)", agents)
+            self.assertIn("### Package `sales` (commands: `./bob run sales <command>`)", agents)
+            self.assertIn("Demand: wiki folder `wiki/1112223333/`, permission read_write — **focus of this chat**", agents)
+            self.assertIn('--resource "<name>"', agents)
+            self.assertIn("## Rules of package `ads`", agents)
+            self.assertIn("### Sales guide", agents)
+            self.assertTrue(os.access(workspace / "bob", os.X_OK))
+
+    def test_engineered_leftovers_go_when_no_engineered_package_is_in_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            clean_archive(make_zip(root / "s.zip", sales_files()), root / "pkg", root / "in")
             for leftover in ("data", ".bob", "garf"):
-                (conversation / "workspace" / leftover).mkdir(parents=True)
-            app_root = root / "app"
-            app_root.mkdir()
-            (app_root / "SOUL.md").write_text("voice")
-            (app_root / "bob").write_text("#!/bin/sh\n")
-            context = PackageContext("sales", root / "pkg", "Sales by region.", "Sales North")
-            workspace = prepare_package_workspace(conversation, context, ResourcePaths(root / "res"), app_root)
+                (root / "conv" / "workspace" / leftover).mkdir(parents=True)
+            sales = ScopePackage("sales", "Sales.", root / "pkg", False, (ScopeResource("N", "n", "read"),))
+            workspace = self.build(root, [sales])
             for leftover in ("data", ".bob", "garf"):
                 self.assertFalse((workspace / leftover).exists())
-            for harness in (".agents", ".claude"):
-                self.assertIn("sales-review", (workspace / harness / "skills" / "INDEX.md").read_text())
-            agents = (workspace / "AGENTS.md").read_text()
-            self.assertIn("Resource: **Sales North**", agents)
-            self.assertIn("### Sales guide", agents)
-            self.assertTrue((workspace / "wiki").is_symlink())
-            self.assertTrue(os.access(workspace / "bob", os.X_OK))
+
+
+class ClientWikiTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.wiki = Path(self.tmp.name) / "clients" / "c1" / "wiki"
+        (self.wiki / "1112223333").mkdir(parents=True)
+        (self.wiki / "1112223333" / "KT.md").write_text("# Demand KT\n")
+        (self.wiki / "9998887777").mkdir()
+        (self.wiki / "9998887777" / "secret.md").write_text("# Supply only\n")
+        (self.wiki / "shared").mkdir()
+        (self.wiki / "shared" / "both.md").write_text("---\nresources: [1112223333, irf-india]\n---\n# Both\n")
+        (self.wiki / "shared" / "untagged.md").write_text("# Nobody sees this\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def view(self, folders):
+        view = Path(self.tmp.name) / "view"
+        wiki.build_view(view, self.wiki, folders)
+        return view
+
+    def test_view_shows_only_folders_and_shared_pages_the_user_may_open(self):
+        view = self.view({"1112223333": "Demand", "irf-india": "IRF India"})
+        self.assertTrue((view / "1112223333" / "KT.md").exists())
+        self.assertFalse((view / "9998887777").exists())
+        self.assertTrue((view / "shared" / "both.md").exists())
+        self.assertFalse((view / "shared" / "untagged.md").exists())
+        self.assertIn("IRF India", (view / "Index.md").read_text())
+        narrow = self.view({"irf-india": "IRF India"})
+        self.assertFalse((narrow / "shared" / "both.md").exists())
+        self.assertFalse((narrow / "1112223333").exists())
+
+    def test_saved_shared_pages_are_tagged_with_what_the_user_could_see(self):
+        view = self.view({"1112223333": "Demand", "irf-india": "IRF India"})
+        (view / "shared" / "new.md").write_text("# Conversions fell after install\n")
+        (view / "shared" / "widened.md").write_text("---\nresources: [9998887777]\n---\n# Widened\n")
+        (view / "1112223333" / "note.md").write_text("# Account note\n")
+        (view / "_self-improve").mkdir()
+        (view / "_self-improve" / "signal.md").write_text("x")
+        saved = wiki.save_view(view, self.wiki)
+        self.assertEqual(sorted(saved), ["new.md", "widened.md"])
+        self.assertEqual(wiki.page_tags((self.wiki / "shared" / "new.md").read_text()), ["1112223333", "irf-india"])
+        self.assertEqual(wiki.page_tags((self.wiki / "shared" / "widened.md").read_text()), ["1112223333", "irf-india"])
+        self.assertTrue((self.wiki / "1112223333" / "note.md").exists())
+        self.assertTrue((self.wiki / "_self-improve" / "signal.md").exists())
+        self.assertFalse((self.view({"irf-india": "IRF India"}) / "_self-improve").exists())
+
+    def test_unchanged_pages_are_not_rewritten(self):
+        view = self.view({"1112223333": "Demand", "irf-india": "IRF India"})
+        self.assertEqual(wiki.save_view(view, self.wiki), [])
+
+
+class RunCommandScopeTests(unittest.TestCase):
+    def test_bob_run_picks_the_named_resource_and_asks_when_ambiguous(self):
+        import argparse
+        from kernel.runtime.cli import run_package_command
+
+        def call(*args, command="summarise"):
+            return run_package_command(argparse.Namespace(list=False, package_name="sales", package_command=command,
+                                                          args=list(args)))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = MiniStore()
+            registry = PackageRegistry(store, root / "packages", installer=no_install)
+            record = registry.upload(make_zip(root / "s.zip", sales_files()), "sales", "admin", "ops")
+            record = registry.publish(registry.test(record.id).id)
+            north, south = root / "north", root / "south"
+            for folder, rows in ((north, "north,5\n"), (south, "south,9\n")):
+                (folder / "inputs" / "raw").mkdir(parents=True)
+                (folder / "inputs" / "raw" / "sales.csv").write_text("region,units\n" + rows)
+            packages = {"sales": {"home": str(registry.home(record.id)), "python": sys.executable,
+                                  "resources": {"Sales North": str(north), "Sales South": str(south)}}}
+            path = root / "packages.json"
+            path.write_text(json.dumps(packages))
+            import contextlib
+            import io
+            with patch.dict(os.environ, {"BOB_PACKAGES_FILE": str(path), "BOB_PACKAGE_SANDBOX": "process"}), \
+                    contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(call(), 2)  # two resources: Bob must name one
+                self.assertEqual(call("--resource", "Sales South"), 0)
+                self.assertTrue(list((south / "data").rglob("*")))
+                self.assertFalse((north / "data").exists())
+                self.assertEqual(run_package_command(argparse.Namespace(list=False, package_name="other",
+                                                                        package_command="x", args=[])), 2)
 
 
 class GatewayPackageTests(unittest.TestCase):
@@ -525,8 +646,9 @@ class GatewayPackageTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(job["status"], "completed", job)
         call = self.app.state.runner.calls[-1]
-        self.assertIn("resource 'Sales North' from the package 'sales'", call["prompt"])
-        self.assertNotIn("Google Ads accounts", call["prompt"])
+        self.assertIn("- sales [./bob run sales <command>]", call["prompt"])
+        self.assertIn("Sales North (read, focus)", call["prompt"])
+        self.assertNotIn("google-ads", call["prompt"])
         environment = call["environment"]
         self.assertEqual(environment["BOB_ACCOUNT_PERMISSION"], "read")
         self.assertNotIn("BOB_GOOGLE_ADS_RUNTIME_CONFIG", environment)
@@ -539,12 +661,88 @@ class GatewayPackageTests(unittest.TestCase):
         # `./bob run` in that environment runs the package command against the resource.
         from kernel.runtime.cli import run_package_command
         import argparse
-        with patch.dict(os.environ, {k: environment[k] for k in ("BOB_PACKAGE_HOME", "BOB_RESOURCE_DIR", "BOB_PACKAGE_PYTHON")}):
+        with patch.dict(os.environ, {"BOB_PACKAGES_FILE": environment["BOB_PACKAGES_FILE"]}):
             code = run_package_command(argparse.Namespace(list=False, package_name="sales",
                                                           package_command="summarise", args=["--top", "1"]))
             self.assertEqual(code, 0)
             self.assertEqual(run_package_command(argparse.Namespace(list=False, package_name="other",
                                                                     package_command="summarise", args=[])), 2)
+
+    def wait(self, job_id):
+        for _ in range(300):
+            job = self.client.get(f"/api/jobs/{job_id}").json()
+            if job["status"] not in ("queued", "running"):
+                return job
+            time.sleep(0.01)
+        return job
+
+    def test_one_conversation_uses_google_ads_and_an_uploaded_package_with_a_filtered_client_wiki(self):
+        from tests.google_fixtures import add_google_account
+        from server.app import wiki_root
+
+        csrf, client_id = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        base = f"/api/admin/clients/{client_id}"
+        package = self.client.post("/api/admin/packages?filename=sales.zip", headers=h, content=self.archive.read_bytes()).json()
+        self.client.post(f"/api/admin/packages/{package['id']}/test", headers=h)
+        self.client.post(f"/api/admin/packages/{package['id']}/publish", headers=h)
+        self.client.put(f"{base}/packages/sales/enabled", headers=h, json={"enabled": True})
+        sales = self.client.post(f"{base}/resources", headers=h, json={"package_name": "sales", "name": "Sales North"}).json()
+        add_google_account(self.app.state.store, client_id, "demand", "1112223333", "Demand")
+        users = {}
+        for name in ("ana", "bo"):
+            users[name] = self.client.post(f"{base}/users", headers=h, json={
+                "identifier": f"{name}@example.com", "password": f"{name}-password-123"}).json()["user"]["id"]
+            self.client.post(f"{base}/resources/{sales['id']}/grants", headers=h, json={"user_id": users[name], "permission": "read"})
+        self.client.post(f"{base}/resources/demand/grants", headers=h, json={"user_id": users["ana"], "permission": "read_write"})
+        self.app.state.store.run("UPDATE users SET password_must_change=0")
+        shared = wiki_root(client_id) / "shared"
+        shared.mkdir(parents=True)
+        (shared / "both.md").write_text("---\nresources: [1112223333, sales-north]\n---\n# Funnel vs ads\n")
+
+        def chat(name, text, focus):
+            login = self.client.post("/auth/login", json={"identifier": f"{name}@example.com",
+                                                          "password": f"{name}-password-123"}).json()
+            hh = {"X-CSRF-Token": login["csrf"]}
+            cid = self.client.post("/api/conversations", headers=hh).json()["id"]
+            cid = self.client.post(f"/api/conversations/{cid}/account", headers=hh, json={"account_id": focus}).json()["conversation_id"]
+            sent = self.client.post(f"/api/conversations/{cid}/messages", headers=hh, json={"content": text}).json()
+            self.assertEqual(self.wait(sent["job_id"])["status"], "completed")
+            return self.app.state.runner.calls[-1]
+
+        # Ana can open both: one workspace, both packages, focus on the Google account, no package named.
+        call = chat("ana", "Conversions are down this month, why?", "demand")
+        workspace = Path(call["workspace"])
+        agents = (workspace / "AGENTS.md").read_text()
+        self.assertIn("### Package `google-ads` (commands: `./bob <command>`)", agents)
+        self.assertIn("### Package `sales` (commands: `./bob run sales <command>`)", agents)
+        self.assertIn("## Rules of package `google-ads`", agents)
+        skills = (workspace / ".agents" / "skills" / "INDEX.md").read_text()
+        self.assertIn("sales-review", skills)
+        self.assertIn("bob-performance-analysis", skills)
+        self.assertNotIn("bob-accounts", skills)
+        self.assertIn("Packages and resources in this conversation", call["prompt"])
+        self.assertIn("AUTHORITATIVE CURRENT ACCOUNT: Demand", call["prompt"])
+        environment = call["environment"]
+        self.assertEqual(environment["BOB_SELECTED_CUSTOMER_ID"], "1112223333")
+        self.assertEqual(environment["BOB_ACCOUNT_PERMISSION"], "read_write")
+        self.assertIn("sales", json.loads(Path(environment["BOB_PACKAGES_FILE"]).read_text()))
+        view = Path(environment["BOB_STATE_ROOT"]) / "wiki"
+        self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["1112223333", "sales-north"])
+        self.assertTrue((view / "shared" / "both.md").exists())
+        self.assertTrue((view / "1112223333" / "KT.md").exists())
+
+        # Bo can open only the sales resource: no Google package, folder or cross-source page.
+        call = chat("bo", "Which region sold the most?", sales["id"])
+        workspace = Path(call["workspace"])
+        self.assertNotIn("google-ads", (workspace / "AGENTS.md").read_text())
+        self.assertNotIn("BOB_GOOGLE_ADS_RUNTIME_CONFIG", call["environment"])
+        view = workspace.parent / "state" / "wiki"
+        self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["sales-north"])
+        self.assertFalse((view / "shared" / "both.md").exists())
+        login = self.client.post("/auth/login", json={"identifier": "bo@example.com", "password": "bo-password-123"}).json()
+        self.assertEqual(self.client.get("/api/artifacts/shared/both.md").status_code, 404)
+        self.assertEqual(self.client.get("/api/artifacts/1112223333/KT.md").status_code, 404)
 
     def test_google_ads_ships_as_a_live_built_in_package_and_its_name_is_reserved(self):
         csrf, client_id = self.admin()

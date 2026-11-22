@@ -1,29 +1,38 @@
-"""Chat for conversations scoped to a package resource (e.g. IRF) instead of a Google Ads account."""
+"""What a conversation can use: every resource the user may open in the client, grouped by package.
+
+The resource picked in the chat is only the focus. Google Ads (engineered, `./bob <command>`) and
+uploaded packages (`./bob run <package> <command>`) share one workspace and one client wiki view.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
 
+from kernel.catalog.builtin import builtin_packages
 from kernel.catalog.registry import PackageRegistry
 from kernel.identity import resources as res
-from kernel.runtime.cli import ENV_HOME, ENV_PYTHON, ENV_RESOURCE
-from kernel.runtime.prompt import package_prompt
+from kernel.memory.wiki import wiki_folder
+from kernel.runtime.cli import ENV_PACKAGES, write_packages_file
 from kernel.runtime.run import default_sandbox
-from kernel.runtime.workspace import PackageContext, prepare_package_workspace
+from kernel.runtime.workspace import ScopePackage, ScopeResource
+
+GOOGLE = "google-ads"
+BUILT_IN_CHAT = {GOOGLE}  # engineered packages, run through Bob's own commands
+HOSTED_SKIPPED_SKILLS = {GOOGLE: frozenset({"bob-accounts"})}  # local onboarding never runs hosted
 
 
 @dataclass(frozen=True)
-class PackageJob:
-    workspace: Path
-    environment: dict[str, str]
-    resource_name: str
-    package_name: str
-    use_when: str
-    permission: str
+class Scope:
+    packages: list[ScopePackage]
+    uploaded: dict[str, dict[str, object]]   # for BOB_PACKAGES_FILE
+    folders: dict[str, str]                  # wiki folder -> resource name
+    google_account_id: str | None            # the Google Ads account Bob's commands use
+    permission: str                          # on that account, else on the focus
 
-
-BUILT_IN_CHAT = {"google-ads"}  # packages whose conversations use their own engineered runtime
+    @property
+    def has_google(self) -> bool:
+        return any(package.name == GOOGLE for package in self.packages)
 
 
 def picker_entries(store, user, client_instance_id: str) -> list[dict[str, object]]:
@@ -34,7 +43,7 @@ def picker_entries(store, user, client_instance_id: str) -> list[dict[str, objec
 
 
 def is_package_conversation(store, row) -> bool:
-    """True when the conversation's resource belongs to an uploaded package (run through ./bob run)."""
+    """True when the chat's focus is a resource of an uploaded package."""
     if not row.get("resource_id"):
         return False
     try:
@@ -53,32 +62,67 @@ def resource_label(store, client_instance_id: str, resource_id: str | None) -> s
         return None
 
 
-def prepare_package_job(store, row, state_root: Path, app_root: Path) -> PackageJob:
-    """Workspace and environment for one turn. Raises AccessError if the user lost access."""
+def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
+    """Resources and packages for one turn, checked against the user's grants now."""
     user = store.one("SELECT id, role FROM users WHERE id=?", (row["user_id"],))
-    resource = res.get_resource(store, row["client_instance_id"], row["resource_id"])
-    permission = res.resource_permission(store, user["id"], user["role"], resource)
+    by_package: dict[str, list[res.Resource]] = {}
+    for resource in res.permitted_resources(store, user["id"], user["role"], row["client_instance_id"]) if user else []:
+        by_package.setdefault(resource.package_name, []).append(resource)
+    builtin = {b.manifest().name: b for b in builtin_packages(app_root / "packages")}
+    focus = row.get("resource_id")
+    packages, uploaded, permissions = _packages(store, user, by_package, builtin, focus, state_root)
+    if not packages and GOOGLE in builtin:
+        packages.append(_engineered(builtin[GOOGLE], ()))  # nothing to open yet: setup and help still work
+    in_scope = [r for package in packages for r in by_package.get(package.name, [])]
+    google_id = _google_account(by_package.get(GOOGLE, []), focus)
+    folders = {wiki_folder(r.external_id, r.id): r.name for r in in_scope}
+    return Scope(packages, uploaded, folders, google_id, permissions.get(google_id) or permissions.get(focus) or "read")
+
+
+def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: dict, focus: str | None,
+              state_root: Path) -> tuple[list[ScopePackage], dict[str, dict[str, object]], dict[str, str]]:
     registry = PackageRegistry(store, state_root / "packages", sandbox=default_sandbox())
-    package = registry.live(resource.package_name)
-    if not package or resource.package_name not in res.enabled_packages(store, row["client_instance_id"]):
-        raise res.AccessError(f"package {resource.package_name} is not live")
+    packages, uploaded, permissions = [], {}, {}
+    for name in sorted(by_package, key=lambda item: (item != GOOGLE, item)):
+        items = by_package[name]
+        scoped = tuple(_scoped(store, user, r, focus, permissions) for r in items)
+        if name in builtin:
+            packages.append(_engineered(builtin[name], scoped))
+            continue
+        live = registry.live(name)
+        if live:
+            packages.append(ScopePackage(name, live.manifest().use_when, registry.package_dir(live.id), False, scoped))
+            uploaded[name] = _uploaded_entry(registry, live, items, state_root)
+    return packages, uploaded, permissions
+
+
+def _google_account(accounts: list[res.Resource], focus: str | None) -> str | None:
+    """The focused Google Ads account, else the first one the user may open."""
+    if any(r.id == focus for r in accounts):
+        return focus
+    return accounts[0].id if accounts else None
+
+
+def _engineered(package, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
     manifest = package.manifest()
-    paths = res.resource_paths(state_root, resource)
-    context = PackageContext(package_name=manifest.name, package_dir=registry.package_dir(package.id),
-                             use_when=manifest.use_when, resource_name=resource.name)
-    conversation_root = state_root / "runtime" / "conversations" / row["workspace_id"]
-    workspace = prepare_package_workspace(conversation_root, context, paths, app_root)
-    environment = {
-        ENV_HOME: str(registry.home(package.id)),
-        ENV_RESOURCE: str(paths.root),
-        ENV_PYTHON: str(package.environment.get("python") or ""),
-        "BOB_PACKAGE_SANDBOX": default_sandbox(),
-    }
-    return PackageJob(workspace=workspace, environment=environment, resource_name=resource.name,
-                      package_name=manifest.name, use_when=manifest.use_when, permission=permission)
+    return ScopePackage(manifest.name, manifest.use_when, package.folder, True, scoped,
+                        HOSTED_SKIPPED_SKILLS.get(manifest.name, frozenset()))
 
 
-def job_prompt(job: PackageJob, prompt: str, continuity: str, media_instruction: str, sentinel: str) -> str:
-    return package_prompt(prompt, resource_name=job.resource_name, package_name=job.package_name,
-                          use_when=job.use_when, permission=job.permission, continuity=continuity,
-                          media_instruction=media_instruction, off_scope_sentinel=sentinel)
+def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], state_root: Path) -> dict[str, object]:
+    return {"home": str(registry.home(live.id)), "python": str(live.environment.get("python") or ""),
+            "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
+
+
+def scope_environment(scope: Scope, state_dir: Path) -> dict[str, str]:
+    """Environment for Bob's commands; uploaded scripts themselves never see it."""
+    environment = {"BOB_PACKAGE_SANDBOX": default_sandbox()}
+    if scope.uploaded:
+        environment[ENV_PACKAGES] = str(write_packages_file(state_dir / "packages.json", scope.uploaded))
+    return environment
+
+
+def _scoped(store, user, resource: res.Resource, focus: str | None, permissions: dict[str, str]) -> ScopeResource:
+    permission = res.resource_permission(store, user["id"], user["role"], resource)
+    permissions[resource.id] = permission
+    return ScopeResource(resource.name, wiki_folder(resource.external_id, resource.id), permission, resource.id == focus)

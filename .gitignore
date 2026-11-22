@@ -87,4 +87,7 @@ backup/
 !README.md
 !.agents/
 !.agents/**/*.md
+!kernel/**/*.md
+!packages/**/*.md
+!skills/**/*.md
 /docs/
