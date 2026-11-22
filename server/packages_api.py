@@ -265,18 +265,25 @@ def resource_payload(store, resource: res.Resource) -> dict[str, object]:
 
 
 def live_catalog(request: Request) -> list[dict[str, object]]:
-    """Every package a client can switch on: built-in ones and uploaded ones that are live."""
+    """Every package a client can see: built-in ones and the newest version of each upload (live first)."""
     items = []
     for package in builtins():
         manifest = package.manifest()
-        items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in",
+        items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in", "status": "live",
                       "use_when": manifest.use_when, "inputs": [], "admin_script": admin_script(package, manifest.name)})
-    for record in registry(request).list():
-        if record.status == "live":
+    seen: set[str] = set()
+    records = registry(request).list()
+    for record in sorted(records, key=lambda r: (r.name, r.status != "live", -r.version)):
+        if record.name in seen:
+            continue
+        seen.add(record.name)
+        try:
             manifest = record.manifest()
-            items.append({"name": record.name, "version": record.version, "origin": "uploaded",
-                          "use_when": manifest.use_when, "inputs": [asdict(i) for i in manifest.inputs],
-                          "admin_script": ""})
+            use_when, inputs = manifest.use_when, [asdict(i) for i in manifest.inputs]
+        except ManifestError:
+            use_when, inputs = "", []
+        items.append({"name": record.name, "version": record.version, "origin": "uploaded", "status": record.status,
+                      "use_when": use_when, "inputs": inputs, "admin_script": ""})
     return items
 
 
@@ -296,7 +303,7 @@ async def client_packages(client_id: str, request: Request):
 async def set_client_package(client_id: str, name: str, body: EnabledIn, request: Request):
     user = await admin_for(request, client_id)
     store = request.app.state.store
-    if name not in {item["name"] for item in live_catalog(request)}:
+    if name not in {item["name"] for item in live_catalog(request) if item["status"] == "live"}:
         raise HTTPException(404, f"package '{name}' is not live")
     if body.enabled:
         res.enable_package(store, client_id, name, user["id"])

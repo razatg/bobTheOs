@@ -144,9 +144,9 @@
     container.innerHTML = `${STYLE}<div id="client-pkg-status" class="admin-status"></div>` + (packages.length ? packages.map((p) => `
       <section data-client-package="${esc(p.name)}"><div class="pkg-row" style="justify-content:space-between">
         <h3>${esc(p.name)} <span class="pill">${esc(p.origin)}</span></h3>
-        <label><input type="checkbox" data-enable="${esc(p.name)}" ${p.enabled ? 'checked' : ''}> USE FOR THIS CLIENT</label></div>
+        ${p.status === 'live' ? `<label><input type="checkbox" data-enable="${esc(p.name)}" ${p.enabled ? 'checked' : ''}> USE FOR THIS CLIENT</label>` : `<span class="pill ${esc(p.status)}">${esc(p.status)}</span>`}</div>
         <p class="admin-note">${esc(p.use_when)}</p>
-        <div data-client-setup="${esc(p.name)}">${p.enabled ? '' : '<p class="admin-note">Switched off. Switch it on to set it up for this client.</p>'}</div></section>`).join('')
+        <div data-client-setup="${esc(p.name)}">${p.status !== 'live' ? `<p class="warning">Not live yet. Open PACKAGES → ${esc(p.name)}, ${p.status === 'tested' ? 'click GO LIVE' : 'fix any errors and run the test, then click GO LIVE'}; then switch it on here.</p>` : p.enabled ? '' : '<p class="admin-note">Switched off. Switch it on to set it up for this client.</p>'}</div></section>`).join('')
       : '<p class="admin-note">No live packages yet. Upload or put one live on the PACKAGES screen.</p>');
     const again = () => renderClientPackages(container, clientId);
     container.querySelectorAll('[data-enable]').forEach((box) => {
@@ -155,7 +155,7 @@
         catch (x) { clientStatus(x.message, true); box.checked = !box.checked; }
       };
     });
-    for (const p of packages.filter((x) => x.enabled)) {
+    for (const p of packages.filter((x) => x.enabled && x.status === 'live')) {
       const holder = container.querySelector(`[data-client-setup="${CSS.escape(p.name)}"]`);
       if (p.admin_script) {
         try {
