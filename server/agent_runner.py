@@ -240,6 +240,9 @@ class AgentRunner:
         'BOB_GOOGLE_ADS_RUNTIME_CONFIG',
         'BOB_ACCOUNT_PERMISSION',
         'BOB_SELECTED_CUSTOMER_ID',
+        # Write commands read the user's live grant at apply time (read-only).
+        'BOB_METADATA_DB',
+        'BOB_SCHEDULE_USER_ID',
     )
 
     def __init__(self, executable=None):

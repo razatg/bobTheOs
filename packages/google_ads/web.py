@@ -290,9 +290,15 @@ def write_runtime_accounts(store, user_id: str, client_instance_id: str, state_r
 
 
 def write_runtime_config(store, vault, user_id: str, client_instance_id: str, state_root: Path,
-                         resource_id: str | None = None) -> str | None:
-    """The Google Ads API config for this user and client, or None when not connected or not configured."""
-    path = state_root / ".bob" / "runtime" / f"google-ads-{user_id}.yaml"
+                         resource_id: str | None = None, *, secret_dir: Path | None = None) -> str | None:
+    """The Google Ads API config for this user and client, or None when not connected or not configured.
+
+    The config holds the refresh token, so it is written under the secret store (one folder per job,
+    removed when the job ends), never under the conversation's state or workspace. Only its path reaches
+    Bob's commands, through BOB_GOOGLE_ADS_RUNTIME_CONFIG."""
+    folder = secret_dir or Path(vault.root) / "runtime"
+    path = folder / f"google-ads-{user_id}.yaml"
+    remove_conversation_credentials(state_root)
     write_runtime_accounts(store, user_id, client_instance_id, state_root, path, resource_id)
     saved = conn.package_settings(store, PACKAGE)
     row = store.one("SELECT refresh_token_ref FROM google_ads_connections WHERE user_id=? AND client_instance_id=? "
@@ -307,9 +313,23 @@ def write_runtime_config(store, vault, user_id: str, client_instance_id: str, st
     mcc = manager_account(store, client_instance_id)["mcc_id"]
     if mcc:
         lines.append(f"login_customer_id: {json.dumps(mcc)}")
-    path.parent.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.chmod(0o700)
+    except OSError:
+        pass
     _private_write(path, "\n".join(lines) + "\n")
     return str(path)
+
+
+def remove_conversation_credentials(state_root: Path) -> list[Path]:
+    """Delete Google Ads API configs left in a conversation's state by earlier versions of Bob."""
+    bob = state_root / ".bob"
+    found = [*bob.glob("runtime/google-ads*.yaml"), *bob.glob("accounts/*/google-ads*.yaml")]
+    for path in found:
+        if path.is_file() and not path.is_symlink():
+            path.unlink()
+    return found
 
 
 def _private_write(path: Path, text: str) -> None:

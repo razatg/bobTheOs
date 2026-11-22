@@ -7,7 +7,9 @@ identifier for the resource in `external_id` (e.g. a customer ID) and its own fi
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid
+from contextlib import closing
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -203,6 +205,40 @@ def can_schedule(store: Store, user_id: str, role: str, resource: Resource) -> b
         return True
     row = store.one("SELECT can_schedule FROM resource_grants WHERE user_id=? AND resource_id=?", (user_id, resource.id))
     return bool(row and row["can_schedule"])
+
+
+def current_permission(db_path: str | Path, user_id: str, client_instance_id: str, package_name: str,
+                       external_id: str) -> str:
+    """The user's permission on a resource right now, read from the metadata database.
+
+    Write commands call this at the moment of applying, so a grant changed or revoked after the
+    conversation started still counts. Raises AccessError when the user may not use the resource."""
+    uri = f"file:{Path(db_path).resolve()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        store = _ReadOnly(db)
+        user = store.one("SELECT role FROM users WHERE id=?", (user_id,))
+        row = store.one("""SELECT r.* FROM resources r JOIN client_packages cp ON cp.client_instance_id=r.client_instance_id
+                           AND cp.package_name=r.package_name WHERE r.client_instance_id=? AND r.package_name=?
+                           AND REPLACE(r.external_id,'-','')=?""",
+                        (client_instance_id, package_name, external_id.replace("-", "")))
+        if not user or not row:
+            raise AccessError("you do not have access to this resource")
+        return resource_permission(store, user_id, user["role"], _resource(row))
+
+
+class _ReadOnly:
+    def __init__(self, db: sqlite3.Connection):
+        self.db = db
+
+    def one(self, sql: str, args: tuple = ()) -> object:
+        return self.db.execute(sql, args).fetchone()
+
+    def all(self, sql: str, args: tuple = ()) -> list:
+        return self.db.execute(sql, args).fetchall()
+
+    def run(self, sql: str, args: tuple = ()) -> object:
+        raise AccessError("read-only")
 
 
 def resource_paths(state_root: Path, resource: Resource) -> ResourcePaths:

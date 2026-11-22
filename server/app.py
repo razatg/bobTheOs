@@ -282,6 +282,8 @@ def provision_environment_admin(store):
 async def lifespan(app):
     app.state.store = Store(os.getenv('BOB_METADATA_DB', str(ROOT/'data'/'metadata.sqlite3')))
     app.state.secrets = SecretStore()
+    # No job survives a restart, so neither does its credential folder.
+    shutil.rmtree(job_secret_root(app), ignore_errors=True)
     google_ads.ensure_schema(app.state.store)
     provision_environment_admin(app.state.store)
     for path in (STATE_ROOT / '.bob', STATE_ROOT / 'data', STATE_ROOT / 'garf' / 'outputs' / 'raw', STATE_ROOT / 'wiki', STATE_ROOT / 'logs', STATE_ROOT / 'validation' / 'reports'):
@@ -1384,6 +1386,10 @@ def handle_schedule_tool_completion(app_instance, host_job_id, tool_name):
     if task:
         app_instance.state.scheduler.dispatch_claimed(dict(task),dict(run))
 
+def job_secret_root(app_instance) -> Path:
+    """Per-job credential folders, under the secret store and outside every conversation folder."""
+    return Path(app_instance.state.secrets.root) / 'jobs'
+
 async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
     s=app_instance.state.store
     async with lock:
@@ -1402,6 +1408,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
             auth_required = False
             reported_usage = None
             analysis_marked = False
+            job_secret_dir = job_secret_root(app_instance) / jid
             try:
                 async def emit(event):
                     nonlocal auth_required, reported_usage, analysis_marked
@@ -1426,7 +1433,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 chat_media_root=workspace/'.chat-media'
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
-                runtime_config=None if schedule_action or package_job else google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,row.get('resource_id'))
+                runtime_config=None if schedule_action or package_job else google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,row.get('resource_id'),secret_dir=job_secret_dir)
                 creative_config=None if schedule_action or package_job else runtime_creative_config(s,row['client_instance_id'],state_root)
                 google_connected = google_ads.connected(s,row['user_id'],row['client_instance_id'])
                 environment = {
@@ -1541,6 +1548,9 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                         ScheduleRepository(s).finish(scheduled['id'],'failed',reply,failure_category='runner_failure')
                         publish_conversation_event(app_instance,cid,{'type':'refresh','job_id':jid})
                     runtime_log('job_failed',job_id=jid,conversation_id=cid,duration_seconds=round(time.monotonic()-started,2),error=redact_event_text(detail,4000),exception_type=type(exc).__name__); runtime_log('job_resource_summary',job_id=jid,conversation_id=cid,status='failed',duration_seconds=round(time.monotonic()-started,2),**resource_summary()['resource_summary'])
+            finally:
+                # The Google Ads config lives only while its job runs.
+                shutil.rmtree(job_secret_dir, ignore_errors=True)
 @app.get('/api/jobs/{jid}')
 async def job(jid: str, request: Request):
     user=await current_user(request); row=request.app.state.store.one('SELECT j.*,c.user_id FROM jobs j JOIN conversations c ON c.id=j.conversation_id WHERE j.id=? AND c.user_id=?',(jid,user['id']));

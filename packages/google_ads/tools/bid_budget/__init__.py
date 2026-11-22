@@ -553,7 +553,7 @@ def bid_budget_apply(args: argparse.Namespace) -> None:
         pending["changes"] = [change for change in plan["changes"]
                               if any(cid == str(change["campaign_id"]) for cid, _ in retry_fields)]
     verdicts = validate_plan(pending, profile, live, on_date=today(),
-                             permission=os.getenv("BOB_ACCOUNT_PERMISSION", "read"),
+                             permission=_current_permission(customer_id),
                              applied_today=sum(state.last_change == today() for state in live.values()))
     denied = {verdict.campaign_id: verdict for verdict in verdicts if not verdict.allowed}
     receipts = {(str(r['campaign_id']), r['field']): dict(r) for r in plan.get('apply_results', [])}

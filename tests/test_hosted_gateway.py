@@ -682,11 +682,42 @@ class GatewayTests(unittest.TestCase):
         runtime_path=write_runtime_config(self.app.state.store,self.app.state.secrets,connection['user_id'],client_id,runtime_state)
         runtime_text=Path(runtime_path).read_text()
         self.assertIn('refresh_token: "user-refresh"',runtime_text)
+        # B3: the config lives under the secret store, never in the conversation's folders.
+        self.assertTrue(Path(runtime_path).is_relative_to(self.app.state.secrets.root))
+        conversation=runtime_state.parent
+        self.assertEqual([p for p in conversation.rglob('*') if 'google-ads' in p.name and p.suffix=='.yaml'],[])
+        self.assertNotIn('user-refresh',''.join(p.read_text(errors='ignore') for p in conversation.rglob('*') if p.is_file() and not p.is_symlink()))
         self.assertIn('use_proto_plus: true',runtime_text)
         self.assertNotIn('dev-token',configured.text)
         registry=(runtime_state / '.bob' / 'accounts.json')
         self.assertTrue(registry.exists())
         self.assertFalse((Path(self.workspace) / '.bob' / 'accounts.json').exists())
+
+    def test_google_config_exists_only_while_its_job_runs(self):
+        csrf=self.bootstrap(); s=self.app.state.store
+        client_id=s.one('SELECT id FROM client_instances')['id']; user_id=s.one('SELECT id FROM users')['id']
+        configure_google_app(s,self.app.state.secrets)
+        connect_google(s,user_id,client_id,refresh_ref=self.app.state.secrets.put('job-refresh'))
+        seen={}
+        class ConfigRunner(FakeRunner):
+            async def run(inner, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
+                path=Path(policy.environment['BOB_GOOGLE_ADS_RUNTIME_CONFIG'])
+                seen.update(path=path, during=path.exists(), workspace=Path(workspace))
+                return await FakeRunner.run(inner, backend, session_id, prompt, workspace, policy, emit, cancel_event)
+        self.app.state.runner=ConfigRunner()
+        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
+        sent=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},json={'content':'hello'})
+        self.assertEqual(sent.status_code,200,sent.text)
+        import time
+        for _ in range(100):
+            if seen and not seen['path'].exists(): break
+            time.sleep(.05)
+        self.assertTrue(seen['during'])
+        self.assertFalse(seen['path'].exists())
+        self.assertFalse(seen['path'].is_relative_to(seen['workspace'].parent))
+        leaked=[p for p in seen['workspace'].parent.rglob('*') if p.is_file() and not p.is_symlink()
+                and 'job-refresh' in p.read_text(errors='ignore')]
+        self.assertEqual(leaked,[])
 
     def test_admin_can_require_user_google_reauthorization(self):
         admin_csrf=self.bootstrap(); s=self.app.state.store
@@ -728,7 +759,7 @@ class GatewayTests(unittest.TestCase):
         registry=json.loads((state_root/'.bob'/'accounts.json').read_text())
         self.assertEqual(registry,[{
             'google_ads_customer_id':'3906165648','account_name':'Hopr','active':True,
-            'google_ads_read_config_path':str(state_root/'.bob'/'runtime'/f'google-ads-{user_id}.yaml'),
+            'google_ads_read_config_path':str(self.app.state.secrets.root/'runtime'/f'google-ads-{user_id}.yaml'),
         }])
 
     def test_admin_account_permission_grant_and_revoke(self):
