@@ -45,6 +45,21 @@ class LabelTests(unittest.TestCase):
         self.assertEqual(command["item"]["label"], "running ./bob run irf")
 
 
+class TableAnswerTests(unittest.TestCase):
+    def test_a_table_in_a_code_block_stays_and_code_still_goes(self):
+        from server.app import sanitize_user_response
+
+        answer = ("## 1. Overall\n\n```\n┌────────┬─────┐\n│ Metric │ Oct │\n├────────┼─────┤\n│ FTU    │ 9.1k│\n"
+                  "└────────┴─────┘\n```\n\n```text\n| City | FTU |\n|---|---|\n| Pune | 3k |\n```\n\n"
+                  "```\nimport pandas as pd\n```\nDone.")
+        out = sanitize_user_response(answer)
+        self.assertIn("│ FTU    │ 9.1k│", out)
+        self.assertIn("| Pune | 3k |", out)
+        self.assertNotIn("```", out)
+        self.assertNotIn("import pandas", out)
+        self.assertTrue(out.endswith("Done."))
+
+
 class Stuck:
     """Starts a session and a date lookup, then hangs until stopped; like the real runner, whose process
     is killed on stop, it then fails."""

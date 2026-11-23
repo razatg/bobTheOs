@@ -464,6 +464,19 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn("### Sales guide", agents)
             self.assertTrue(os.access(workspace / "bob", os.X_OK))
 
+    def test_an_uploaded_plugin_brings_no_memory_rules_of_its_own(self):
+        from kernel.runtime.workspace import without_memory_rules
+
+        rules = ("# IRF\n\nRead `data/processed/overall_mom.csv`.\n\n| Ask | Use |\n|---|---|\n"
+                 "| Tier breakdown | `tier_mom.csv` |\n| Save answer to wiki | `tools/save_wiki_analysis.py` |\n\n"
+                 "## Saving User Query Analyses\n\nAsk whether to save.\n\n```bash\n# save it\n"
+                 "python3 tools/save_wiki_analysis.py\n```\n\nLinked from `wiki/Index.md`.\n\n## Answer format\n\nVolumes first.\n")
+        kept = without_memory_rules(rules)
+        for text in ("overall_mom.csv", "Tier breakdown", "## Answer format", "Volumes first."):
+            self.assertIn(text, kept)
+        for text in ("Saving", "save_wiki", "Ask whether to save", "wiki/Index.md"):
+            self.assertNotIn(text, kept)
+
     def test_engineered_leftovers_go_when_no_engineered_package_is_in_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

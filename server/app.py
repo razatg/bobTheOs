@@ -57,6 +57,17 @@ def _safe_artifact_marker(target, label='', customer_id=None, wiki=None):
     safe_label = re.sub(r'[\[\]|]+', '', str(label)).strip() or Path(relative).stem.replace('-', ' ').replace('_', ' ').title()
     return f'[[artifact:wiki/{customer}/{relative}|{safe_label}]]'
 
+_FENCED_BLOCK = re.compile(r'^```[^\n]*\n(.*?)\n```[ \t]*$', re.S | re.M)
+_TABLE_LINE = re.compile(r'^\s*(?:[│┃|┌┐└┘├┤┬┴┼─━╭╮╰╯╞╡╪═║╔╗╚╝╠╣╦╩╬]|\+[-=+]+\+?\s*$)')
+
+def _unfence_tables(value):
+    """A code block that holds only a table (box-drawn or pipe) is an answer, not code: keep its lines."""
+    def keep(match):
+        body = match.group(1)
+        rows = [line for line in body.splitlines() if line.strip()]
+        return body if rows and all(_TABLE_LINE.match(line) for line in rows) else match.group(0)
+    return _FENCED_BLOCK.sub(keep, value)
+
 def sanitize_user_response(text, *, technical=False, customer_id=None, wiki=None):
     """Keep accidental runtime detail out of ordinary Bob answers."""
     value = str(text or '').strip()
@@ -89,6 +100,7 @@ def sanitize_user_response(text, *, technical=False, customer_id=None, wiki=None
         value,
     )
     value = re.sub(rf'(?<![\w/])wiki/{_WIKI_FOLDER}/[^\s)>]+\.(?:ya?ml|json|txt)\b', '[internal artifact]', value, flags=re.I)
+    value = _unfence_tables(value)
     lines=[]; in_fence=False; redacted=False
     for line in value.splitlines():
         if not technical and re.search(r'\b(?:approval|proposal|plan)[ _-]*hash\b|\b[a-fA-F0-9]{64}\b', line, re.I):
