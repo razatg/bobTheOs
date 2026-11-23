@@ -1322,14 +1322,18 @@ async def my_packages(request: Request):
     from kernel.catalog.registry import PackageRegistry
     builtin={b.manifest().name: b.manifest().use_when for b in builtin_packages(ROOT/'packages')}
     registry=PackageRegistry(s,STATE_ROOT/'packages')
+    client=m['client_instance_id']
     grouped={}
-    for r in package_chat.res.permitted_resources(s,user['id'],user['role'],m['client_instance_id']):
+    for r in package_chat.res.permitted_resources(s,user['id'],user['role'],client):
         grouped.setdefault(r.package_name,[]).append({'id':r.id,'name':r.name})
+    any_resource={r.package_name for r in package_chat.res.list_resources(s,client) if r.is_active}
     out=[]
-    for name,items in sorted(grouped.items()):
+    for name in sorted(package_chat.res.enabled_packages(s,client)):
         live=registry.live(name) if name not in builtin else None
         use_when=builtin.get(name) or (live.manifest().use_when if live else '')
-        out.append({'name':name,'use_when':' '.join(str(use_when).split()),'resources':items})
+        items=grouped.get(name,[])
+        state='ready' if items else 'not_live' if name not in builtin and not live else 'no_resource' if name not in any_resource else 'no_access'
+        out.append({'name':name,'use_when':' '.join(str(use_when).split()),'resources':items,'state':state})
     return out
 
 @app.get('/api/accounts')

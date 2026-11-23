@@ -62,8 +62,11 @@ class MultiClientTests(unittest.TestCase):
         self.assertEqual(sorted(c["name"] for c in clients["clients"]), ["Alpha", "Beta"])
         first = clients["current"]
         alpha_thread = self.client.post("/api/threads/open", headers=ana).json()["id"]
-        packages = self.client.get("/api/packages").json()
-        self.assertEqual([p["name"] for p in packages], ["google-ads"])
+        self.app.state.store.run("INSERT INTO client_packages VALUES (?,?,?,?)", (first, "irf", "test", "now"))
+        packages = {p["name"]: p for p in self.client.get("/api/packages").json()}
+        # Every package switched on for the client is listed, with what is missing when it can't be used.
+        self.assertEqual(sorted(packages), ["google-ads", "irf"])
+        self.assertEqual((packages["google-ads"]["state"], packages["irf"]["state"]), ("ready", "not_live"))
 
         other = self.beta if first == self.alpha else self.alpha
         self.assertEqual(self.client.post("/api/clients/current", headers=ana, json={"client_id": other}).status_code, 200)

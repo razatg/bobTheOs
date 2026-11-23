@@ -21,8 +21,10 @@
     const target = document.getElementById('agent-packages');
     if (!target) return;
     const packages = await api('/api/packages');
+    const why = { not_live: 'not live yet — ask your Admin', no_resource: 'no data added yet — ask your Admin',
+                  no_access: 'no access yet — ask your Admin' };
     target.innerHTML = packages.length ? `<ul class="panel-packages">${packages.map((p) => `<li title="${esc(p.use_when)}">
-        <b>${esc(p.name)}</b><small>${p.resources.map((r) => esc(r.name)).join(' · ')}</small></li>`).join('')}</ul>`
+        <b>${esc(p.name)}</b><small>${p.resources.length ? p.resources.map((r) => esc(r.name)).join(' · ') : esc(why[p.state] || '')}</small></li>`).join('')}</ul>`
       : 'None yet — ask your Admin';
   }
 
