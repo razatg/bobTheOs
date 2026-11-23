@@ -110,11 +110,11 @@ def _safe_entries(bundle: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
 def _check_limits(selected: list[zipfile.ZipInfo]) -> None:
     for info in selected:
         if stat.S_ISLNK(info.external_attr >> 16):
-            raise UploadError(f"links are not allowed in a package: {info.filename}")
+            raise UploadError(f"links are not allowed in a plugin: {info.filename}")
     if len(selected) > MAX_FILES:
-        raise UploadError(f"the package has more than {MAX_FILES} files after cleaning")
+        raise UploadError(f"the plugin has more than {MAX_FILES} files after cleaning")
     if sum(info.file_size for info in selected) > MAX_TOTAL_BYTES:
-        raise UploadError("the package is larger than 300 MB unpacked after cleaning")
+        raise UploadError("the plugin is larger than 300 MB unpacked after cleaning")
 
 
 def _common_root(entries: list[zipfile.ZipInfo]) -> tuple[str, ...]:

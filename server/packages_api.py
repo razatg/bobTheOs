@@ -226,7 +226,7 @@ async def publish_package(package_id: str, request: Request):
     reg = registry(request)
     name = _lifecycle(lambda: reg.get(package_id)).name
     if name in {p.manifest().name for p in builtins()}:
-        raise HTTPException(400, f"'{name}' is the name of a package that ships with Bob; rename it in package.yaml")
+        raise HTTPException(400, f"'{name}' is the name of a plugin that ships with Bob; rename it in package.yaml")
     return package_payload(reg, _lifecycle(lambda: reg.publish(package_id)))
 
 
@@ -305,7 +305,7 @@ async def set_client_package(client_id: str, name: str, body: EnabledIn, request
     user = await admin_for(request, client_id)
     store = request.app.state.store
     if name not in {item["name"] for item in live_catalog(request) if item["status"] == "live"}:
-        raise HTTPException(404, f"package '{name}' is not live")
+        raise HTTPException(404, f"plugin '{name}' is not live")
     if body.enabled:
         res.enable_package(store, client_id, name, user["id"])
     else:
@@ -320,7 +320,7 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
     reg = registry(request)
     package = reg.live(body.package_name)
     if not package:
-        raise HTTPException(400, f"package '{body.package_name}' is not live")
+        raise HTTPException(400, f"plugin '{body.package_name}' is not live")
     if package.name not in res.enabled_packages(store, client_id):
         raise HTTPException(409, f"switch {package.name} on for this client first")
     # The slug is the resource's folder in the client wiki; it stays put if the resource is renamed.
@@ -340,7 +340,7 @@ async def upload_resource_input(client_id: str, resource_id: str, name: str, req
     resource = _resource(store, client_id, resource_id)
     package = registry(request).live(resource.package_name)
     if not package or name not in package.manifest().input_names:
-        raise HTTPException(400, f"'{name}' is not an input of package {resource.package_name}")
+        raise HTTPException(400, f"'{name}' is not an input of plugin {resource.package_name}")
     source = await _receive(request)
     try:
         copy_input(res.resource_paths(state_root(), resource), name, source, request.query_params.get("filename", name))

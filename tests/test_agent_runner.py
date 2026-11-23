@@ -49,6 +49,25 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertNotIn('BOB_EXPLORATION_DIR=', args)
         self.assertFalse(any('ADMIN_PASSWORD' in value for value in args))
 
+    def test_a_turn_offers_only_the_tools_of_plugins_in_scope(self):
+        google = ['bob_resolve_dates', 'bob_data_catalog', 'bob_prepare_data', 'bob_analyze',
+                  'bob_materialize_exploration', 'bob_verify_exploration', 'bob_publish_result', 'bob_record_decision']
+        schedule = ['bob_schedule_list', 'bob_schedule_create', 'bob_schedule_update', 'bob_schedule_pause',
+                    'bob_schedule_resume', 'bob_schedule_run_now', 'bob_schedule_delete']
+        only_irf = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'irf'}))['mcp_servers.bob.enabled_tools']
+        self.assertEqual(only_irf, ['bob_resolve_dates', *schedule])
+        both = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'google-ads,irf'}))['mcp_servers.bob.enabled_tools']
+        self.assertEqual(both, [*google, *schedule])
+
+    def test_claude_hides_the_tools_of_plugins_out_of_scope(self):
+        from types import SimpleNamespace
+        from server.claude_runner import claude_command
+        policy = SimpleNamespace(environment={'BOB_SCOPE_PACKAGES': 'irf'}, model='', credentials={}, schedule_action=None)
+        args, _env = claude_command(AgentRunner, None, 'hi', '/tmp', policy)
+        hidden = args[args.index('--disallowedTools') + 1:]
+        self.assertIn('mcp__bob__bob_analyze', hidden)
+        self.assertNotIn('mcp__bob__bob_resolve_dates', hidden)
+
     def test_completed_schedule_tool_is_detected_without_persisting_arguments(self):
         event = {'type':'item.completed','item':{'type':'mcp_tool_call','server':'bob',
                  'tool':'bob_schedule_create','status':'completed','arguments':{

@@ -52,7 +52,9 @@ class BobToolServer(MCPServer):
 server = BobToolServer(
     "bob",
     instructions=(
-        "Use registered read-only analysis during normal investigations on Bob's selected account. "
+        "bob_resolve_dates and the scheduling tools are Bob's own. The data catalogue, prepare, analyze, "
+        "exploration, publish and decision tools work on Google Ads data for the Google Ads account in "
+        "scope; use them only for Google Ads questions, and use a plugin's own commands for its data. "
         "Use the scheduling tools only for Bob JTBD jobs in the authenticated Chat. Never create an "
         "external Codex, ChatGPT, Page, Space, or operating-system automation."
     ),
@@ -100,7 +102,7 @@ def bob_resolve_dates(period: str = "", from_date: str = "", to_date: str = "") 
 
 @server.tool(name="bob_data_catalog", structured_output=True)
 def bob_data_catalog() -> dict[str, object]:
-    """List the registered datasets, dimensions, metrics, operations, and limits."""
+    """List the registered Google Ads datasets, dimensions, metrics, operations, and limits."""
     return catalog()
 
 
@@ -112,7 +114,7 @@ def bob_prepare_data(
     reason: str,
     question: str,
 ) -> dict[str, object]:
-    """Prepare one registered dataset for the selected account, fetching only when absent."""
+    """Prepare one registered Google Ads dataset for the account in scope, fetching only when absent."""
     if dataset in OBSOLETE_ADHOC_DATASETS:
         return preparation_error(
             "DATASET_UNAVAILABLE",
@@ -134,7 +136,7 @@ def bob_analyze(
     operations: list[dict[str, object]],
     final_table: str,
 ) -> dict[str, object]:
-    """Run a validated operation graph over prepared selected-account datasets."""
+    """Run a validated operation graph over prepared Google Ads datasets for the account in scope."""
     result_handle = f"result-{uuid.uuid4().hex}"
     try:
         result = run_analysis(analysis_name, _resolve_sources(sources), operations, final_table, result_handle)
@@ -155,7 +157,7 @@ def bob_analyze(
 
 @server.tool(name="bob_materialize_exploration", structured_output=True)
 def bob_materialize_exploration(sources: dict[str, str]) -> dict[str, object]:
-    """Materialize prepared selected-account tables for a Codex-sandboxed Pandas exploration."""
+    """Materialize prepared Google Ads tables for a Codex-sandboxed Pandas exploration."""
     try:
         return materialize_sources(_resolve_sources(sources))
     except AnalysisError as exc:
@@ -196,7 +198,7 @@ def bob_publish_result(
     output_format: str,
     user_confirmed: bool,
 ) -> dict[str, object]:
-    """Publish a confirmed result as selected-account Markdown or CSV."""
+    """Publish a confirmed result as Google Ads Markdown or CSV."""
     if not user_confirmed:
         raise AnalysisError("explicit user confirmation is required before publishing")
     result = RESULTS.get(result_handle)

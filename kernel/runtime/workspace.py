@@ -63,10 +63,10 @@ def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: P
 def agents_text(packages: list[ScopePackage]) -> str:
     text = KERNEL_RULES.read_text() + "\n## In this conversation\n\n"
     if not packages:
-        text += "No package resources are available to this user yet. Say so and suggest asking the Admin.\n"
+        text += "No plugin resources are available to this user yet. Say so and suggest asking the Admin.\n"
     for package in packages:
         how = "`./bob <command>`" if package.engineered else f"`./bob run {package.name} <command>`"
-        text += f"### Package `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\nResources:\n"
+        text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\nResources:\n"
         for resource in package.resources:
             focus = " — **focus of this chat**" if resource.focus else ""
             text += f"- {resource.name}: wiki folder `wiki/{resource.folder}/`, permission {resource.permission}{focus}\n"
@@ -76,8 +76,8 @@ def agents_text(packages: list[ScopePackage]) -> str:
     for package in packages:
         rules = package.package_dir / "AGENTS.md"
         if rules.exists():
-            text += (f"## Rules of package `{package.name}`\n\nThey apply to its subject matter; where they conflict "
-                     "with Bob's rules above, Bob's rules win. Where they name scripts, use the package's commands "
+            text += (f"## Rules of plugin `{package.name}`\n\nThey apply to its subject matter; where they conflict "
+                     "with Bob's rules above, Bob's rules win. Where they name scripts, use the plugin's commands "
                      "above instead.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
     return text
 

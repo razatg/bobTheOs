@@ -59,7 +59,7 @@
     const nav = $('#admin-nav');
     if (!nav || $('#admin-packages')) return;
     const tab = document.createElement('button');
-    tab.className = 'tab admin-nav-tab'; tab.dataset.adminView = 'packages'; tab.textContent = 'PACKAGES';
+    tab.className = 'tab admin-nav-tab'; tab.dataset.adminView = 'packages'; tab.textContent = 'PLUGINS';
     nav.append(tab);
     tab.onclick = () => {
       document.querySelectorAll('.admin-screen').forEach((x) => { x.hidden = true; });
@@ -70,11 +70,11 @@
     const screen = document.createElement('div');
     screen.id = 'admin-packages'; screen.className = 'admin-screen pkg-area'; screen.hidden = true;
     screen.innerHTML = `${STYLE}
-      <div class="admin-heading"><div><h2>ADMIN // PACKAGES</h2>
-        <p class="admin-note">The packages Bob can use, shared by every client. Upload a package folder as a .zip: Bob keeps the skills, scripts and AGENTS.md, ignores everything else, and drafts package.yaml if it is missing. Test it and put it live, then switch it on for a client on that client's PACKAGES tab.</p></div></div>
-      <div class="pkg-row"><input id="pkg-file" type="file" accept=".zip"><button id="pkg-upload">UPLOAD PACKAGE</button></div>
+      <div class="admin-heading"><div><h2>ADMIN // PLUGINS</h2>
+        <p class="admin-note">The plugins Bob can use, shared by every client. Upload a plugin folder as a .zip: Bob keeps the skills, scripts and AGENTS.md, ignores everything else, and drafts package.yaml if it is missing. Test it and put it live, then switch it on for a client on that client's PACKAGES tab.</p></div></div>
+      <div class="pkg-row"><input id="pkg-file" type="file" accept=".zip"><button id="pkg-upload">UPLOAD PLUGIN</button></div>
       <div id="pkg-status" class="admin-status"></div>
-      <section><h3>PACKAGES</h3><div id="pkg-list" class="pkg-list"><div class="admin-note">No packages yet.</div></div></section>
+      <section><h3>PLUGINS</h3><div id="pkg-list" class="pkg-list"><div class="admin-note">No plugins yet.</div></div></section>
       <div id="pkg-detail"></div>`;
     $('#admin .admin-shell')?.append(screen);
     $('#pkg-upload').onclick = async () => {
@@ -128,7 +128,7 @@
     const base = `/api/admin/packages/${p.id}`;
     $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved.', () => call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } })));
     $('#pkg-test') && ($('#pkg-test').onclick = () => { status('Installing libraries and running every command on the test inputs…'); act('Test finished.', () => call(`${base}/test`, { method: 'POST' })); });
-    $('#pkg-publish') && ($('#pkg-publish').onclick = () => act('Live. Switch it on for a client on that client\'s PACKAGES tab.', () => call(`${base}/publish`, { method: 'POST' })));
+    $('#pkg-publish') && ($('#pkg-publish').onclick = () => act('Live. Switch it on for a client on that client\'s PLUGINS tab.', () => call(`${base}/publish`, { method: 'POST' })));
     target.querySelectorAll('[data-sample]').forEach((input) => { input.onchange = () => act('Test file replaced.', () => upload(`${base}/sample-inputs/${input.dataset.sample}`, input.files[0])); });
   }
 
@@ -146,8 +146,8 @@
         <h3>${esc(p.name)} <span class="pill">${esc(p.origin)}</span></h3>
         ${p.status === 'live' ? `<label><input type="checkbox" data-enable="${esc(p.name)}" ${p.enabled ? 'checked' : ''}> USE FOR THIS CLIENT</label>` : `<span class="pill ${esc(p.status)}">${esc(p.status)}</span>`}</div>
         <p class="admin-note">${esc(p.use_when)}</p>
-        <div data-client-setup="${esc(p.name)}">${p.status !== 'live' ? `<p class="warning">Not live yet. Open PACKAGES → ${esc(p.name)}, ${p.status === 'tested' ? 'click GO LIVE' : 'fix any errors and run the test, then click GO LIVE'}; then switch it on here.</p>` : p.enabled ? '' : '<p class="admin-note">Switched off. Switch it on to set it up for this client.</p>'}</div></section>`).join('')
-      : '<p class="admin-note">No live packages yet. Upload or put one live on the PACKAGES screen.</p>');
+        <div data-client-setup="${esc(p.name)}">${p.status !== 'live' ? `<p class="warning">Not live yet. Open PLUGINS → ${esc(p.name)}, ${p.status === 'tested' ? 'click GO LIVE' : 'fix any errors and run the test, then click GO LIVE'}; then switch it on here.</p>` : p.enabled ? '' : '<p class="admin-note">Switched off. Switch it on to set it up for this client.</p>'}</div></section>`).join('')
+      : '<p class="admin-note">No live plugins yet. Upload or put one live on the PLUGINS screen.</p>');
     const again = () => renderClientPackages(container, clientId);
     container.querySelectorAll('[data-enable]').forEach((box) => {
       box.onchange = async () => {
@@ -171,7 +171,7 @@
 
   function renderUploadedSetup(holder, p, clientId, clientStatus, again) {
     const rows = p.resources.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td>${p.inputs.map((i) => `<div>${esc(i.name)}: ${esc((r.inputs[i.name] || ['missing']).join(', '))} <input type="file" data-res="${esc(r.id)}" data-input="${esc(i.name)}"></div>`).join('') || 'No data needed'}</td></tr>`).join('');
-    holder.innerHTML = `<h4>RESOURCES</h4><p class="admin-note">A resource holds this client's own data for the package. New resources start with the package's test files; replace them below. Give users access on USERS & ACCESS.</p>
+    holder.innerHTML = `<h4>RESOURCES</h4><p class="admin-note">A resource holds this client's own data for the plugin. New resources start with the plugin's test files; replace them below. Give users access on USERS & ACCESS.</p>
       ${rows ? `<table><tr><th>Resource</th><th>Data</th></tr>${rows}</table>` : '<p class="admin-note">No resources yet.</p>'}
       <div class="pkg-row"><input data-new-resource placeholder="Resource name, e.g. Funnel – India"><button data-create-resource>+ ADD RESOURCE</button></div>`;
     const act = async (done, fn) => { try { await fn(); await again(); statusIn('client-pkg-status')(done); } catch (x) { clientStatus(x.message, true); } };

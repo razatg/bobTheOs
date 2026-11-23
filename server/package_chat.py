@@ -116,7 +116,9 @@ def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], 
 
 def scope_environment(scope: Scope, state_dir: Path) -> dict[str, str]:
     """Environment for Bob's commands; uploaded scripts themselves never see it."""
-    environment = {"BOB_PACKAGE_SANDBOX": default_sandbox()}
+    environment = {"BOB_PACKAGE_SANDBOX": default_sandbox(),
+                   # Which packages' tools this turn offers (see server.agent_runner.BOB_TOOLS).
+                   "BOB_SCOPE_PACKAGES": ",".join(package.name for package in scope.packages)}
     if scope.uploaded:
         environment[ENV_PACKAGES] = str(write_packages_file(state_dir / "packages.json", scope.uploaded))
     return environment

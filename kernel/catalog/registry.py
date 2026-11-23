@@ -116,7 +116,7 @@ class PackageRegistry:
     def get(self, package_id: str) -> PackageRecord:
         row = self.store.one("SELECT * FROM packages WHERE id=?", (package_id,))
         if not row:
-            raise LifecycleError("package not found")
+            raise LifecycleError("plugin not found")
         return _record(row)
 
     def list(self) -> list[PackageRecord]:
@@ -137,7 +137,7 @@ class PackageRegistry:
     def save_manifest(self, package_id: str, manifest_yaml: str, questions: list[str]) -> PackageRecord:
         record = self.get(package_id)
         if record.status == "live":
-            raise LifecycleError("a live package cannot be edited; upload a new version")
+            raise LifecycleError("a live plugin cannot be edited; upload a new version")
         name = _manifest_name(manifest_yaml, record.name)
         self.store.run("""UPDATE packages SET manifest_yaml=?,name=?,questions_json=?,status='draft',test_json='{}',
                           updated_at=? WHERE id=?""",
@@ -148,7 +148,7 @@ class PackageRegistry:
         """Install declared libraries, then run every command once on the sample inputs."""
         record = self.get(package_id)
         if record.status == "live":
-            raise LifecycleError("this package is already live")
+            raise LifecycleError("this plugin is already live")
         findings = self.findings(record)
         if has_errors(findings):
             raise LifecycleError("fix the errors before testing: " + "; ".join(f.message for f in findings if f.level == "error"))
@@ -170,7 +170,7 @@ class PackageRegistry:
     def publish(self, package_id: str) -> PackageRecord:
         record = self.get(package_id)
         if record.status != "tested":
-            raise LifecycleError("only a tested package can go live")
+            raise LifecycleError("only a tested plugin can go live")
         self.store.run("UPDATE packages SET status='draft',updated_at=? WHERE name=? AND status='live'",
                        (_now(), record.name))
         self.store.run("UPDATE packages SET status='live',updated_at=? WHERE id=?", (_now(), package_id))
@@ -197,7 +197,7 @@ class PackageRegistry:
     def set_sample_input(self, package_id: str, name: str, source: Path, filename: str) -> PackageRecord:
         record = self.get(package_id)
         if name not in record.manifest().input_names:
-            raise LifecycleError(f"'{name}' is not an input of this package")
+            raise LifecycleError(f"'{name}' is not an input of this plugin")
         copy_input(self.sample_resource(package_id), name, source, filename)
         return record
 

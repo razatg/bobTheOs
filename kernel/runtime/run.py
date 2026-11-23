@@ -69,7 +69,7 @@ def build_argv(manifest: PackageManifest, command: str, resource: ResourcePaths,
     template = manifest.commands.get(command)
     if template is None:
         known = ", ".join(sorted(manifest.commands)) or "none"
-        raise RunError(f"'{command}' is not a command of package {manifest.name} (commands: {known})")
+        raise RunError(f"'{command}' is not a command of plugin {manifest.name} (commands: {known})")
 
     def fill(match) -> str:
         key = match.group(1)

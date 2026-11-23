@@ -106,6 +106,36 @@ def schedule_tool_marker(event):
         return None
     return str(tool_name)
 
+# Every tool on Bob's one MCP server, with the package it belongs to (None: Bob's own, always offered).
+# A turn offers only the tools of packages in its conversation's scope; the code stays in one place.
+BOB_TOOLS = {
+    'bob_resolve_dates': None,
+    'bob_data_catalog': 'google-ads',
+    'bob_prepare_data': 'google-ads',
+    'bob_analyze': 'google-ads',
+    'bob_materialize_exploration': 'google-ads',
+    'bob_verify_exploration': 'google-ads',
+    'bob_publish_result': 'google-ads',
+    'bob_record_decision': 'google-ads',
+    'bob_schedule_list': None,
+    'bob_schedule_create': None,
+    'bob_schedule_update': None,
+    'bob_schedule_pause': None,
+    'bob_schedule_resume': None,
+    'bob_schedule_run_now': None,
+    'bob_schedule_delete': None,
+}
+SCOPE_PACKAGES_KEY = 'BOB_SCOPE_PACKAGES'
+
+
+def tools_in_scope(scope_packages: str | None) -> list[str]:
+    """Tool names for a turn. No scope given (older callers): every tool."""
+    if scope_packages is None:
+        return list(BOB_TOOLS)
+    names = {name.strip() for name in scope_packages.split(',') if name.strip()}
+    return [tool for tool, package in BOB_TOOLS.items() if package is None or package in names]
+
+
 def bob_mcp_server(environment, schedule_action: str | None = None):
     """Bob's secret-minimal local STDIO MCP child: (command, args, cwd, enabled tool names)."""
     safe_keys = (
@@ -130,23 +160,7 @@ def bob_mcp_server(environment, schedule_action: str | None = None):
                   f'PYTHONPATH={Path(__file__).resolve().parents[1]}']
     child_args.extend(f'{key}={environment[key]}' for key in safe_keys if environment.get(key))
     child_args.extend([python, '-m', 'lib.bob.mcp.server'])
-    tools = [
-        'bob_resolve_dates',
-        'bob_data_catalog',
-        'bob_prepare_data',
-        'bob_analyze',
-        'bob_materialize_exploration',
-        'bob_verify_exploration',
-        'bob_publish_result',
-        'bob_record_decision',
-        'bob_schedule_list',
-        'bob_schedule_create',
-        'bob_schedule_update',
-        'bob_schedule_pause',
-        'bob_schedule_resume',
-        'bob_schedule_run_now',
-        'bob_schedule_delete',
-    ]
+    tools = tools_in_scope(environment.get(SCOPE_PACKAGES_KEY))
     if schedule_action:
         tools = {
             'sch': ['bob_schedule_create'],

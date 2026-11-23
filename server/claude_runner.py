@@ -16,7 +16,7 @@ import re
 import shutil
 from pathlib import Path
 
-from server.agent_runner import bob_mcp_server
+from server.agent_runner import BOB_TOOLS, bob_mcp_server
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 QUIET = {"DISABLE_UPDATES": "1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
@@ -76,12 +76,8 @@ def _allowed_roots(policy) -> list[str]:
     return roots
 
 
-# Every tool Bob's MCP server offers; a turn hides the ones its mode does not allow.
-ALL_BOB_TOOLS = (
-    "bob_resolve_dates", "bob_data_catalog", "bob_prepare_data", "bob_analyze", "bob_materialize_exploration",
-    "bob_verify_exploration", "bob_publish_result", "bob_record_decision", "bob_schedule_list", "bob_schedule_create",
-    "bob_schedule_update", "bob_schedule_pause", "bob_schedule_resume", "bob_schedule_run_now", "bob_schedule_delete",
-)
+# Every tool Bob's MCP server offers; a turn hides the ones its scope or mode does not allow.
+ALL_BOB_TOOLS = tuple(BOB_TOOLS)
 
 
 class ClaudeEvents:
