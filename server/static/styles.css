@@ -71,3 +71,6 @@
   .dossier{display:flex;flex-direction:column}
   .dossier-runtime{order:-1;margin:0 0 14px}
 }
+
+/* ARTIFACTS empty state shares the JTBD heading and empty-box design */
+.wiki-layout:has(.artifacts-empty){display:block}

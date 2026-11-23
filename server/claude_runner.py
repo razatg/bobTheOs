@@ -20,7 +20,9 @@ from server.agent_runner import bob_mcp_server
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 QUIET = {"DISABLE_UPDATES": "1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-         "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1"}
+         "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
+         # Same limit as Codex (tool_timeout_sec 70): a stuck Bob tool must not stall a turn for minutes.
+         "MCP_TOOL_TIMEOUT": "70000"}
 PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "CLAUDE_CONFIG_DIR", "BOB_RUNTIME")
 EXIT_CODE = re.compile(r"(?:exit code|exited with code)\s*:?\s*(\d+)", re.I)
 

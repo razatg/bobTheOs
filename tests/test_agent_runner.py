@@ -23,7 +23,8 @@ class AgentRunnerTests(unittest.TestCase):
             'analysis_name':'Ad-group CPM anomalies','phase':'analyzed',
         })
         self.assertEqual(compact_codex_event(event), {'type':'item.completed','item':{
-            'type':'mcp_tool_call','status':'completed','server':'bob','tool':'bob_analyze'}})
+            'type':'mcp_tool_call','status':'completed','server':'bob','tool':'bob_analyze',
+            'label':'running an analysis'}})  # plain words only; arguments stay out
         event['item']['status'] = 'failed'
         self.assertIsNone(custom_analysis_marker(event))
 

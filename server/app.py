@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 from .auth import check_password, csrf, current_user, hash_code, hash_password, same_code
-from .agent_runner import AgentRunner, ExecutionPolicy, codex_usage, compact_codex_event, custom_analysis_marker, estimate_usage, redact_event_text, schedule_tool_marker
+from .agent_runner import AgentRunner, ExecutionPolicy, activity_label, codex_usage, compact_codex_event, custom_analysis_marker, estimate_usage, redact_event_text, schedule_tool_marker
 from .assets import AssetValidationError, resolve_asset_path, store_generated_file, store_upload
 from .models import SecretStore, Store, new_id, now
 from .scheduling import ScheduleRepository, Scheduler, display_schedule
@@ -216,9 +216,13 @@ def conversation_handoff(store, conversation_id, current_message_id, selected_ac
     pairs=[]; pending=None
     for message in rows:
         if message['role'] == 'user':
+            if pending is not None:  # asked, then stopped or failed before Bob answered
+                pairs.append((pending, '[no answer: the turn was stopped or failed before Bob replied]'))
             pending = message['content']
         elif pending is not None:
             pairs.append((pending, message['content'])); pending=None
+    if pending is not None:
+        pairs.append((pending, '[no answer: the turn was stopped or failed before Bob replied]'))
     if not pairs:
         return ''
     account_name = selected_account['account_name'] if selected_account else 'none'
@@ -662,7 +666,8 @@ async def admin_codex_sessions(request: Request):
        ORDER BY je.event_id LIMIT 1) AS agent_session_id,
       c.thread_input_tokens_estimate,c.user_id,c.client_instance_id,c.resource_id AS account_id,m.content AS user_prompt,
       u.email_or_identifier AS user_identifier,ci.display_name AS client_name,
-      COALESCE(NULLIF(ci.codex_model,''),?) AS model,
+      CASE WHEN j.brain IS NOT NULL THEN UPPER(j.brain)||' · '||COALESCE(j.model,'default')
+           ELSE 'CODEX · '||COALESCE(NULLIF(ci.codex_model,''),?) END AS model,
       a.account_name,a.customer_id,
       (SELECT json_extract(je.payload,'$.analysis_name') FROM job_events je
        WHERE je.job_id=j.id AND je.event_type='custom_analysis'
@@ -1525,6 +1530,36 @@ def handle_schedule_tool_completion(app_instance, host_job_id, tool_name):
     if task:
         app_instance.state.scheduler.dispatch_claimed(dict(task),dict(run))
 
+def waiting_on(store, job_id):
+    """What the job was still waiting on when it ended: the last step that started and never finished."""
+    open_items=[]
+    for event in store.all("SELECT payload FROM job_events WHERE job_id=? AND event_type='agent' ORDER BY event_id",(job_id,)):
+        try: payload=json.loads(event['payload'])
+        except (TypeError,ValueError): continue
+        item=payload.get('item') or {}
+        key=(item.get('type'),item.get('tool'),item.get('subcommand'))
+        if payload.get('type')=='item.started': open_items.append((key,item))
+        elif payload.get('type')=='item.completed':
+            match=next((i for i in range(len(open_items)-1,-1,-1) if open_items[i][0]==key),None)
+            if match is not None: open_items.pop(match)
+    return activity_label(open_items[-1][1]) if open_items else None
+
+def spoken_duration(seconds):
+    seconds=int(round(seconds)); minutes,rest=divmod(seconds,60)
+    return f'{minutes}m {rest}s' if minutes else f'{rest}s'
+
+def record_stop(app_instance, job_id, conversation_id, session_id, seconds, *, keep_session=True):
+    """A stopped turn keeps its harness session (the next message continues it) and leaves a note in the
+    thread saying how long it ran and what it was waiting on."""
+    store=app_instance.state.store
+    if session_id and keep_session:
+        store.run('UPDATE conversations SET agent_session_id=? WHERE id=?',(session_id,conversation_id))
+    doing=waiting_on(store,job_id)
+    insert_assistant_message(store,conversation_id,
+        f"Stopped after {spoken_duration(seconds)}{' while '+doing if doing else ''}. "
+        "Say “carry on” to continue from there, or ask something else.")
+    publish_conversation_event(app_instance,conversation_id,{'type':'refresh','job_id':job_id})
+
 def thread_on_client_brain(store, row):
     """Move a thread to the client's current brain. A harness can't resume another's session, so the
     thread restarts with the summary hand-off (conversation_handoff) on its next turn."""
@@ -1559,9 +1594,12 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
             analysis_marked = False
             job_secret_dir = job_secret_root(app_instance) / jid
             wiki_view = None
+            seen_session = None  # the harness session this turn ran in, kept even if the user stops it
             try:
                 async def emit(event):
-                    nonlocal auth_required, reported_usage, analysis_marked
+                    nonlocal auth_required, reported_usage, analysis_marked, seen_session
+                    if event.get('type') == 'thread.started' and event.get('thread_id'):
+                        seen_session = event['thread_id']
                     auth_required = auth_required or (event.get('type') == 'bob.error' and event.get('code') == 'GOOGLE_AUTH_REQUIRED')
                     usage = codex_usage(event)
                     if usage:
@@ -1615,6 +1653,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     environment['BOB_SCHEDULE_RESOURCE_ID'] = selected_account['id']
                 row=thread_on_client_brain(s,row)
                 brain=row['agent_backend']
+                s.run('UPDATE jobs SET brain=?,model=? WHERE id=?',(brain,brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),jid))
                 policy=ExecutionPolicy(model=brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),timeout_seconds=job_timeout_seconds(),environment=environment,job_id=jid,schedule_action=schedule_action,credentials=brains.brain_credentials(s,app.state.secrets,brain))
                 media_instruction = '' if schedule_action else (
                     f"CHAT MEDIA: If you create one user-facing PNG, JPEG, WebP, or MP4 that is not already "
@@ -1683,6 +1722,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
             except asyncio.CancelledError:
                 changed=s.run('UPDATE jobs SET status="cancelled",completed_at=? WHERE id=? AND status IN ("queued","running")',(now(),jid))
                 if changed.rowcount: s.event(jid,'terminal',{'status':'CANCELLED'})
+                record_stop(app_instance,jid,cid,seen_session,time.monotonic()-started,keep_session=not schedule_action)
                 if scheduled: ScheduleRepository(s).finish(scheduled['id'],'interrupted','The scheduled run was stopped.')
                 if scheduled: publish_conversation_event(app_instance,cid,{'type':'refresh','job_id':jid})
                 runtime_log('job_cancelled',job_id=jid,conversation_id=cid,duration_seconds=round(time.monotonic()-started,2)); runtime_log('job_resource_summary',job_id=jid,conversation_id=cid,status='cancelled',duration_seconds=round(time.monotonic()-started,2),**resource_summary()['resource_summary'])
@@ -1690,6 +1730,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 if app_instance.state.cancel.get(jid) and app_instance.state.cancel[jid].is_set():
                     changed=s.run('UPDATE jobs SET status="cancelled",completed_at=? WHERE id=? AND status IN ("queued","running")',(now(),jid))
                     if changed.rowcount: s.event(jid,'terminal',{'status':'CANCELLED'})
+                    record_stop(app_instance,jid,cid,seen_session,time.monotonic()-started,keep_session=not schedule_action)
                     if scheduled: ScheduleRepository(s).finish(scheduled['id'],'interrupted','The scheduled run was stopped.')
                     if scheduled: publish_conversation_event(app_instance,cid,{'type':'refresh','job_id':jid})
                     runtime_log('job_cancelled',job_id=jid,conversation_id=cid,duration_seconds=round(time.monotonic()-started,2)); runtime_log('job_resource_summary',job_id=jid,conversation_id=cid,status='cancelled',duration_seconds=round(time.monotonic()-started,2),**resource_summary()['resource_summary'])

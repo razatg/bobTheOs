@@ -173,6 +173,24 @@ def bob_mcp_config(environment, schedule_action: str | None = None):
         ('mcp_servers.bob.tool_timeout_sec', 70),
     ]
 
+TOOL_ACTIVITY = {
+    'bob_resolve_dates': 'waiting on a date lookup', 'bob_data_catalog': 'reading the data catalogue',
+    'bob_prepare_data': 'preparing data', 'bob_analyze': 'running an analysis',
+    'bob_materialize_exploration': 'setting up an exploration', 'bob_verify_exploration': 'checking an exploration',
+    'bob_publish_result': 'saving a result', 'bob_record_decision': 'recording a decision',
+}
+
+def activity_label(item):
+    """Plain words for what one in-flight step is doing, from its compact event."""
+    if item.get('type') in {'mcp_tool_call','mcp_call'}:
+        tool=str(item.get('tool') or '')
+        return TOOL_ACTIVITY.get(tool) or (f'waiting on the {tool} tool' if tool else 'waiting on a tool')
+    if item.get('type')=='command_execution':
+        if item.get('tool')=='bob' and item.get('subcommand'):
+            return 'running ./bob '+' '.join(filter(None,(item['subcommand'],item.get('action'))))
+        return 'running a command'
+    return None
+
 def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
     """Project raw Codex JSONL into a small, secret-safe diagnostic event."""
     if not isinstance(event, dict):
@@ -212,6 +230,9 @@ def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
             elif item_type in {'mcp_tool_call', 'mcp_call'}:
                 compact['item']['server'] = bounded_text(item.get('server') or item.get('server_name'), 64)
                 compact['item']['tool'] = bounded_text(item.get('tool') or item.get('tool_name') or item.get('name'), 128)
+            label = activity_label(compact['item'])
+            if label:
+                compact['item']['label'] = label  # plain words the web app shows while the step runs
         elif event_type in {'assistant.final', 'result', 'final', 'stdout', 'command'}:
             preview = event.get('text') or event.get('message') or event.get('result')
             if preview is not None:

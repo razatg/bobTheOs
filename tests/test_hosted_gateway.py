@@ -1080,7 +1080,7 @@ class GatewayTests(unittest.TestCase):
             self.assertIn(label,html)
         self.assertNotIn('GOOGLE ADS APP',html)
         self.assertNotIn('MCC',html)
-        self.assertIn('CODEX SESSIONS', html)
+        self.assertIn('>SESSIONS<', html)
         self.assertIn('admin-codex-sessions', html)
         for screen in ('admin-dashboard','admin-clients'):
             self.assertIn(screen,html)
@@ -1109,7 +1109,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=50', html)
+        self.assertIn('/static/app.js?v=53', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1163,10 +1163,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=50')
+        bundle=self.client.get('/static/app.js?v=53')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=50',shell.text)
+        self.assertIn('/static/app.js?v=53',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 

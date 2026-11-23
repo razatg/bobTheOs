@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import re
 import uuid
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from packages.google_ads.tools.performance.adhoc import (
     MAX_PREVIEW_ROWS,
@@ -19,10 +21,35 @@ from packages.google_ads.tools.performance.adhoc import (
 from packages.google_ads.tools.performance.adhoc_data import prepare_dataset, publish_result
 from packages.google_ads.tools.performance.exploration import materialize_sources, verify_exploration
 from kernel.dates import resolve_period_dates
+from kernel.errors import CommandError
 from server.schedule_tools import with_schedule_tools
 
 
-server = MCPServer(
+class BobToolServer(MCPServer):
+    """Every tool answers. A tool that stops (Bob's CLI helpers call die(), or anything raises SystemExit)
+    returns an error instead of exiting, which would shut the server down and leave every other call
+    unanswered. Bob's own error messages reach the agent so it can correct the call."""
+
+    def tool(self, *args, **kwargs):
+        register = super().tool(*args, **kwargs)
+
+        def decorate(function):
+            @functools.wraps(function)
+            def answer(*call_args, **call_kwargs):
+                try:
+                    return function(*call_args, **call_kwargs)
+                except (AnalysisError, CommandError) as exc:
+                    # Bob's own messages are safe to show; the SDK hides any other exception's text.
+                    raise ToolError(getattr(exc, "message", None) or str(exc)) from None
+                except SystemExit as exc:
+                    raise ToolError(f"the tool stopped (exit {exc.code})") from None
+            register(answer)
+            return function
+
+        return decorate
+
+
+server = BobToolServer(
     "bob",
     instructions=(
         "Use registered read-only analysis during normal investigations on Bob's selected account. "

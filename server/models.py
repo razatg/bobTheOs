@@ -23,6 +23,9 @@ class Store:
                 self._ensure_column(table, column, definition)
         # A user may belong to several clients; each sign-in remembers which one it is working in.
         self._ensure_column('sessions', 'current_client_id', 'TEXT')
+        # The brain and model that actually ran each job (the client's setting can change later).
+        self._ensure_column('jobs', 'brain', 'TEXT')
+        self._ensure_column('jobs', 'model', 'TEXT')
         from server.brains import COLUMNS as BRAIN_COLUMNS
         for column, definition in BRAIN_COLUMNS:
             self._ensure_column('client_instances', column, definition)
