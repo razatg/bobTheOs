@@ -79,3 +79,20 @@ class MultiClientTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NewClientWithExistingUserTests(MultiClientTests):
+    def test_new_client_can_start_with_a_user_from_another_client(self):
+        self.client.post(f"/api/admin/clients/{self.alpha}/users", headers=self.h,
+                         json={"identifier": "owner@example.com", "password": "owner-password-123"})
+        created = self.client.post("/api/admin/clients", headers=self.h,
+                                   json={"name": "Ownly", "slug": "ownly", "identifier": "owner@example.com"})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertTrue(created.json()["user"]["existing"])
+        new_user = self.client.post("/api/admin/clients", headers=self.h,
+                                    json={"name": "Gamma", "slug": "gamma", "identifier": "new@example.com"})
+        self.assertEqual(new_user.status_code, 400)  # a brand-new user still needs a password
+        self.app.state.store.run("UPDATE users SET password_must_change=0")
+        login = self.client.post("/auth/login", json={"identifier": "owner@example.com", "password": "owner-password-123"})
+        self.assertEqual(login.status_code, 200)  # their password did not change
+        self.assertIn("Ownly", [c["name"] for c in self.client.get("/api/clients").json()["clients"]])

@@ -247,7 +247,7 @@ class AccountSelectIn(BaseModel): account_id: str  # a resource id
 class BaseUrlIn(BaseModel): base_url: str
 class PasswordIn(BaseModel): current_password: str; new_password: str
 class ClientIn(BaseModel):
-    name: str; slug: str | None = None; identifier: str; password: str
+    name: str; slug: str | None = None; identifier: str; password: str = ''  # ignored for an existing user
     codex_model: str | None = None
     scheduling_timezone: str = 'Asia/Kolkata'
 class CreativeConfigIn(BaseModel):
@@ -897,18 +897,24 @@ async def create_client(body: ClientIn, request: Request):
     user=await csrf(request); s=request.app.state.store
     if user['role']!='admin': raise HTTPException(403,'admin required')
     name=body.name.strip(); slug=(body.slug or name).strip().lower().replace(' ','-')
-    if not name or not slug or not body.identifier.strip() or len(body.password)<12: raise HTTPException(400,'client name, user identifier, and password (12+ characters) are required')
+    identifier=body.identifier.strip()
+    # One person, one Bob login: an existing user joins the new client and keeps their password.
+    existing=s.one('SELECT id FROM users WHERE email_or_identifier=?',(identifier,)) if identifier else None
+    if not name or not slug or not identifier or (not existing and len(body.password)<12):
+        raise HTTPException(400,'client name, user identifier, and password (12+ characters) for a new user are required')
     if s.one('SELECT id FROM client_instances WHERE slug=?',(slug,)): raise HTTPException(409,'client slug already exists')
-    if s.one('SELECT id FROM users WHERE email_or_identifier=?',(body.identifier.strip(),)): raise HTTPException(409,'user identifier already exists')
     scheduling_timezone=validated_scheduling_timezone(body.scheduling_timezone)
-    cid,uid=new_id(),new_id(); t=now()
+    cid=new_id(); uid=existing['id'] if existing else new_id(); t=now()
     s.run('''INSERT INTO client_instances
       (id,slug,display_name,worker_ref,status,created_at,codex_model,scheduling_timezone)
       VALUES (?,?,?,?,?,?,?,?)''',(cid,slug,name,cid,'active',t,(body.codex_model or '').strip(),scheduling_timezone))
     s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(user['id'],cid,'admin','approved',user['id'],t))
-    s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,body.identifier.strip(),hash_password(body.password),'member','approved',0,t,None))
-    s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,cid,'member','approved',user['id'],t))
-    return {'ok':True,'client':{'id':cid,'slug':slug,'display_name':name,'scheduling_timezone':scheduling_timezone},'user':{'id':uid,'identifier':body.identifier.strip()}}
+    if not existing:
+        s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(body.password),'member','approved',0,t,None))
+    if uid!=user['id']:
+        s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,cid,'member','approved',user['id'],t))
+    return {'ok':True,'client':{'id':cid,'slug':slug,'display_name':name,'scheduling_timezone':scheduling_timezone},
+            'user':{'id':uid,'identifier':identifier,'existing':bool(existing)}}
 @app.get('/api/admin/clients/{client_id}')
 async def admin_client_detail(client_id: str, request: Request):
     user=await csrf(request); s=request.app.state.store; client_for_user(s,user,client_id)
