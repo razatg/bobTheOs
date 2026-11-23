@@ -326,9 +326,19 @@ async def browser_shell_cache_policy(request: Request, call_next):
     return response
 
 def membership(store, user, client=None):
+    """The user's approved membership: of `client`, else of the client this sign-in is working in,
+    else of their first client."""
     q='SELECT * FROM client_memberships WHERE user_id=? AND status="approved"'; args=[user['id']]
     if client: q+=' AND client_instance_id=?'; args.append(client)
+    else:
+        current=user['current_client_id'] if 'current_client_id' in user.keys() else None
+        q+=' ORDER BY client_instance_id=? DESC, created_at'; args.append(current or '')
     return store.one(q,args)
+
+def user_clients(store, user):
+    return [dict(r) for r in store.all('''SELECT c.id, c.display_name AS name FROM client_memberships m
+      JOIN client_instances c ON c.id=m.client_instance_id WHERE m.user_id=? AND m.status='approved'
+      ORDER BY c.display_name''',(user['id'],))]
 def learned_offscope_path():
     return STATE_ROOT / 'logs' / 'offscope-prompts.json'
 def load_learned_offscope():
@@ -963,20 +973,24 @@ async def update_client(client_id: str, body: ClientUpdateIn, request: Request):
 class UserCreateIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     identifier: str
-    password: str
+    password: str = ''  # not needed when the user already belongs to another client
     status: str = 'approved'
 @app.post('/api/admin/clients/{client_id}/users')
 async def add_client_user(client_id: str, body: UserCreateIn, request: Request):
     admin=await csrf(request); s=request.app.state.store; client_for_user(s,admin,client_id)
     if admin['role']!='admin': raise HTTPException(403,'admin required')
     identifier=body.identifier.strip()
-    if not identifier or len(body.password)<12: raise HTTPException(400,'identifier and password (12+ characters) are required')
     if body.status not in {'approved','waitlisted'}: raise HTTPException(400,'invalid user status')
     existing=s.one('SELECT * FROM users WHERE email_or_identifier=?',(identifier,))
     t=now()
+    if existing and s.one('SELECT 1 FROM client_memberships WHERE user_id=? AND client_instance_id=?',(existing['id'],client_id)):
+        raise HTTPException(409,'this user is already in this client')
+    if existing and s.one('SELECT 1 FROM client_memberships WHERE user_id=?',(existing['id'],)):
+        # Already in another client: join this one too, keeping their password.
+        s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(existing['id'],client_id,'member',body.status,admin['id'],t))
+        return {'ok':True,'user':{'id':existing['id'],'identifier':identifier,'status':body.status},'reused_orphan':False,'joined_existing':True}
+    if not identifier or len(body.password)<12: raise HTTPException(400,'identifier and password (12+ characters) are required')
     if existing:
-        if s.one('SELECT 1 FROM client_memberships WHERE user_id=?',(existing['id'],)):
-            raise HTTPException(409,'user identifier already exists')
         uid=existing['id']
         s.run('UPDATE users SET password_hash=?,password_must_change=0 WHERE id=?',(hash_password(body.password),uid))
     else:
@@ -1059,9 +1073,11 @@ async def conversation(request, cid):
 @app.get('/api/conversations')
 async def conversations(request: Request):
     """The user's threads, newest first, with the name of each thread's focus."""
-    user=await current_user(request)
-    rows=request.app.state.store.all('''SELECT c.*, r.name AS focus_name FROM conversations c
-      LEFT JOIN resources r ON r.id=c.resource_id WHERE c.user_id=? ORDER BY c.last_activity_at DESC LIMIT 200''',(user['id'],))
+    user=await current_user(request); s=request.app.state.store; m=membership(s,user)
+    if not m: return []
+    rows=s.all('''SELECT c.*, r.name AS focus_name FROM conversations c
+      LEFT JOIN resources r ON r.id=c.resource_id WHERE c.user_id=? AND c.client_instance_id=?
+      ORDER BY c.last_activity_at DESC LIMIT 200''',(user['id'],m['client_instance_id']))
     return [dict(x) for x in rows]
 
 def create_resource_conversation(store, user, client_instance_id, resource_id, *, kind='chat', title='New conversation', task_id=None):
@@ -1281,6 +1297,40 @@ async def download_asset(asset_id: str, request: Request):
     if not path:
         raise HTTPException(404,'asset file not found')
     return FileResponse(path,media_type=asset['media_type'],filename=asset['original_name'])
+
+class CurrentClientIn(BaseModel): client_id: str
+
+@app.get('/api/clients')
+async def my_clients(request: Request):
+    """Clients this user works in, and which one this sign-in is using."""
+    user=await current_user(request); s=request.app.state.store; m=membership(s,user)
+    return {'current':m['client_instance_id'] if m else None,'clients':user_clients(s,user)}
+
+@app.post('/api/clients/current')
+async def switch_client(body: CurrentClientIn, request: Request):
+    user=await csrf(request); s=request.app.state.store
+    if not membership(s,user,body.client_id): raise HTTPException(404,'client not found')
+    s.run('UPDATE sessions SET current_client_id=? WHERE id=?',(body.client_id,user['session_id']))
+    return {'ok':True,'current':body.client_id}
+
+@app.get('/api/packages')
+async def my_packages(request: Request):
+    """Packages in use for the current client, with the resources this user may open in each."""
+    user=await current_user(request); s=request.app.state.store; m=membership(s,user)
+    if not m: raise HTTPException(403,'no client access')
+    from kernel.catalog.builtin import builtin_packages
+    from kernel.catalog.registry import PackageRegistry
+    builtin={b.manifest().name: b.manifest().use_when for b in builtin_packages(ROOT/'packages')}
+    registry=PackageRegistry(s,STATE_ROOT/'packages')
+    grouped={}
+    for r in package_chat.res.permitted_resources(s,user['id'],user['role'],m['client_instance_id']):
+        grouped.setdefault(r.package_name,[]).append({'id':r.id,'name':r.name})
+    out=[]
+    for name,items in sorted(grouped.items()):
+        live=registry.live(name) if name not in builtin else None
+        use_when=builtin.get(name) or (live.manifest().use_when if live else '')
+        out.append({'name':name,'use_when':' '.join(str(use_when).split()),'resources':items})
+    return out
 
 @app.get('/api/accounts')
 async def user_accounts(request: Request):

@@ -24,14 +24,50 @@
 .goals-editor select{width:100%;min-width:0;padding:10px;background:var(--base);color:var(--green);border:1px solid var(--line);font:inherit}
 .goals-editor button{justify-self:start;border-color:var(--line)}
 .goals-editor textarea{min-height:70px}
-
-.thread-bar{max-width:900px;width:100%;margin:0 auto 12px;display:flex;gap:10px;align-items:flex-start;flex-shrink:0}
-.thread-bar details{flex:1;border:1px solid var(--line);background:var(--surface);position:relative}
-.thread-bar summary{cursor:pointer;padding:8px 10px;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.thread-bar .thread-label{color:var(--muted);font-size:11px}
-.thread-bar ul{list-style:none;margin:0;padding:0;max-height:50vh;overflow-y:auto;border-top:1px solid var(--line)}
-.thread-bar li button{display:block;width:100%;text-align:left;padding:8px 10px;background:none;border:0;border-bottom:1px solid var(--line);color:var(--green);cursor:pointer;font:inherit}
-.thread-bar li button.current{background:var(--base)}
-.thread-bar li small{display:block;color:var(--muted);font-size:10px;margin-top:2px}
-.thread-bar li.empty{padding:8px 10px;color:var(--muted)}
 .msg[data-kind]::before{content:attr(data-kind);display:inline-block;font-size:10px;letter-spacing:.08em;border:1px solid var(--amber);color:var(--amber);padding:1px 6px;margin:0 8px 6px 0}
+
+/* Chat: threads on the left (ChatGPT/Claude style); on phones, drawers for threads and Bob's panel */
+.chat-shell{flex:1;min-height:0;display:grid;grid-template-columns:240px minmax(0,1fr);gap:22px}
+.chat-main{display:flex;flex-direction:column;min-height:0;min-width:0}
+.thread-sidebar{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line);padding-right:16px}
+.thread-sidebar #new-chat{width:100%;text-align:left}
+.thread-sidebar-label{color:var(--muted);font-size:10px;letter-spacing:.12em;margin:18px 0 6px}
+#thread-list{list-style:none;margin:0;padding:0;overflow-y:auto;flex:1;scrollbar-width:thin}
+#thread-list li button{display:block;width:100%;text-align:left;padding:8px 10px;background:none;border:0;border-left:2px solid transparent;color:var(--green);cursor:pointer;font:inherit;font-size:12px}
+#thread-list li button:hover{background:var(--surface)}
+#thread-list li button.current{border-left-color:var(--green);background:var(--surface)}
+#thread-list .thread-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#thread-list li small{display:block;color:var(--muted);font-size:10px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#thread-list li.empty{padding:8px 10px;color:var(--muted);font-size:12px}
+.chat-topbar{display:flex;align-items:center;gap:10px;max-width:900px;width:100%;margin:0 auto 10px;flex-shrink:0}
+#thread-current{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
+#open-threads,#open-info{display:none;padding:6px 10px}
+#drawer-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:30}
+.panel-packages{list-style:none;margin:0;padding:0}
+.panel-packages li{margin:0 0 8px}
+.panel-packages b{display:block;font-weight:normal}
+.panel-packages small{color:var(--muted);display:block}
+#client-switcher{width:100%;background:var(--surface2);color:var(--green);border:1px solid var(--line);padding:7px;font:inherit;font-size:11px}
+@media(max-width:1100px){.chat-shell{grid-template-columns:200px minmax(0,1fr);gap:16px}}
+@media(max-width:700px){
+  #history{height:calc(100dvh - 58px);padding:10px 12px}
+  .chat-shell{display:block;height:100%}
+  .chat-main{height:100%}
+  .chat-topbar{margin-bottom:8px;border-bottom:1px solid var(--line);padding-bottom:8px}
+  #open-threads,#open-info{display:inline-block}
+  .thread-sidebar{position:fixed;top:0;bottom:0;left:0;width:min(82vw,320px);z-index:40;background:var(--base);border-right:1px solid var(--line);padding:16px;transform:translateX(-102%);transition:transform .2s ease}
+  body.threads-open .thread-sidebar{transform:none}
+  aside{position:fixed;top:0;bottom:0;right:0;width:min(92vw,380px);z-index:40;overflow-y:auto;border-top:0;border-left:1px solid var(--line);padding:18px;transform:translateX(102%);transition:transform .2s ease}
+  body.info-open aside{transform:none}
+  #drawer{display:none}
+  #agent{display:block}
+  #composer{padding-bottom:env(safe-area-inset-bottom)}
+  header{gap:8px}
+  .brand{white-space:nowrap;font-size:11px}
+  header .status{display:none}
+  #chat-nav{display:flex;overflow-x:auto;min-width:0;flex:1}
+  #chat-nav .tab{padding:6px 8px;font-size:11px;white-space:nowrap}
+  /* In the phone panel, what the user changes most (client, packages, focus) comes first. */
+  .dossier{display:flex;flex-direction:column}
+  .dossier-runtime{order:-1;margin:0 0 14px}
+}

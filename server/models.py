@@ -21,6 +21,8 @@ class Store:
         for table, columns in LEDGER_COLUMNS.items():
             for column, definition in columns:
                 self._ensure_column(table, column, definition)
+        # A user may belong to several clients; each sign-in remembers which one it is working in.
+        self._ensure_column('sessions', 'current_client_id', 'TEXT')
         from server.brains import COLUMNS as BRAIN_COLUMNS
         for column, definition in BRAIN_COLUMNS:
             self._ensure_column('client_instances', column, definition)
@@ -44,11 +46,11 @@ class Store:
           (int(value), now()))
     def create_session(self, user_id, hours=24):
         sid, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
-        self.run('INSERT INTO sessions VALUES (?,?,?,?,?,NULL)', (sid,user_id,csrf,(datetime.now(timezone.utc)+timedelta(hours=hours)).isoformat(),now()))
+        self.run('INSERT INTO sessions (id,user_id,csrf_token,expires_at,created_at,revoked_at) VALUES (?,?,?,?,?,NULL)', (sid,user_id,csrf,(datetime.now(timezone.utc)+timedelta(hours=hours)).isoformat(),now()))
         return sid, csrf
     def session_user(self, sid):
         if not sid: return None
-        row = self.one('SELECT s.id AS session_id,s.user_id AS id,s.csrf_token,s.expires_at,s.created_at,s.revoked_at,u.email_or_identifier,u.password_hash,u.role,u.status,u.password_must_change,u.created_at AS user_created_at,u.last_login_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.revoked_at IS NULL AND s.expires_at>?',(sid,now()))
+        row = self.one('SELECT s.id AS session_id,s.user_id AS id,s.csrf_token,s.current_client_id,s.expires_at,s.created_at,s.revoked_at,u.email_or_identifier,u.password_hash,u.role,u.status,u.password_must_change,u.created_at AS user_created_at,u.last_login_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.revoked_at IS NULL AND s.expires_at>?',(sid,now()))
         return row
     def event(self, job_id, event_type, payload):
         n = self.one('SELECT COALESCE(MAX(event_id),0)+1 n FROM job_events WHERE job_id=?',(job_id,))['n']
