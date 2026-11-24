@@ -1325,12 +1325,13 @@ async def my_packages(request: Request):
     for r in package_chat.res.permitted_resources(s,user['id'],user['role'],client):
         grouped.setdefault(r.package_name,[]).append({'id':r.id,'name':r.name})
     any_resource={r.package_name for r in package_chat.res.list_resources(s,client) if r.is_active}
+    resourceless=package_chat.resourceless_plugins(s,STATE_ROOT)
     out=[]
     for name in sorted(package_chat.res.enabled_packages(s,client)):
         live=registry.live(name) if name not in builtin else None
         use_when=builtin.get(name) or (live.manifest().use_when if live else '')
         items=grouped.get(name,[])
-        state='ready' if items else 'not_live' if name not in builtin and not live else 'no_resource' if name not in any_resource else 'no_access'
+        state='ready' if items else 'not_live' if name not in builtin and not live else 'everyone' if name in resourceless else 'no_resource' if name not in any_resource else 'no_access'
         out.append({'name':name,'use_when':' '.join(str(use_when).split()),'resources':items,'state':state})
     return out
 
@@ -1804,7 +1805,7 @@ def wiki_root(client_instance_id: str) -> Path:
 
 def client_folder_names(store, client_instance_id: str) -> dict[str, str]:
     """Every resource folder of the client's wiki -> the resource's name (not for plugins without folders)."""
-    folderless = package_chat.folderless_plugins(store, STATE_ROOT)
+    folderless = package_chat.resourceless_plugins(store, STATE_ROOT)
     return {wiki_folder(r.external_id, r.id): r.name for r in package_chat.res.list_resources(store, client_instance_id)
             if r.is_active and r.package_name not in folderless}
 

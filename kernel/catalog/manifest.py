@@ -17,7 +17,7 @@ PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 ALLOWED_TOP_LEVEL = {
     "name", "version", "owner", "use_when", "writes", "python", "inputs", "commands",
     "connection", "proposals", "requires", "produces", "knowledge",
-    "accepts", "network", "binaries", "secrets", "timeout", "wiki_folder",
+    "accepts", "network", "binaries", "secrets", "timeout", "resources",
 }
 HOST_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 DEFAULT_TIMEOUT, LONGEST_TIMEOUT = 300, 1800
@@ -67,7 +67,8 @@ class PackageManifest:
     binaries: tuple[str, ...] = ()       # programs it needs on the machine (ffmpeg, ...)
     secrets: dict[str, str] = field(default_factory=dict)   # name -> what the Admin enters, per client
     timeout: int = DEFAULT_TIMEOUT       # seconds a command may run
-    wiki_folder: bool = True             # False: its resources only grant access; work lands with its target
+    resources: bool = True               # False: needs no client data; everyone in the client may use it once
+                                         # it is switched on, and its work lands with what it was made for
 
     @property
     def input_names(self) -> set[str]:
@@ -101,8 +102,8 @@ class PackageManifest:
             data["secrets"] = dict(self.secrets)
         if self.timeout != DEFAULT_TIMEOUT:
             data["timeout"] = self.timeout
-        if not self.wiki_folder:
-            data["wiki_folder"] = False
+        if not self.resources:
+            data["resources"] = False
         return data
 
 
@@ -170,7 +171,7 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
 
 
 def _sandbox(raw: Mapping[str, Any], problems: list[str]) -> dict[str, Any]:
-    """What a plugin's runs may reach: hosts, programs, per-client secrets, time and a wiki folder."""
+    """What a plugin's runs may reach: hosts, programs, per-client secrets, time, and whether it has resources."""
     network = _names(raw.get("network"), "network", problems)
     bad_hosts = [host for host in network if not HOST_PATTERN.match(host)]
     if bad_hosts:
@@ -185,12 +186,20 @@ def _sandbox(raw: Mapping[str, Any], problems: list[str]) -> dict[str, Any]:
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= LONGEST_TIMEOUT:
         problems.append(f"timeout must be a number of seconds from 1 to {LONGEST_TIMEOUT}")
         timeout = DEFAULT_TIMEOUT
-    wiki = raw.get("wiki_folder", True)
-    if not isinstance(wiki, bool):
-        problems.append("wiki_folder must be true or false")
-        wiki = True
+    wiki = _resources(raw, problems)
     return {"network": network, "binaries": binaries, "secrets": {str(k): str(v).strip() for k, v in secrets.items()},
-            "timeout": timeout, "wiki_folder": wiki}
+            "timeout": timeout, "resources": wiki}
+
+
+def _resources(raw: Mapping[str, Any], problems: list[str]) -> bool:
+    """False: the plugin needs no client data, so it has no resources (and no inputs, which are their data)."""
+    value = raw.get("resources", True)
+    if not isinstance(value, bool):
+        problems.append("resources must be true or false")
+        return True
+    if not value and raw.get("inputs"):
+        problems.append("a plugin with resources: false cannot have inputs (inputs are a resource's data)")
+    return value
 
 
 def _knowledge(value: object, problems: list[str]) -> tuple[KnowledgeSpec, ...]:

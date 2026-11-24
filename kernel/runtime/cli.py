@@ -129,7 +129,7 @@ def _save_result(manifest, command: str, resource_name: str, handed: handover.Ha
     if not found:
         return
     provenance, names = run_provenance(dict(os.environ), manifest.name, command, resource_name,
-                                       counts=manifest.wiki_folder, handed=handed.handed, target=target or "")
+                                       counts=manifest.resources, handed=handed.handed, target=target or "")
     try:
         saved = save_result(found, handed.extras.result_dir, provenance, names, dict(os.environ))
     except (MemoryError, OSError) as exc:

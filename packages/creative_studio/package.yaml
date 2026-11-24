@@ -11,7 +11,7 @@ network: [generativelanguage.googleapis.com]
 secrets:
   api_key: Gemini API key
 timeout: 1800
-wiki_folder: false
+resources: false
 produces: [creative]
 accepts: [image-set]
 commands:

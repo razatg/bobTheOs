@@ -552,19 +552,18 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertFalse([f for f in listed["creative-studio"]["findings"] if f["level"] == "error"])
         self.client.put(f"{base}/packages/creative-studio/enabled", headers=h, json={"enabled": True})
         self.client.put(f"{base}/packages/creative-studio/connection", headers=h, json={"secrets": {"api_key": "key-7"}})
-        resource = self.client.post(f"{base}/resources", headers=h, json={"package_name": "creative-studio",
-                                                                           "name": "Creative Studio"})
-        self.assertEqual(resource.status_code, 200, resource.text)
-        member = self.client.post(f"{base}/users", headers=h, json={"identifier": "ana@example.com",
-                                                                    "password": "ana-password-1"}).json()["user"]["id"]
-        self.client.post(f"{base}/resources/{resource.json()['id']}/grants", headers=h,
-                         json={"user_id": member, "permission": "read"})
+        # It needs no data: no resource to add, and every member of the client can use it.
+        refused = self.client.post(f"{base}/resources", headers=h, json={"package_name": "creative-studio",
+                                                                          "name": "Creative Studio"})
+        self.assertEqual(refused.status_code, 400, refused.text)
+        self.assertFalse(offered["creative-studio"]["needs_resources"])
+        self.client.post(f"{base}/users", headers=h, json={"identifier": "ana@example.com", "password": "ana-password-1"})
         self.app.state.store.run("UPDATE users SET password_must_change=0")
         ana = {"X-CSRF-Token": self.client.post("/auth/login", json={"identifier": "ana@example.com",
                                                                      "password": "ana-password-1"}).json()["csrf"]}
-        cid = self.client.post("/api/conversations", headers=ana).json()["id"]
-        conversation = self.client.post(f"/api/conversations/{cid}/account", headers=ana,
-                                        json={"account_id": resource.json()["id"]}).json()["conversation_id"]
+        mine = {p["name"]: p for p in self.client.get("/api/packages").json()}
+        self.assertEqual(mine["creative-studio"]["state"], "everyone")
+        conversation = self.client.post("/api/conversations", headers=ana).json()["id"]
         sent = self.client.post(f"/api/conversations/{conversation}/messages", headers=ana,
                                 json={"content": "Make a square from this reference."}).json()
         for _ in range(200):
@@ -575,16 +574,17 @@ class GatewayPackageTests(unittest.TestCase):
         agents = (Path(call["workspace"]) / "AGENTS.md").read_text()
         self.assertIn("### Plugin `creative-studio` (commands: `./bob run creative-studio <command>`)", agents)
         self.assertIn("It takes `image-set` files", agents)
+        self.assertIn("It needs no resources: everyone in this client can use it.", agents)
         self.assertTrue((Path(call["workspace"]) / ".agents" / "skills" / "creative-studio" / "SKILL.md").exists())
         entry = json.loads(Path(call["environment"]["BOB_PACKAGES_FILE"]).read_text())["creative-studio"]
         self.assertTrue(entry["manifest"].endswith("packages/creative_studio/package.yaml"))
 
-    def test_a_plugins_secret_reaches_only_the_jobs_secret_folder_and_it_has_no_wiki_folder(self):
+    def test_a_plugins_secret_reaches_only_the_jobs_secret_folder(self):
         csrf, client_id = self.admin()
         h = {"X-CSRF-Token": csrf}
         base = f"/api/admin/clients/{client_id}"
         archive = make_zip(Path(self.tmp.name) / "maker.zip", {
-            "maker/package.yaml": "name: maker\nuse_when: Making creatives.\nwiki_folder: false\n"
+            "maker/package.yaml": "name: maker\nuse_when: Making creatives.\nresources: false\n"
                                   "secrets: {api_key: Provider key}\ncommands: {make: python tools/make.py}\n",
             "maker/tools/make.py": "print('made')\n",
             "maker/skills/make/SKILL.md": "---\nname: make\ndescription: Make a square.\n---\n\nRun make.\n"})
@@ -593,7 +593,6 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertEqual(tested.get("status"), "tested", (package, tested))
         self.client.post(f"/api/admin/packages/{package['id']}/publish", headers=h)
         self.client.put(f"{base}/packages/maker/enabled", headers=h, json={"enabled": True})
-        studio = self.client.post(f"{base}/resources", headers=h, json={"package_name": "maker", "name": "Studio"}).json()
         offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
         self.assertEqual((offered["maker"]["secrets"], offered["maker"]["connected"]), ({"api_key": "Provider key"}, []))
         self.assertEqual(self.client.put(f"{base}/packages/maker/connection", headers=h,
@@ -601,19 +600,11 @@ class GatewayPackageTests(unittest.TestCase):
         saved = self.client.put(f"{base}/packages/maker/connection", headers=h, json={"secrets": {"api_key": "key-42"}})
         self.assertEqual(saved.json()["connected"], ["api_key"])
         self.assertNotIn("key-42", json.dumps([dict(r) for r in self.app.state.store.all("SELECT * FROM connections")]))
-        member = self.client.post(f"{base}/users", headers=h, json={"identifier": "ana@example.com",
-                                                                    "password": "ana-password-1"}).json()["user"]["id"]
-        self.client.post(f"{base}/resources/{studio['id']}/grants", headers=h, json={"user_id": member, "permission": "read"})
-        self.client.post("/auth/login", json={"identifier": "ana@example.com", "password": "ana-password-1"})
+        self.client.post(f"{base}/users", headers=h, json={"identifier": "ana@example.com", "password": "ana-password-1"})
         self.app.state.store.run("UPDATE users SET password_must_change=0")
         ana = {"X-CSRF-Token": self.client.post("/auth/login", json={"identifier": "ana@example.com",
                                                                      "password": "ana-password-1"}).json()["csrf"]}
-        # An access-only resource has no wiki folder: it is not among the client's folders.
-        self.assertNotIn("studio", {a["customer_id"] for a in __import__("server.app", fromlist=["x"]).artifact_accounts(
-            self.app.state.store, self.app.state.store.one("SELECT * FROM users WHERE id=?", (member,)))})
-        cid = self.client.post("/api/conversations", headers=ana).json()["id"]
-        conversation = self.client.post(f"/api/conversations/{cid}/account", headers=ana,
-                                        json={"account_id": studio["id"]}).json()["conversation_id"]
+        conversation = self.client.post("/api/conversations", headers=ana).json()["id"]
         seen = {}
         runner = self.app.state.runner
         original = runner.run
@@ -634,7 +625,7 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertEqual(seen["content"], {"maker": {"api_key": "key-42"}})
         self.assertFalse(seen["path"].is_relative_to(seen["workspace"].parent))
         self.assertFalse(seen["path"].exists())                     # deleted with the job
-        self.assertIn("no wiki folder (its work is saved with what it was made for)", seen["agents"])
+        self.assertIn("It needs no resources", seen["agents"])
 
     def test_admin_uploads_tests_publishes_and_a_granted_member_chats_with_the_package(self):
         csrf, client_id = self.admin()

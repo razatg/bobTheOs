@@ -248,7 +248,7 @@ class CreativeStudioTests(unittest.TestCase):
         self.assertEqual(done.exception.code, 0)
         self.assertIn("--image-set", out.getvalue())
         manifest = load_manifest_text((TOOLS.parent / "package.yaml").read_text())
-        self.assertEqual((manifest.accepts, manifest.produces, manifest.wiki_folder, tuple(manifest.secrets)),
+        self.assertEqual((manifest.accepts, manifest.produces, manifest.resources, tuple(manifest.secrets)),
                          (("image-set",), ("creative",), False, ("api_key",)))
 
     def test_extract_output_rejects_a_missing_image(self):

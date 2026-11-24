@@ -176,6 +176,13 @@
     const connectionForm = secrets.length ? `<h4>CONNECTION</h4><p class="admin-note">Secrets this plugin needs for this client. Bob never sees them; only the plugin's own runs get them.</p>
       <div class="pkg-row">${secrets.map(([k, label]) => `<label>${esc(label)}<input type="password" data-secret="${esc(k)}" placeholder="${(p.connected || []).includes(k) ? 'Saved · leave blank to keep' : 'Enter'}"></label>`).join('')}
       <button data-save-connection>SAVE</button><span class="pill">${connected ? 'CONNECTED' : 'NOT CONNECTED'}</span></div>` : '';
+    if (p.needs_resources === false) {
+      holder.innerHTML = connectionForm + '<p class="admin-note">Needs no resources: once it is switched on (and connected), everyone in this client can use it.</p>';
+      const saveOnly = holder.querySelector('[data-save-connection]');
+      if (saveOnly) saveOnly.onclick = async () => { try { await call(`/api/admin/clients/${clientId}/packages/${p.name}/connection`, {
+        method: 'PUT', json: { secrets: Object.fromEntries([...holder.querySelectorAll('[data-secret]')].map((i) => [i.dataset.secret, i.value])) } }); await again(); statusIn('client-pkg-status')('Connection saved.'); } catch (x) { clientStatus(x.message, true); } };
+      return;
+    }
     holder.innerHTML = connectionForm + `<h4>RESOURCES</h4><p class="admin-note">A resource holds this client's own data for the plugin. New resources start with the plugin's test files; replace them below. Give users access on USERS & ACCESS.</p>
       ${rows ? `<table><tr><th>Resource</th><th>Data</th></tr>${rows}</table>` : '<p class="admin-note">No resources yet.</p>'}
       <div class="pkg-row"><input data-new-resource placeholder="Resource name, e.g. Funnel – India"><button data-create-resource>+ ADD RESOURCE</button></div>`;

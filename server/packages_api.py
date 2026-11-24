@@ -274,7 +274,7 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
         manifest = package.manifest()
         items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in", "status": "live",
                       "use_when": manifest.use_when, "inputs": [], "secrets": manifest.secrets,
-                      "admin_script": admin_script(package, manifest.name)})
+                      "needs_resources": manifest.resources, "admin_script": admin_script(package, manifest.name)})
     seen: set[str] = set()
     records = registry(request).list()
     for record in sorted(records, key=lambda r: (r.name, r.status != "live", -r.version)):
@@ -284,10 +284,12 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
         try:
             manifest = record.manifest()
             use_when, inputs, secrets = manifest.use_when, [asdict(i) for i in manifest.inputs], manifest.secrets
+            needs = manifest.resources
         except ManifestError:
-            use_when, inputs, secrets = "", [], {}
+            use_when, inputs, secrets, needs = "", [], {}, True
         items.append({"name": record.name, "version": record.version, "origin": "uploaded", "status": record.status,
-                      "use_when": use_when, "inputs": inputs, "secrets": secrets, "admin_script": ""})
+                      "use_when": use_when, "inputs": inputs, "secrets": secrets, "needs_resources": needs,
+                      "admin_script": ""})
     return items
 
 
@@ -349,8 +351,11 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
     store = request.app.state.store
     reg = registry(request)
     package = reg.live(body.package_name)
-    if not package and body.package_name not in plugin_manifests(store, state_root()):
+    manifest = plugin_manifests(store, state_root()).get(body.package_name)
+    if not package and not manifest:
         raise HTTPException(400, f"plugin '{body.package_name}' is not live")
+    if manifest and not manifest.resources:
+        raise HTTPException(400, f"{body.package_name} needs no resources: everyone in the client can use it once it is on")
     if body.package_name not in res.enabled_packages(store, client_id):
         raise HTTPException(409, f"switch {body.package_name} on for this client first")
     # The slug is the resource's folder in the client wiki; it stays put if the resource is renamed.

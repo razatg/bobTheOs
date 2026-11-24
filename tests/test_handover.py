@@ -28,7 +28,7 @@ accepts: [image-set]
 secrets: {api_key: Provider key}
 network: [api.example.com]
 timeout: 900
-wiki_folder: false
+resources: false
 """
 
 # A plugin script: reads the image set it was given, the secret, and leaves a page with one output.
@@ -54,7 +54,7 @@ print("made one")
 class ManifestTests(unittest.TestCase):
     def test_sandbox_fields_are_checked(self):
         manifest = load_manifest_text(MAKER)
-        self.assertEqual((manifest.accepts, manifest.network, manifest.timeout, manifest.wiki_folder),
+        self.assertEqual((manifest.accepts, manifest.network, manifest.timeout, manifest.resources),
                          (("image-set",), ("api.example.com",), 900, False))
         with self.assertRaises(ManifestError) as caught:
             load_manifest_text(MAKER.replace("[image-set]", "[spreadsheet]").replace("900", "99999"))

@@ -7,7 +7,7 @@ uploaded packages (`./bob run <package> <command>`) share one workspace and one 
 from __future__ import annotations
 
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from kernel.catalog.builtin import builtin_packages
@@ -74,9 +74,10 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
     builtin = {b.manifest().name: b for b in builtin_packages(app_root / "packages")}
     focus = row.get("resource_id")
     packages, uploaded, permissions = _packages(store, user, by_package, builtin, focus, state_root)
+    _add_resourceless(store, row["client_instance_id"], builtin, state_root, packages, uploaded)
     if not packages and GOOGLE in builtin:
         packages.append(_engineered(builtin[GOOGLE], ()))  # nothing to open yet: setup and help still work
-    in_scope = [r for package in packages if package.wiki_folder for r in by_package.get(package.name, [])]
+    in_scope = [r for package in packages if package.needs_resources for r in by_package.get(package.name, [])]
     google_id = _google_account(by_package.get(GOOGLE, []), focus)
     folders = {wiki_folder(r.external_id, r.id): r.name for r in in_scope}
     return Scope(packages, uploaded, folders, google_id, permissions.get(google_id) or permissions.get(focus) or "read")
@@ -120,11 +121,29 @@ def _engineered(package, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
 
 def _plugin(manifest, package_dir: Path, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
     """A plugin run through `./bob run`, built in or uploaded."""
-    if not manifest.wiki_folder:
-        scoped = tuple(replace(r, folder="") for r in scoped)
     return ScopePackage(manifest.name, manifest.use_when, package_dir, False, scoped, version=str(manifest.version),
                         produces=manifest.produces, knowledge=manifest.knowledge, accepts=manifest.accepts,
-                        secrets=tuple(manifest.secrets), wiki_folder=manifest.wiki_folder)
+                        secrets=tuple(manifest.secrets), needs_resources=manifest.resources)
+
+
+def _add_resourceless(store, client: str, builtin: dict, state_root: Path, packages: list[ScopePackage],
+                      uploaded: dict[str, dict[str, object]]) -> None:
+    """Plugins that need no data (package.yaml `resources: false`) are in every chat of a client that
+    switched them on. Their runs keep their files in one folder per client."""
+    registry = PackageRegistry(store, state_root / "packages")
+    for name in sorted(res.enabled_packages(store, client)):
+        if name in BUILT_IN_CHAT or any(package.name == name for package in packages):
+            continue
+        live = None if name in builtin else registry.live(name)
+        manifest = builtin[name].manifest() if name in builtin else live.manifest() if live else None
+        if not manifest or manifest.resources:
+            continue
+        folder = builtin[name].folder if name in builtin else registry.package_dir(live.id)
+        packages.append(_plugin(manifest, folder, ()))
+        python = sys.executable if name in builtin else str(live.environment.get("python") or "")
+        uploaded[name] = {"home": str(folder if name in builtin else registry.home(live.id)), "python": python,
+                          "resources": {name: str(state_root / "plugins" / client / name)},
+                          **({"package_dir": str(folder), "manifest": str(folder / "package.yaml")} if name in builtin else {})}
 
 
 def _builtin_entry(folder: Path, items: list[res.Resource], state_root: Path) -> dict[str, object]:
@@ -151,9 +170,9 @@ def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], 
             "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
 
 
-def folderless_plugins(store, state_root: Path) -> set[str]:
-    """Plugins whose resources only grant access (package.yaml `wiki_folder: false`)."""
-    return {name for name, manifest in plugin_manifests(store, state_root).items() if not manifest.wiki_folder}
+def resourceless_plugins(store, state_root: Path) -> set[str]:
+    """Plugins that need no data (package.yaml `resources: false`); they have no resources or wiki folders."""
+    return {name for name, manifest in plugin_manifests(store, state_root).items() if not manifest.resources}
 
 
 def connections(store, secrets, client_instance_id: str, scope: Scope) -> dict[str, dict[str, str]]:

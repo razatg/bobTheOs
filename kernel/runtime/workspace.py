@@ -43,7 +43,7 @@ class ScopePackage:
     knowledge: tuple = ()                # KnowledgeSpec: pages it brings for Bob's memory
     accepts: tuple[str, ...] = ()        # files from other plugins it takes (kernel.handoff)
     secrets: tuple[str, ...] = ()        # set per client by the Admin; never shown to Bob
-    wiki_folder: bool = True             # False: its resources only grant access
+    needs_resources: bool = True         # False: needs no data; everyone in the client may use it
 
 
 def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: Path, kernel_skills: Path) -> Path:
@@ -75,12 +75,14 @@ def agents_text(packages: list[ScopePackage]) -> str:
         how = "`./bob <command>`" if package.engineered else f"`./bob run {package.name} <command>`"
         text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
         text += _exchange(package)
+        if not package.needs_resources:
+            text += ("It needs no resources: everyone in this client can use it. Its work is saved with what it "
+                     "was made for (pass `--for <resource>` when that is not clear from the files it was given).\n\n")
+            continue
         text += "Resources:\n"
         for resource in package.resources:
             focus = " — **focus of this chat**" if resource.focus else ""
-            where = f"wiki folder `wiki/{resource.folder}/`" if package.wiki_folder else \
-                "no wiki folder (its work is saved with what it was made for)"
-            text += f"- {resource.name}: {where}, permission {resource.permission}{focus}\n"
+            text += f"- {resource.name}: wiki folder `wiki/{resource.folder}/`, permission {resource.permission}{focus}\n"
         if not package.engineered and len(package.resources) > 1:
             text += f"\nName the resource with `--resource \"<name>\"` when running `{package.name}` commands.\n"
         text += "\n"
