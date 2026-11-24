@@ -13,7 +13,7 @@ MAX_FILES = 2_000              # files we keep or offer as inputs
 MAX_TOTAL_BYTES = 300 * 1024 * 1024
 IGNORED_SEGMENTS = {"__MACOSX", ".venv", "venv", "__pycache__", ".git", "node_modules", ".pytest_cache"}
 KEPT_TOP_FILES = {"package.yaml", "AGENTS.md", "README.md"}
-KEPT_DIRS = {"skills", "tools", "tests"}
+KEPT_DIRS = {"skills", "tools", "tests", "knowledge"}
 DATA_SUFFIXES = {".csv", ".tsv", ".json", ".xlsx", ".xls", ".parquet", ".txt"}
 OUTPUT_DATA_DIRS = {"processed", "output", "outputs", "cache", "tmp"}
 

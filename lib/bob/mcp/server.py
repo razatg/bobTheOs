@@ -22,6 +22,8 @@ from packages.google_ads.tools.performance.adhoc_data import prepare_dataset, pu
 from packages.google_ads.tools.performance.exploration import materialize_sources, verify_exploration
 from kernel.dates import resolve_period_dates
 from kernel.errors import CommandError
+from kernel.memory import store as memory
+from lib.bob.mcp.tools import BOB_TOOLS
 from server.schedule_tools import with_schedule_tools
 
 
@@ -55,6 +57,7 @@ server = BobToolServer(
         "bob_resolve_dates and the scheduling tools are Bob's own. The data catalogue, prepare, analyze, "
         "exploration, publish and decision tools work on Google Ads data for the Google Ads account in "
         "scope; use them only for Google Ads questions, and use a plugin's own commands for its data. "
+        "Save to the client wiki only with bob_memory_save, and only after the user agrees. "
         "Use the scheduling tools only for Bob JTBD jobs in the authenticated Chat. Never create an "
         "external Codex, ChatGPT, Page, Space, or operating-system automation."
     ),
@@ -232,6 +235,21 @@ def bob_record_decision(decision: dict[str, object], result_handles: list[str]) 
                                       "method": method}, allow_nan=False))
         evidence.append({"source": str(target.relative_to(STATE_ROOT)), "operation": method})
     return record(STATE_ROOT, account, dict(decision, evidence=evidence))
+
+
+@server.tool(name="bob_memory_save", structured_output=True)
+def bob_memory_save(kind: str, title: str, body: str, period: str = "", resource: str = "",
+                    files: list[str] | None = None) -> dict[str, object]:
+    """Save a page to the client wiki (Bob's memory). Call only after the user agreed to save.
+
+    kind: analysis | proposal | review | creative | report (work) or about | metric | client | brand
+    (knowledge). Bob's kernel decides where it goes from what this turn ran, and writes where its
+    numbers came from; give no path. body is Markdown. period: the data period, e.g. 2025-08-01..2025-11-30.
+    resource: only for kind about, the resource it describes. files: workspace files to attach
+    (e.g. a CSV or the images of a creative). Saving the same title again replaces the page and keeps
+    the old one in its history."""
+    return memory.save_from_turn(kind, title, body, period=period, resource=resource, files=files or [],
+                                 tool_plugins=BOB_TOOLS)
 
 
 @server.tool(name="bob_schedule_list", structured_output=True)

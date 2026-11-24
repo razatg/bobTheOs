@@ -12,7 +12,7 @@ from pathlib import Path
 from kernel.catalog.builtin import builtin_packages
 from kernel.catalog.registry import PackageRegistry
 from kernel.identity import resources as res
-from kernel.memory.wiki import wiki_folder
+from kernel.memory.wiki import Page, Provenance, Source, wiki_folder
 from kernel.runtime.cli import ENV_PACKAGES, write_packages_file
 from kernel.runtime.run import default_sandbox
 from kernel.runtime.workspace import ScopePackage, ScopeResource
@@ -91,7 +91,10 @@ def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: d
             continue
         live = registry.live(name)
         if live:
-            packages.append(ScopePackage(name, live.manifest().use_when, registry.package_dir(live.id), False, scoped))
+            manifest = live.manifest()
+            packages.append(ScopePackage(name, manifest.use_when, registry.package_dir(live.id), False, scoped,
+                                         version=str(manifest.version), produces=manifest.produces,
+                                         knowledge=manifest.knowledge))
             uploaded[name] = _uploaded_entry(registry, live, items, state_root)
     return packages, uploaded, permissions
 
@@ -106,12 +109,36 @@ def _google_account(accounts: list[res.Resource], focus: str | None) -> str | No
 def _engineered(package, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
     manifest = package.manifest()
     return ScopePackage(manifest.name, manifest.use_when, package.folder, True, scoped,
-                        HOSTED_SKIPPED_SKILLS.get(manifest.name, frozenset()))
+                        HOSTED_SKIPPED_SKILLS.get(manifest.name, frozenset()), str(manifest.version),
+                        manifest.produces, manifest.knowledge)
 
 
 def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], state_root: Path) -> dict[str, object]:
     return {"home": str(registry.home(live.id)), "python": str(live.environment.get("python") or ""),
             "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
+
+
+def writable_wiki_folders(scope: Scope) -> list[str]:
+    """Folders Bob's built-in Google Ads commands write into this turn: its accounts in scope."""
+    return [r.folder for package in scope.packages if package.name == GOOGLE for r in package.resources]
+
+
+def declared_knowledge(scope: Scope) -> list[tuple[Page, Provenance]]:
+    """Pages the plugins in scope bring for Bob's memory (their package.yaml `knowledge`). Bob's kernel
+    files them like any other page; an About page goes to each of the plugin's resources."""
+    found = []
+    for package in scope.packages:
+        for spec in package.knowledge:
+            source = package.package_dir / spec.file
+            if not source.is_file() or source.is_symlink():
+                continue
+            body, origin = source.read_text(errors="replace"), f"plugin knowledge: {package.name} v{package.version}"
+            if spec.kind == "about":
+                found += [(Page("about", spec.title, body), Provenance(sources=(Source(r.folder, r.name, package.name, package.version),),
+                                                                        origin=origin)) for r in package.resources]
+            else:
+                found.append((Page(spec.kind, spec.title, body), Provenance(origin=origin)))
+    return found
 
 
 def scope_environment(scope: Scope, state_dir: Path) -> dict[str, str]:

@@ -9,6 +9,7 @@ writes: bid-budget, creative-copy, static-banners
 connection: google-ads-oauth
 python: [garf-executors, garf-google-ads, google-ads]
 proposals: [bid-budget, creative-copy, static-banners]
+produces: [analysis, proposal, review, creative, report]
 inputs: []
 commands:
   brief: bob brief

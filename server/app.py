@@ -323,7 +323,7 @@ from server.packages_api import router as packages_router
 from server.brains import router as brains_router
 from server import package_chat
 from server import brains
-from kernel.memory.wiki import SHARED as WIKI_SHARED, build_view as build_wiki_view, client_wiki, page_tags as wiki_page_tags, save_view as save_wiki_view, wiki_folder
+from kernel.memory.wiki import KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
 from packages.google_ads.ledger import POST_KINDS as GOOGLE_POST_KINDS
@@ -1632,8 +1632,13 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     state_root = workspace.parent/'state'
                     state_root.mkdir(parents=True, exist_ok=True)
                 prepare_workspace(workspace, scope.packages, ROOT, ROOT/'skills')
-                wiki_view = (state_root/'wiki', client_wiki(STATE_ROOT,row['client_instance_id']))
-                build_wiki_view(*wiki_view, scope.folders)
+                wiki_names = client_folder_names(s,row['client_instance_id'])
+                client_wiki_root = client_wiki(STATE_ROOT,row['client_instance_id'])
+                for page, origin in package_chat.declared_knowledge(scope):
+                    ensure_wiki_page(client_wiki_root, page, origin, wiki_names)
+                wiki_view = (state_root/'wiki', client_wiki_root)
+                # Bob reads the whole client wiki; only Google Ads' own commands write, into their accounts' folders.
+                build_wiki_view(*wiki_view, package_chat.writable_wiki_folders(scope), wiki_names)
                 _safe_link(workspace/'wiki', wiki_view[0])
                 google_job = scope.has_google and not schedule_action
                 chat_media_root=workspace/'.chat-media'
@@ -1663,6 +1668,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                     ensure_account_kt(row['client_instance_id'], selected_account['customer_id'])
                     environment['BOB_SELECTED_CUSTOMER_ID'] = selected_account['customer_id']
                     environment['BOB_SCHEDULE_RESOURCE_ID'] = selected_account['id']
+                    # Pages Bob saves after Google Ads commands draw on this account (kernel.memory.provenance).
+                    environment['BOB_ENGINEERED_SOURCES'] = json.dumps({package_chat.GOOGLE: selected_account['id']})
                 row=thread_on_client_brain(s,row)
                 brain=row['agent_backend']
                 s.run('UPDATE jobs SET brain=?,model=? WHERE id=?',(brain,brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),jid))
@@ -1767,8 +1774,6 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
             finally:
                 # The Google Ads config lives only while its job runs.
                 shutil.rmtree(job_secret_dir, ignore_errors=True)
-                if wiki_view:
-                    save_wiki_view(*wiki_view)
 @app.get('/api/jobs/{jid}')
 async def job(jid: str, request: Request):
     user=await current_user(request); row=request.app.state.store.one('SELECT j.*,c.user_id FROM jobs j JOIN conversations c ON c.id=j.conversation_id WHERE j.id=? AND c.user_id=?',(jid,user['id']));
@@ -1819,8 +1824,12 @@ async def scheduler_health(request: Request):
     return request.app.state.scheduler.health()
 
 def wiki_root(client_instance_id: str) -> Path:
-    """The client's wiki (kernel.memory.wiki); conversations see a filtered view of it."""
+    """The client's wiki (kernel.memory.wiki): everyone in the client reads all of it."""
     return client_wiki(STATE_ROOT, client_instance_id)
+
+def client_folder_names(store, client_instance_id: str) -> dict[str, str]:
+    """Every resource folder of the client's wiki -> the resource's name."""
+    return {wiki_folder(r.external_id, r.id): r.name for r in package_chat.res.list_resources(store, client_instance_id) if r.is_active}
 
 def account_kt_path(client_instance_id, customer_id):
     digits = ''.join(ch for ch in str(customer_id) if ch.isdigit())
@@ -1902,21 +1911,13 @@ def artifact_accounts(store, user, conversation_id=None):
             'SELECT 1 FROM conversations WHERE id=? AND user_id=? AND client_instance_id=?',
             (conversation_id, user['id'], client['client_instance_id'])):
         raise HTTPException(404, 'conversation not found')
-    # A conversation sees every resource the user may open, so its artifacts do too.
-    resources = package_chat.res.permitted_resources(store, user['id'], user['role'], client['client_instance_id'])
-    folders = [{'id': r.id, 'account_name': r.name, 'customer_id': wiki_folder(r.external_id, r.id),
-                'client_instance_id': client['client_instance_id']} for r in resources]
-    if folders:
-        folders.append({'id': 'shared', 'account_name': 'Shared', 'customer_id': WIKI_SHARED,
-                        'client_instance_id': client['client_instance_id']})
+    # The client wiki is the client's shared memory: everyone in the client reads all of it.
+    cid = client['client_instance_id']
+    folders = [{'id': folder, 'account_name': label, 'customer_id': folder, 'client_instance_id': cid}
+               for folder, label in WIKI_KERNEL_FOLDERS.items()]
+    folders += [{'id': folder, 'account_name': name, 'customer_id': folder, 'client_instance_id': cid}
+                for folder, name in client_folder_names(store, cid).items()]
     return folders
-
-def shared_page_visible(path: Path, accounts) -> bool:
-    """A shared page shows only to users who may open every resource it is tagged with."""
-    if path.suffix.lower() != '.md':
-        return False
-    tags = wiki_page_tags(path.read_text(errors='replace'))
-    return bool(tags) and set(tags) <= {a['customer_id'] for a in accounts}
 
 def artifact_title(path: Path):
     if path.suffix.lower() == '.md':
@@ -1934,8 +1935,10 @@ def artifact_title(path: Path):
 
 def visible_artifact_path(path: Path) -> bool:
     parts=path.parts; suffix=path.suffix.lower()
-    if suffix not in ARTIFACT_SUFFIXES:
-        return False
+    if suffix not in ARTIFACT_SUFFIXES or any(part.startswith('.') for part in parts):
+        return False  # page history (.history) and hidden files stay out of view
+    if any(part.endswith('.files') for part in parts[:-1]):
+        return True   # files attached to a saved page (kernel.memory.wiki), reachable from it
     if suffix in {'.png','.jpg','.jpeg','.webp'}:
         # Expose only generated run outputs and dated, account-scoped design
         # evidence. Keep arbitrary images elsewhere in the wiki private.
@@ -1968,7 +1971,7 @@ def visible_artifact_path(path: Path) -> bool:
 
 def listed_artifact_path(path: Path) -> bool:
     """Keep creative media reachable from its run page without flooding navigation."""
-    if not visible_artifact_path(path):
+    if not visible_artifact_path(path) or any(part.endswith('.files') for part in path.parts[:-1]):
         return False
     if 'creative-runs' not in path.parts:
         return True
@@ -2005,8 +2008,6 @@ def permitted_artifact(store, user, path: str):
     target = safe_wiki_path(account['client_instance_id'], normalized)
     if target.is_symlink() or not visible_artifact_path(Path(normalized)) or not target.is_file():
         raise HTTPException(404, 'artifact not found')
-    if account['customer_id'] == WIKI_SHARED and not shared_page_visible(target, accounts):
-        raise HTTPException(404, 'artifact not found')
     return target, account
 
 def user_facing_artifact_markdown(path: Path) -> str:
@@ -2037,8 +2038,6 @@ async def artifact_index(request: Request):
                 continue
             resolved = path.resolve()
             if account_root.resolve() not in resolved.parents:
-                continue
-            if account['customer_id'] == WIKI_SHARED and not shared_page_visible(path, accounts):
                 continue
             relative = str(path.relative_to(root))
             results.append({
@@ -2106,7 +2105,7 @@ async def wiki_index(request: Request):
     allowed={account['customer_id'] for account in accounts}
     return [{'path':str(p.relative_to(root)),'updated_at':p.stat().st_mtime}
             for p in root.rglob('*.md') if p.is_file() and not p.is_symlink() and p.relative_to(root).parts[0] in allowed
-            and (p.relative_to(root).parts[0]!=WIKI_SHARED or shared_page_visible(p,accounts))]
+            and visible_artifact_path(p.relative_to(root))]
 @app.get('/api/wiki/{path:path}')
 async def wiki_page(path: str, request: Request):
     user=await current_user(request); target,_=permitted_artifact(request.app.state.store,user,path)

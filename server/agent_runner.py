@@ -106,25 +106,7 @@ def schedule_tool_marker(event):
         return None
     return str(tool_name)
 
-# Every tool on Bob's one MCP server, with the package it belongs to (None: Bob's own, always offered).
-# A turn offers only the tools of packages in its conversation's scope; the code stays in one place.
-BOB_TOOLS = {
-    'bob_resolve_dates': None,
-    'bob_data_catalog': 'google-ads',
-    'bob_prepare_data': 'google-ads',
-    'bob_analyze': 'google-ads',
-    'bob_materialize_exploration': 'google-ads',
-    'bob_verify_exploration': 'google-ads',
-    'bob_publish_result': 'google-ads',
-    'bob_record_decision': 'google-ads',
-    'bob_schedule_list': None,
-    'bob_schedule_create': None,
-    'bob_schedule_update': None,
-    'bob_schedule_pause': None,
-    'bob_schedule_resume': None,
-    'bob_schedule_run_now': None,
-    'bob_schedule_delete': None,
-}
+from lib.bob.mcp.tools import BOB_TOOLS  # every tool on Bob's one MCP server, with its plugin
 SCOPE_PACKAGES_KEY = 'BOB_SCOPE_PACKAGES'
 
 
@@ -154,6 +136,9 @@ def bob_mcp_server(environment, schedule_action: str | None = None):
         'BOB_SCHEDULE_USER_ID',
         'BOB_SCHEDULE_CONVERSATION_ID',
         'BOB_HOST_JOB_ID',
+        'BOB_SHARED_STATE_ROOT',
+        'BOB_PACKAGES_FILE',
+        'BOB_ENGINEERED_SOURCES',
     )
     python = str(Path(sys.executable))
     child_args = ['-i', f'PATH={Path(python).parent}:/usr/local/bin:/usr/bin:/bin', 'PYTHONUNBUFFERED=1',
@@ -192,6 +177,7 @@ TOOL_ACTIVITY = {
     'bob_prepare_data': 'preparing data', 'bob_analyze': 'running an analysis',
     'bob_materialize_exploration': 'setting up an exploration', 'bob_verify_exploration': 'checking an exploration',
     'bob_publish_result': 'saving a result', 'bob_record_decision': 'recording a decision',
+    'bob_memory_save': 'saving to the wiki',
 }
 
 def activity_label(item):
@@ -204,6 +190,25 @@ def activity_label(item):
             return 'running ./bob '+' '.join(filter(None,(item['subcommand'],item.get('action'))))
         return 'running a command'
     return None
+
+_RUN_COMMAND = re.compile(r'(?:^|\s)(?:\./)?bob\s+run\s+[a-z0-9-]+\s+([a-z][a-z0-9-]*)', re.I)
+_RUN_RESOURCE = re.compile(r'--resource(?:=|\s+)(?:"([^"]{1,120})"|\'([^\']{1,120})\'|([^\s"\']{1,120}))')
+
+
+def bob_command_fields(command, match):
+    """Which Bob command ran; for `./bob run`, also the plugin command and resource (for provenance)."""
+    fields = {'tool': 'bob', 'subcommand': match.group(1).lower()}
+    if fields['subcommand'] in {'decision', 'run'} and match.group(2):
+        fields['action'] = match.group(2).lower()
+    if fields['subcommand'] == 'run':
+        name = _RUN_COMMAND.search(command)
+        if name:
+            fields['command_name'] = name.group(1).lower()
+        resource = _RUN_RESOURCE.search(command)
+        if resource:
+            fields['resource'] = bounded_text(next(group for group in resource.groups() if group), 120)
+    return fields
+
 
 def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
     """Project raw Codex JSONL into a small, secret-safe diagnostic event."""
@@ -237,10 +242,7 @@ def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
                 command = str(item.get('command') or '')
                 match = re.search(r'(?:^|\s)(?:\./)?bob\s+([a-z0-9][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?', command, re.I)
                 if match:
-                    compact['item']['tool'] = 'bob'
-                    compact['item']['subcommand'] = match.group(1).lower()
-                    if match.group(1).lower() in {'decision', 'run'} and match.group(2):
-                        compact['item']['action'] = match.group(2).lower()
+                    compact['item'].update(bob_command_fields(command, match))
             elif item_type in {'mcp_tool_call', 'mcp_call'}:
                 compact['item']['server'] = bounded_text(item.get('server') or item.get('server_name'), 64)
                 compact['item']['tool'] = bounded_text(item.get('tool') or item.get('tool_name') or item.get('name'), 128)

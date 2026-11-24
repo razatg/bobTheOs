@@ -1,0 +1,139 @@
+"""Where a turn's numbers came from, read from the job's own record (not from what the brain says).
+
+Bob's server records every completed command and tool call of a job in `job_events`. A page saved
+during the turn draws on:
+  - each uploaded plugin run with `./bob run <plugin> ... [--resource NAME]` (the named resource, or
+    the plugin's only resource in the conversation);
+  - for a built-in plugin (`./bob <command>`, or one of its tools on Bob's tool server), the resource
+    it works on this turn, which the server names in BOB_ENGINEERED_SOURCES ({plugin: resource id}).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+from kernel.memory.wiki import Provenance, Source, wiki_folder
+
+KERNEL_SUBCOMMANDS = {"run", "ledger"}
+
+
+def job_provenance(environment: dict[str, str] | None = None,
+                   tool_plugins: dict[str, str | None] | None = None) -> tuple[Provenance, dict[str, str]]:
+    """The provenance of the current job and the client's folder names (folder -> resource name)."""
+    env = environment if environment is not None else dict(os.environ)
+    db_path, client = env.get("BOB_METADATA_DB", ""), env.get("BOB_CLIENT_INSTANCE_ID", "")
+    if not db_path or not client:
+        return Provenance(), {}
+    with sqlite3.connect(db_path) as db:
+        db.row_factory = sqlite3.Row
+        names = {wiki_folder(row["external_id"] or "", row["id"]): row["name"] for row in
+                 db.execute("SELECT id,name,external_id FROM resources WHERE client_instance_id=? AND is_active=1", (client,))}
+        steps = _steps(db, env.get("BOB_HOST_JOB_ID", ""))
+        sources = _sources(db, client, steps, env, tool_plugins or {})
+        return Provenance(sources=tuple(sources), method=tuple(_method(steps)), thread=_thread(db, env),
+                          saved_by=_user(db, env.get("BOB_SCHEDULE_USER_ID", ""))), names
+
+
+def _steps(db: sqlite3.Connection, job_id: str) -> list[dict]:
+    steps = []
+    for (payload,) in db.execute("SELECT payload FROM job_events WHERE job_id=? AND event_type='agent' ORDER BY event_id", (job_id,)):
+        try:
+            event = json.loads(payload)
+        except (TypeError, ValueError):
+            continue
+        item = event.get("item") or {}
+        if event.get("type") == "item.completed" and item.get("exit_code") in (None, 0) and item.get("status") != "failed":
+            steps.append(item)
+    return steps
+
+
+def _sources(db: sqlite3.Connection, client: str, steps: list[dict], env: dict[str, str],
+             tool_plugins: dict[str, str | None]) -> list[Source]:
+    uploaded, engineered = _uploaded_resources(env), _engineered_sources(env)
+    found: dict[str, Source] = {}
+    for item in steps:
+        for source in _step_sources(db, client, item, uploaded, engineered, tool_plugins):
+            found[source.folder] = source
+    return sorted(found.values(), key=lambda source: source.folder)
+
+
+def _step_sources(db, client: str, item: dict, uploaded: dict[str, list[str]], engineered: dict[str, str],
+                  tool_plugins: dict[str, str | None]) -> list[Source]:
+    if item.get("tool") == "bob" and item.get("subcommand") == "run" and item.get("action"):
+        return _run_sources(db, client, item, uploaded)
+    if item.get("tool") == "bob" and item.get("subcommand") not in KERNEL_SUBCOMMANDS:
+        plugins = list(engineered)   # a built-in plugin's ./bob command
+    elif item.get("type") in {"mcp_tool_call", "mcp_call"} and tool_plugins.get(item.get("tool")):
+        plugins = [tool_plugins[item["tool"]]]
+    else:
+        return []
+    sources = [_id_source(db, client, plugin, engineered[plugin]) for plugin in plugins if plugin in engineered]
+    return [source for source in sources if source]
+
+
+def _run_sources(db, client: str, item: dict, uploaded: dict[str, list[str]]) -> list[Source]:
+    """`./bob run <plugin> ...`: the named resource, or the plugin's only one in the conversation."""
+    names = uploaded.get(item["action"], [])
+    name = item.get("resource") or (names[0] if len(names) == 1 else "")
+    source = _named_source(db, client, item["action"], name) if name else None
+    return [source] if source else []
+
+
+def _engineered_sources(env: dict[str, str]) -> dict[str, str]:
+    try:
+        value = json.loads(env.get("BOB_ENGINEERED_SOURCES") or "{}")
+    except ValueError:
+        return {}
+    return {str(k): str(v) for k, v in value.items() if v} if isinstance(value, dict) else {}
+
+
+def _uploaded_resources(env: dict[str, str]) -> dict[str, list[str]]:
+    try:
+        packages = json.loads(Path(env.get("BOB_PACKAGES_FILE", "")).read_text())
+    except (OSError, ValueError):
+        return {}
+    return {name: list((entry or {}).get("resources") or {}) for name, entry in packages.items()}
+
+
+def _named_source(db: sqlite3.Connection, client: str, plugin: str, name: str) -> Source | None:
+    row = db.execute("SELECT id,name,external_id FROM resources WHERE client_instance_id=? AND package_name=? AND name=?",
+                     (client, plugin, name)).fetchone()
+    if not row:
+        return None
+    version = db.execute("SELECT version FROM packages WHERE name=? AND status='live' ORDER BY version DESC LIMIT 1",
+                         (plugin,)).fetchone()
+    return Source(wiki_folder(row["external_id"] or "", row["id"]), row["name"], plugin, str(version[0]) if version else "")
+
+
+def _id_source(db: sqlite3.Connection, client: str, plugin: str, resource_id: str) -> Source | None:
+    row = db.execute("SELECT id,name,external_id FROM resources WHERE client_instance_id=? AND package_name=? AND id=?",
+                     (client, plugin, resource_id)).fetchone()
+    return Source(wiki_folder(row["external_id"] or "", row["id"]), row["name"], plugin) if row else None
+
+
+def _method(steps: list[dict]) -> list[str]:
+    seen: list[str] = []
+    for item in steps:
+        if item.get("tool") == "bob" and item.get("subcommand"):
+            step = " ".join(filter(None, ("./bob", item["subcommand"], item.get("action"), item.get("command_name"))))
+        elif item.get("type") in {"mcp_tool_call", "mcp_call"} and item.get("tool") and item["tool"] != "bob_memory_save":
+            step = item["tool"]
+        else:
+            continue
+        if step not in seen:
+            seen.append(step)
+    return seen
+
+
+def _thread(db: sqlite3.Connection, env: dict[str, str]) -> str:
+    cid = env.get("BOB_SCHEDULE_CONVERSATION_ID", "")
+    row = db.execute("SELECT title FROM conversations WHERE id=?", (cid,)).fetchone() if cid else None
+    return f"{row[0]} ({cid})" if row else cid
+
+
+def _user(db: sqlite3.Connection, user_id: str) -> str:
+    row = db.execute("SELECT email_or_identifier FROM users WHERE id=?", (user_id,)).fetchone() if user_id else None
+    return row[0] if row else ""

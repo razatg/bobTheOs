@@ -8,7 +8,6 @@ caller. It never holds credentials.
 
 from __future__ import annotations
 
-import re
 import shlex
 import shutil
 from dataclasses import dataclass, field
@@ -38,6 +37,9 @@ class ScopePackage:
     engineered: bool     # True: `./bob <command>`; False: `./bob run <name> <command>`
     resources: tuple[ScopeResource, ...]
     skip_skills: frozenset[str] = field(default_factory=frozenset)
+    version: str = ""
+    produces: tuple[str, ...] = ()       # kinds of work it makes (analysis, creative, ...)
+    knowledge: tuple = ()                # KnowledgeSpec: pages it brings for Bob's memory
 
 
 def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: Path, kernel_skills: Path) -> Path:
@@ -67,7 +69,10 @@ def agents_text(packages: list[ScopePackage]) -> str:
         text += "No plugin resources are available to this user yet. Say so and suggest asking the Admin.\n"
     for package in packages:
         how = "`./bob <command>`" if package.engineered else f"`./bob run {package.name} <command>`"
-        text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\nResources:\n"
+        text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
+        if package.produces:
+            text += f"Its work is saved as: {', '.join(package.produces)}.\n\n"
+        text += "Resources:\n"
         for resource in package.resources:
             focus = " — **focus of this chat**" if resource.focus else ""
             text += f"- {resource.name}: wiki folder `wiki/{resource.folder}/`, permission {resource.permission}{focus}\n"
@@ -79,7 +84,7 @@ def agents_text(packages: list[ScopePackage]) -> str:
         if rules.exists():
             text += (f"## Rules of plugin `{package.name}`\n\nThey apply to its subject matter; where they conflict "
                      "with Bob's rules above, Bob's rules win. Where they name scripts, use the plugin's commands "
-                     "above instead.\n\n" + _demote_headings(_plugin_rules(package, rules)) + "\n")
+                     "above instead.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
     return text
 
 
@@ -106,34 +111,6 @@ def _copy_skills(workspace: Path, packages: list[ScopePackage], kernel_skills: P
         for folder in [target, *(p for p in target.rglob("*") if p.is_dir())]:
             folder.chmod(0o755)  # uploaded packages are read-only; the workspace copy is not
         (target / "INDEX.md").write_text(skill_index(target))
-
-
-MEMORY_HEADING = re.compile(r"\b(?:wiki|memory|memories|sav(?:e|es|ing))\b", re.I)
-MEMORY_LINE = re.compile(r"wiki|memory artifact|Index\.md", re.I)
-
-
-def _plugin_rules(package: ScopePackage, rules: Path) -> str:
-    """An uploaded plugin's AGENTS.md without its own memory rules: what is saved, where and how is
-    Bob's (the client wiki), never a plugin's. Bob's built-in plugins are part of Bob and keep theirs."""
-    text = rules.read_text(errors="replace")
-    return text if package.engineered else without_memory_rules(text)
-
-
-def without_memory_rules(text: str) -> str:
-    kept, skip_level, fenced = [], 0, False
-    for line in text.splitlines():
-        if line.lstrip().startswith("```"):
-            fenced = not fenced
-        heading = None if fenced else re.match(r"(#{1,6})\s+(.*)", line)
-        if heading:
-            level = len(heading.group(1))
-            if skip_level and level > skip_level:
-                continue
-            skip_level = level if MEMORY_HEADING.search(heading.group(2)) else 0
-        if skip_level or MEMORY_LINE.search(line):
-            continue
-        kept.append(line)
-    return "\n".join(kept) + "\n"
 
 
 def _demote_headings(text: str) -> str:

@@ -14,8 +14,11 @@ COMMAND_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 ALLOWED_TOP_LEVEL = {
     "name", "version", "owner", "use_when", "writes", "python", "inputs", "commands",
-    "connection", "proposals", "requires",
+    "connection", "proposals", "requires", "produces", "knowledge",
 }
+# What a plugin may add to Bob's memory. Bob's kernel decides where (kernel.memory.wiki).
+WORK_KINDS = ("analysis", "proposal", "review", "creative", "report")
+KNOWLEDGE_KINDS = ("about", "metric", "client", "brand")
 
 
 class ManifestError(ValueError):
@@ -33,6 +36,13 @@ class InputSpec:
 
 
 @dataclass(frozen=True)
+class KnowledgeSpec:
+    file: str     # a Markdown file in the plugin, e.g. knowledge/i2r.md
+    kind: str     # about | metric | client | brand
+    title: str
+
+
+@dataclass(frozen=True)
 class PackageManifest:
     name: str
     version: int
@@ -45,6 +55,8 @@ class PackageManifest:
     connection: str = ""
     proposals: tuple[str, ...] = ()
     requires: tuple[str, ...] = ()
+    produces: tuple[str, ...] = ()
+    knowledge: tuple[KnowledgeSpec, ...] = ()
 
     @property
     def input_names(self) -> set[str]:
@@ -67,6 +79,10 @@ class PackageManifest:
             data["proposals"] = list(self.proposals)
         if self.requires:
             data["requires"] = list(self.requires)
+        if self.produces:
+            data["produces"] = list(self.produces)
+        if self.knowledge:
+            data["knowledge"] = [{"file": k.file, "kind": k.kind, "title": k.title} for k in self.knowledge]
         return data
 
 
@@ -104,6 +120,10 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     python = _names(raw.get("python"), "python", problems)
     proposals = _names(raw.get("proposals"), "proposals", problems)
     requires = _names(raw.get("requires"), "requires", problems)
+    produces = _names(raw.get("produces"), "produces", problems)
+    if set(produces) - set(WORK_KINDS):
+        problems.append(f"produces may list only: {', '.join(WORK_KINDS)}")
+    knowledge = _knowledge(raw.get("knowledge"), problems)
     if problems:
         raise ManifestError(problems)
     return PackageManifest(
@@ -118,7 +138,33 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
         connection=str(raw.get("connection") or "").strip(),
         proposals=proposals,
         requires=requires,
+        produces=produces,
+        knowledge=knowledge,
     )
+
+
+def _knowledge(value: object, problems: list[str]) -> tuple[KnowledgeSpec, ...]:
+    """Pages the plugin brings for Bob's memory: Markdown files under knowledge/."""
+    if value in (None, ""):
+        return ()
+    if not isinstance(value, list):
+        problems.append("knowledge must be a list of files, each with a kind and a title")
+        return ()
+    specs = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            problems.append("every knowledge entry needs file, kind and title")
+            continue
+        file, kind, title = (str(item.get(key) or "").strip() for key in ("file", "kind", "title"))
+        if not file.startswith("knowledge/") or not file.endswith(".md") or ".." in file:
+            problems.append(f"knowledge file '{file}' must be a Markdown file under knowledge/")
+        elif kind not in KNOWLEDGE_KINDS:
+            problems.append(f"knowledge kind for {file} must be one of: {', '.join(KNOWLEDGE_KINDS)}")
+        elif not title and kind != "about":
+            problems.append(f"knowledge file {file} needs a title")
+        else:
+            specs.append(KnowledgeSpec(file, kind, title or "About"))
+    return tuple(specs)
 
 
 def command_placeholders(template: str) -> list[str]:

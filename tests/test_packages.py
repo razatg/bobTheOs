@@ -464,19 +464,6 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn("### Sales guide", agents)
             self.assertTrue(os.access(workspace / "bob", os.X_OK))
 
-    def test_an_uploaded_plugin_brings_no_memory_rules_of_its_own(self):
-        from kernel.runtime.workspace import without_memory_rules
-
-        rules = ("# IRF\n\nRead `data/processed/overall_mom.csv`.\n\n| Ask | Use |\n|---|---|\n"
-                 "| Tier breakdown | `tier_mom.csv` |\n| Save answer to wiki | `tools/save_wiki_analysis.py` |\n\n"
-                 "## Saving User Query Analyses\n\nAsk whether to save.\n\n```bash\n# save it\n"
-                 "python3 tools/save_wiki_analysis.py\n```\n\nLinked from `wiki/Index.md`.\n\n## Answer format\n\nVolumes first.\n")
-        kept = without_memory_rules(rules)
-        for text in ("overall_mom.csv", "Tier breakdown", "## Answer format", "Volumes first."):
-            self.assertIn(text, kept)
-        for text in ("Saving", "save_wiki", "Ask whether to save", "wiki/Index.md"):
-            self.assertNotIn(text, kept)
-
     def test_engineered_leftovers_go_when_no_engineered_package_is_in_scope(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -487,57 +474,6 @@ class WorkspaceTests(unittest.TestCase):
             workspace = self.build(root, [sales])
             for leftover in ("data", ".bob", "garf"):
                 self.assertFalse((workspace / leftover).exists())
-
-
-class ClientWikiTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.wiki = Path(self.tmp.name) / "clients" / "c1" / "wiki"
-        (self.wiki / "1112223333").mkdir(parents=True)
-        (self.wiki / "1112223333" / "KT.md").write_text("# Demand KT\n")
-        (self.wiki / "9998887777").mkdir()
-        (self.wiki / "9998887777" / "secret.md").write_text("# Supply only\n")
-        (self.wiki / "shared").mkdir()
-        (self.wiki / "shared" / "both.md").write_text("---\nresources: [1112223333, irf-india]\n---\n# Both\n")
-        (self.wiki / "shared" / "untagged.md").write_text("# Nobody sees this\n")
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def view(self, folders):
-        view = Path(self.tmp.name) / "view"
-        wiki.build_view(view, self.wiki, folders)
-        return view
-
-    def test_view_shows_only_folders_and_shared_pages_the_user_may_open(self):
-        view = self.view({"1112223333": "Demand", "irf-india": "IRF India"})
-        self.assertTrue((view / "1112223333" / "KT.md").exists())
-        self.assertFalse((view / "9998887777").exists())
-        self.assertTrue((view / "shared" / "both.md").exists())
-        self.assertFalse((view / "shared" / "untagged.md").exists())
-        self.assertIn("IRF India", (view / "Index.md").read_text())
-        narrow = self.view({"irf-india": "IRF India"})
-        self.assertFalse((narrow / "shared" / "both.md").exists())
-        self.assertFalse((narrow / "1112223333").exists())
-
-    def test_saved_shared_pages_are_tagged_with_what_the_user_could_see(self):
-        view = self.view({"1112223333": "Demand", "irf-india": "IRF India"})
-        (view / "shared" / "new.md").write_text("# Conversions fell after install\n")
-        (view / "shared" / "widened.md").write_text("---\nresources: [9998887777]\n---\n# Widened\n")
-        (view / "1112223333" / "note.md").write_text("# Account note\n")
-        (view / "_self-improve").mkdir()
-        (view / "_self-improve" / "signal.md").write_text("x")
-        saved = wiki.save_view(view, self.wiki)
-        self.assertEqual(sorted(saved), ["new.md", "widened.md"])
-        self.assertEqual(wiki.page_tags((self.wiki / "shared" / "new.md").read_text()), ["1112223333", "irf-india"])
-        self.assertEqual(wiki.page_tags((self.wiki / "shared" / "widened.md").read_text()), ["1112223333", "irf-india"])
-        self.assertTrue((self.wiki / "1112223333" / "note.md").exists())
-        self.assertTrue((self.wiki / "_self-improve" / "signal.md").exists())
-        self.assertFalse((self.view({"irf-india": "IRF India"}) / "_self-improve").exists())
-
-    def test_unchanged_pages_are_not_rewritten(self):
-        view = self.view({"1112223333": "Demand", "irf-india": "IRF India"})
-        self.assertEqual(wiki.save_view(view, self.wiki), [])
 
 
 class RunCommandScopeTests(unittest.TestCase):
@@ -689,7 +625,7 @@ class GatewayPackageTests(unittest.TestCase):
             time.sleep(0.01)
         return job
 
-    def test_one_conversation_uses_google_ads_and_an_uploaded_package_with_a_filtered_client_wiki(self):
+    def test_one_conversation_uses_google_ads_and_an_uploaded_package_and_reads_the_whole_client_wiki(self):
         from tests.google_fixtures import add_google_account
         from server.app import wiki_root
 
@@ -741,22 +677,28 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertEqual(environment["BOB_ACCOUNT_PERMISSION"], "read_write")
         self.assertEqual(set(environment["BOB_SCOPE_PACKAGES"].split(",")), {"google-ads", "sales"})
         self.assertIn("sales", json.loads(Path(environment["BOB_PACKAGES_FILE"]).read_text()))
+        self.assertEqual(json.loads(environment["BOB_ENGINEERED_SOURCES"]), {"google-ads": "demand"})
         view = Path(environment["BOB_STATE_ROOT"]) / "wiki"
-        self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["1112223333", "sales-north"])
-        self.assertTrue((view / "shared" / "both.md").exists())
+        # Only the Google Ads account in scope (and Bob's own corners) is writable; the rest is a read-only copy.
+        self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["1112223333", "_self-improve", "action-items"])
+        self.assertTrue((view / "cross" / "both.md").exists())   # the old shared/ folder is now cross/
         self.assertTrue((view / "1112223333" / "KT.md").exists())
+        self.assertFalse(os.access(view / "cross" / "both.md", os.W_OK))
 
-        # Bo can open only the sales resource: no Google package, folder or cross-source page.
+        # Bo can open only the sales resource: no Google package or commands, but he reads the whole client wiki.
         call = chat("bo", "Which region sold the most?", sales["id"])
         workspace = Path(call["workspace"])
         self.assertNotIn("google-ads", (workspace / "AGENTS.md").read_text())
         self.assertNotIn("BOB_GOOGLE_ADS_RUNTIME_CONFIG", call["environment"])
         view = workspace.parent / "state" / "wiki"
-        self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["sales-north"])
-        self.assertFalse((view / "shared" / "both.md").exists())
-        login = self.client.post("/auth/login", json={"identifier": "bo@example.com", "password": "bo-password-123"}).json()
-        self.assertEqual(self.client.get("/api/artifacts/shared/both.md").status_code, 404)
-        self.assertEqual(self.client.get("/api/artifacts/1112223333/KT.md").status_code, 404)
+        self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["_self-improve", "action-items"])
+        self.assertTrue((view / "cross" / "both.md").exists())
+        self.assertTrue((view / "1112223333" / "KT.md").exists())
+        self.client.post("/auth/login", json={"identifier": "bo@example.com", "password": "bo-password-123"})
+        self.assertEqual(self.client.get("/api/artifacts/cross/both.md").status_code, 200)
+        self.assertEqual(self.client.get("/api/artifacts/1112223333/KT.md").status_code, 200)
+        listed = {item["customer_id"] for item in self.client.get("/api/artifacts").json()}
+        self.assertIn("cross", listed)
 
     def test_google_ads_ships_as_a_live_built_in_package_and_its_name_is_reserved(self):
         csrf, client_id = self.admin()

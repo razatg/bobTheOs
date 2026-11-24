@@ -39,10 +39,6 @@ class ResourcePaths:
         return self.root / "data"
 
     @property
-    def wiki(self) -> Path:
-        return self.root / "wiki"
-
-    @property
     def run_log(self) -> Path:
         return self.root / "logs" / "runs.jsonl"
 
