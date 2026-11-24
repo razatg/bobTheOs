@@ -83,7 +83,7 @@ Use this structure unless the specific reference says otherwise:
 
 ## Required checks
 
-Use the brief for current settings, KT rules, data status and evidence. Drill down using registered commands or operations as needed. Respect conversion maturity and avoid unnecessary confirmation for routine technical choices. Ask only when a material business assumption is missing. Do not load the whole wiki or treat a cached answer as a blocker to investigation.
+Use the brief for current settings, the account's About page rules, data status and evidence. Drill down using registered commands or operations as needed. Respect conversion maturity and avoid unnecessary confirmation for routine technical choices. Ask only when a material business assumption is missing. Do not load the whole wiki or treat a cached answer as a blocker to investigation.
 
 ## Wiki Save Rules
 

@@ -682,7 +682,7 @@ class GatewayPackageTests(unittest.TestCase):
         # Only the Google Ads account in scope (and Bob's own corners) is writable; the rest is a read-only copy.
         self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["1112223333", "_self-improve", "action-items"])
         self.assertTrue((view / "cross" / "both.md").exists())   # the old shared/ folder is now cross/
-        self.assertTrue((view / "1112223333" / "KT.md").exists())
+        self.assertTrue((view / "1112223333" / "About.md").exists())
         self.assertFalse(os.access(view / "cross" / "both.md", os.W_OK))
 
         # Bo can open only the sales resource: no Google package or commands, but he reads the whole client wiki.
@@ -693,10 +693,14 @@ class GatewayPackageTests(unittest.TestCase):
         view = workspace.parent / "state" / "wiki"
         self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["_self-improve", "action-items"])
         self.assertTrue((view / "cross" / "both.md").exists())
-        self.assertTrue((view / "1112223333" / "KT.md").exists())
+        self.assertTrue((view / "1112223333" / "About.md").exists())
         self.client.post("/auth/login", json={"identifier": "bo@example.com", "password": "bo-password-123"})
         self.assertEqual(self.client.get("/api/artifacts/cross/both.md").status_code, 200)
-        self.assertEqual(self.client.get("/api/artifacts/1112223333/KT.md").status_code, 200)
+        listed = self.client.get("/api/artifacts").json()
+        self.assertEqual((listed[0]["path"], listed[0]["account_name"]), ("Index.md", "Wiki"))
+        index = self.client.get("/api/artifacts/Index.md").json()
+        self.assertIn("(cross/both.md)", index["content"])
+        self.assertEqual(self.client.get("/api/artifacts/1112223333/About.md").status_code, 200)
         listed = {item["customer_id"] for item in self.client.get("/api/artifacts").json()}
         self.assertIn("cross", listed)
 

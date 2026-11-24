@@ -13,7 +13,7 @@ bounded actions; you investigate and exercise judgement.
   dates. Refresh only missing or stale evidence, or when asked.
 - For a new performance investigation or gaps in a report, use `./bob brief` for the focused account.
   Use `--focus` to bound work and `--offline` when saved data suffices. The brief carries the account's
-  KT (`wiki/<customer ID>/KT.md`) and goals; its account rules are authoritative. Do not load the whole
+  About page (`wiki/<customer ID>/About.md`, Account Info, edited by people) and goals; its account rules are authoritative. Do not load the whole
   wiki.
 - `./bob skills search "<situation>"` finds recipes. Investigations may compose registered analysis
   operations across performance, bids, budgets, creative evidence and change history. Wings It is an

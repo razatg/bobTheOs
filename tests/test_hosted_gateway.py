@@ -453,17 +453,21 @@ class GatewayTests(unittest.TestCase):
         )
         self.assertEqual(reused.status_code,404,reused.text)
 
-    def test_account_knowledge_is_separate_and_editable(self):
+    def test_account_info_is_the_editable_about_page(self):
+        from server.app import ensure_account_info
         csrf=self.bootstrap(); s=self.app.state.store
         client_id=s.one('SELECT id FROM client_instances')['id']
-        add_google_account(s,'%s'%client_id,'account-kt','1234567890','Demand account',active=1)
-        shown=self.client.get('/api/account-knowledge?customer_id=123-456-7890')
+        add_google_account(s,'%s'%client_id,'account-info','1234567890','Demand account',active=1)
+        ensure_account_info(client_id,'123-456-7890','Demand account')
+        shown=self.client.get('/api/artifacts/1234567890/About.md')
         self.assertEqual(shown.status_code,200,shown.text)
-        self.assertIn('specific to this Google Ads account',shown.json()['content'])
-        updated='# Account Knowledge\n\n- FTU means first-time user for this account.\n'
-        saved=self.client.put('/api/account-knowledge',headers={'X-CSRF-Token':csrf},json={'customer_id':'1234567890','content':updated})
+        self.assertTrue(shown.json()['editable'])
+        self.assertTrue(shown.json()['content'].startswith('# Account Info: Demand account'))
+        updated='# Account Info\n\n- FTU means first-time user for this account.\n'
+        saved=self.client.put('/api/artifacts/1234567890/About.md',headers={'X-CSRF-Token':csrf},json={'content':updated})
         self.assertEqual(saved.status_code,200,saved.text)
-        self.assertEqual(self.client.get('/api/account-knowledge?customer_id=1234567890').json()['content'],updated)
+        self.assertEqual(self.client.get('/api/artifacts/1234567890/About.md').json()['content'],updated)
+        self.assertEqual(self.client.get('/api/account-knowledge?customer_id=1234567890').status_code,404)
 
     def test_admin_can_readd_orphaned_user(self):
         csrf=self.bootstrap(); s=self.app.state.store
@@ -1109,7 +1113,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=54', html)
+        self.assertIn('/static/app.js?v=56', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1163,10 +1167,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=54')
+        bundle=self.client.get('/static/app.js?v=56')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=54',shell.text)
+        self.assertIn('/static/app.js?v=56',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 

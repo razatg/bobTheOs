@@ -37,7 +37,7 @@ def search(root: Path, account: str, query: str, *, kind: str = "", since: str =
     with sqlite3.connect(directory / f"{account}.fts.sqlite") as connection:
         connection.row_factory = sqlite3.Row
         connection.execute("CREATE VIRTUAL TABLE IF NOT EXISTS documents USING fts5(path UNINDEXED, kind UNINDEXED, date UNINDEXED, body)")
-        # Refresh on read too: captures manual KT edits and sync, not only CLI writes.
+        # Refresh on read too: captures manual About page edits and sync, not only CLI writes.
         connection.execute("DELETE FROM documents")
         wiki = root / "wiki" / account
         for path in sorted(wiki.rglob("*")):
@@ -56,7 +56,7 @@ def search(root: Path, account: str, query: str, *, kind: str = "", since: str =
                     continue
                 if str(plan.get('customer_id', '')).replace('-', '') != account.replace('-', ''):
                     continue
-            category = "kt" if path.name.casefold() == "kt.md" else "action" if proposal or "action-items" in path.parts else "analysis"
+            category = "about" if path.name.casefold() == "about.md" else "action" if proposal or "action-items" in path.parts else "analysis"
             import datetime as dt
             stamp = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).date().isoformat()
             connection.execute("INSERT INTO documents VALUES (?,?,?,?)",

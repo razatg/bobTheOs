@@ -321,7 +321,7 @@ class EvidenceFlowTests(unittest.TestCase):
             if dataset == 'change_history':
                 raise AnalysisError('missing events')
             return prepared, {'source': str(self.path)}
-        kt = self.root / 'wiki' / self.account / 'KT.md'
+        kt = self.root / 'wiki' / self.account / 'About.md'
         kt.parent.mkdir(parents=True)
         kt.write_text('Account guidance.\n' * 1100)
         with patch('packages.google_ads.tools.brief.selected_account', return_value=(self.account, {'primary_goal': 'installs'})), \

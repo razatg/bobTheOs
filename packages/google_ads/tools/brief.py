@@ -33,8 +33,8 @@ def build_brief(*, focus: str = "all", period: str = "wow", offline: bool = Fals
     result = {"account": account, "goals": profile.get("goals", {}),
               "settings": {key: profile.get(key) for key in ("primary_goal", "cac_ceiling", "bid_budget_change_pct", "bid_budget_cooldown_days")},
               "sections": {}, "next_looks": catalog(), "fetches": 0}
-    kt = core.account_wiki_dir(account) / "KT.md"
-    rules = kt.read_text() if kt.exists() else ""
+    about = core.account_wiki_dir(account) / "About.md"   # the account's info page, edited by people
+    rules = about.read_text() if about.exists() else ""
     result["account_rules"] = rules
     datasets = ["campaign_network_period"]
     if focus in {"all", "bids"}:
@@ -175,7 +175,7 @@ def register_commands(sub):
     lookup = sub.add_parser("search", help="account-scoped text search over knowledge and decisions")
     lookup.add_argument("query")
     lookup.add_argument("--account")
-    lookup.add_argument("--kind", choices=["", "kt", "analysis", "action", "decision"], default="")
+    lookup.add_argument("--kind", choices=["", "about", "analysis", "action", "decision"], default="")
     lookup.add_argument("--since", default="")
     lookup.set_defaults(func=_run)
     skills = sub.add_parser("skills", help="find situational recipes")

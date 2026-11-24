@@ -4,9 +4,9 @@ Layout under `<state>/clients/<client>/wiki/`:
   Index.md        written by the kernel after every save
   client/         the business: goals, glossary, key events; `brand/` and brand-level `creatives/`
   metrics/        one page per metric
-  <resource>/     one folder per resource (an ad account, a dataset): `About.md` (`KT.md` where a
-                  built-in plugin keeps one) and one folder per kind of work aimed at it: analyses/, proposals/, reviews/,
-                  creatives/, reports/ (created by the first page of that kind)
+  <resource>/     one folder per resource (an ad account, a dataset): `About.md`, its info page that
+                  people edit and Bob reads as guidance, and one folder per kind of work aimed at it:
+                  analyses/, proposals/, reviews/, creatives/, reports/ (created by the first page of that kind)
   cross/          work that drew on several resources, with the same kind folders
 
 Everyone in the client may read all of it. Only the kernel writes it: Bob saves through `save_page`
@@ -207,27 +207,39 @@ def front_matter(path: Path) -> dict[str, object]:
 # ---------------------------------------------------------------------------------------------- index
 
 def write_index(wiki: Path, names: dict[str, str]) -> None:
-    """Index.md: every folder, its pages newest first; work across resources is listed under each."""
+    """Index.md: every folder and its pages, newest first; each page once. Work across resources says what it used."""
     migrate(wiki)
-    folders = _folders(wiki, names)
-    cross = [(page, front_matter(page)) for page in _pages(wiki / CROSS)]
     lines = ["# Wiki", "", "Bob's memory for this client, kept by Bob. Everyone in the client can read it.", ""]
-    for folder, label in folders:
+    for folder, label in _folders(wiki, names):
         pages = _pages(wiki / folder)
-        related = [page for page, meta in cross if folder in (meta.get("drew_on") or [])] if folder != CROSS else []
-        if not pages and not related:
+        if not pages:
             continue
         lines += [f"## {label}", ""]
-        lines += [f"- [{_title(page)}]({page.relative_to(wiki).as_posix()})" for page in pages]
-        lines += [f"- [{_title(page)}]({page.relative_to(wiki).as_posix()}) (across resources)" for page in related]
+        lines += [f"- [{_title(page)}]({page.relative_to(wiki).as_posix()}){_used(page, names) if folder == CROSS else ''}"
+                  for page in pages]
         lines.append("")
     if len(lines) == 4:
         lines.append("Nothing saved yet.")
     (wiki / INDEX).write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 
 
+def _used(page: Path, names: dict[str, str]) -> str:
+    folders = front_matter(page).get("drew_on") or []
+    used = [names.get(str(folder), str(folder)) for folder in folders] if isinstance(folders, list) else []
+    return f" · uses {', '.join(used)}" if used else ""
+
+
+LEGACY_ABOUT = "KT.md"
+
+
 def migrate(wiki: Path) -> None:
-    """Older wikis kept work across resources in shared/; it is now cross/."""
+    """Older wikis kept work across resources in shared/ (now cross/) and an account's info in KT.md (now About.md)."""
+    for kt in wiki.glob(f"*/{LEGACY_ABOUT}"):
+        about = kt.with_name(ABOUT)
+        if not kt.is_symlink() and not about.exists():
+            about.write_text(re.sub(r"\A# Account Knowledge\b", "# Account Info", kt.read_text(errors="replace")),
+                             encoding="utf-8")
+            kt.unlink()
     legacy = wiki / LEGACY_SHARED
     if not legacy.is_dir() or legacy.is_symlink():
         return

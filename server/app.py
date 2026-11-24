@@ -257,7 +257,6 @@ class Redeem(BaseModel): code: str; identifier: str; password: str
 class MessageIn(BaseModel):
     content: str
     attachment_ids: list[str] | None = None
-class AccountKnowledgeIn(BaseModel): customer_id: str; content: str
 class ArtifactContentIn(BaseModel): content: str
 class AccountSelectIn(BaseModel): account_id: str  # a resource id
 class BaseUrlIn(BaseModel): base_url: str
@@ -306,7 +305,7 @@ async def lifespan(app):
     for path in (STATE_ROOT / '.bob', STATE_ROOT / 'data', STATE_ROOT / 'garf' / 'outputs' / 'raw', STATE_ROOT / 'wiki', STATE_ROOT / 'logs', STATE_ROOT / 'validation' / 'reports'):
         path.mkdir(parents=True, exist_ok=True)
     for account in app.state.store.all("SELECT client_instance_id, external_id AS customer_id FROM resources WHERE package_name='google-ads' AND is_active=1"):
-        ensure_account_kt(account['client_instance_id'], account['customer_id'])
+        ensure_account_info(account['client_instance_id'], account['customer_id'])
     app.state.runner = AgentRunner(); app.state.locks = {}; app.state.cancel = {}
     app.state.conversation_subscribers = {}
     app.state.job_slots = asyncio.Semaphore(max_concurrent_jobs())
@@ -323,7 +322,7 @@ from server.packages_api import router as packages_router
 from server.brains import router as brains_router
 from server import package_chat
 from server import brains
-from kernel.memory.wiki import KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, wiki_folder
+from kernel.memory.wiki import ABOUT as WIKI_ABOUT, INDEX as WIKI_INDEX, KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, migrate as migrate_wiki, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
 from packages.google_ads.ledger import POST_KINDS as GOOGLE_POST_KINDS
@@ -410,7 +409,6 @@ def schedule_command(value: str) -> str | None:
     return SCHEDULE_COMMANDS.get(command)
 
 def scope_wrapped_prompt(prompt, account_context=None, account_permission='read', google_connected=False, client_instance_id=None, account_customer_id=None, continuity='', schedule_action=None, media_instruction=''):
-    account_kt_path = f"wiki/{account_customer_id}/KT.md" if account_customer_id else 'wiki/<customer_id>/KT.md'
     kt_guidance = "First search for an existing selected-account artifact/report with ./bob search, resolve the requested period and inspect matching report/source dates, coverage and current account rules. Reuse and link matching current work; do not regenerate merely because the user asks again. For a new investigation or missing evidence, use ./bob brief; its account_rules are authoritative. Do not load the whole wiki. Ask when a material account meaning is ambiguous. Respect explicit campaign exclusions.\n\n" if account_customer_id else ''
     schedule_mode = ''
     if schedule_action:
@@ -1665,7 +1663,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 environment.update(package_chat.scope_environment(scope, state_root))
                 selected_account=google_ads.account(s,row['client_instance_id'],scope.google_account_id) if scope.google_account_id else None
                 if selected_account:
-                    ensure_account_kt(row['client_instance_id'], selected_account['customer_id'])
+                    ensure_account_info(row['client_instance_id'], selected_account['customer_id'], selected_account.get('account_name') or '')
                     environment['BOB_SELECTED_CUSTOMER_ID'] = selected_account['customer_id']
                     environment['BOB_SCHEDULE_RESOURCE_ID'] = selected_account['id']
                     # Pages Bob saves after Google Ads commands draw on this account (kernel.memory.provenance).
@@ -1831,20 +1829,26 @@ def client_folder_names(store, client_instance_id: str) -> dict[str, str]:
     """Every resource folder of the client's wiki -> the resource's name."""
     return {wiki_folder(r.external_id, r.id): r.name for r in package_chat.res.list_resources(store, client_instance_id) if r.is_active}
 
-def account_kt_path(client_instance_id, customer_id):
+def default_account_info(name=''):
+    title = f'# Account Info' + (f': {name}' if name else '')
+    return (f'{title}\n\nWhat Bob should know about this account. Anyone in the client can read it; people with access '
+            'to the account can edit it. Bob reads it as a guide before working on the account.\n\n'
+            '## Meanings\n\n- Add an account-specific term or metric meaning here.\n\n'
+            '## Rules\n\n- Add a campaign naming rule or a campaign to leave alone here.\n\n'
+            '## When Bob should ask\n\n- Ask when an unfamiliar term or unclear scope could change the metric, data pull, '
+            'or recommendation.\n- Otherwise use the confirmed meaning and continue.\n')
+
+def ensure_account_info(client_instance_id, customer_id, name=''):
+    """A Google Ads account's About.md (Account Info), created from a template; an older KT.md is moved into it."""
     digits = ''.join(ch for ch in str(customer_id) if ch.isdigit())
     if not digits:
         raise HTTPException(400, 'invalid customer ID')
-    return wiki_root(client_instance_id) / digits / 'KT.md'
-
-def default_account_kt():
-        return '''# Account Knowledge\n\nAdd one confirmed clarification per bullet, in plain language. This page is specific to this Google Ads account.\n\n## Clarifications\n\n- Add an account-specific meaning here.\n- Add an account-specific campaign naming or metric rule here.\n\n## When Bob should ask\n\n- Ask when an unfamiliar term or unclear scope could change the metric, data pull, or recommendation.\n- Otherwise use the confirmed meaning and continue.\n'''
-
-def ensure_account_kt(client_instance_id, customer_id):
-    path = account_kt_path(client_instance_id, customer_id)
+    root = wiki_root(client_instance_id)
+    migrate_wiki(root)
+    path = root / digits / WIKI_ABOUT
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(default_account_kt(), encoding='utf-8')
+        path.write_text(default_account_info(name), encoding='utf-8')
     return path
 
 def bob_ascii():
@@ -1901,7 +1905,7 @@ def safe_wiki_path(client_instance_id: str, path: str):
     return target
 
 ARTIFACT_SUFFIXES = CUSTOMER_ARTIFACT_SUFFIXES
-HIDDEN_ARTIFACT_NAMES = {'kt.md','banner-design.md','banner-design-strategy.md'}
+HIDDEN_ARTIFACT_NAMES = {'banner-design.md','banner-design-strategy.md'}
 
 def artifact_accounts(store, user, conversation_id=None):
     client = membership(store, user)
@@ -1993,15 +1997,29 @@ def editable_video_storyboard(path: Path, target: Path) -> bool:
     except OSError:
         return False
 
-def editable_artifact(path: Path, target: Path) -> bool:
+def editable_info_page(store, user, path: Path, client_instance_id: str) -> bool:
+    """A resource's About.md (its info page): anyone who can open that resource may edit it."""
+    if len(path.parts) != 2 or path.name != WIKI_ABOUT:
+        return False
+    return any(wiki_folder(r.external_id, r.id) == path.parts[0]
+               for r in package_chat.res.permitted_resources(store, user['id'], user['role'], client_instance_id))
+
+def editable_artifact(path: Path, target: Path, store=None, user=None, client_instance_id='') -> bool:
+    if store is not None and editable_info_page(store, user, path, client_instance_id):
+        return True
     return editable_design_artifact(path) or editable_video_storyboard(path, target)
 
 def permitted_artifact(store, user, path: str):
     normalized = path.strip('/')
     parts = Path(normalized).parts
+    accounts = artifact_accounts(store, user)
+    if normalized == WIKI_INDEX and accounts:
+        target = safe_wiki_path(accounts[0]['client_instance_id'], normalized)
+        if not target.is_file() or target.is_symlink():
+            raise HTTPException(404, 'artifact not found')
+        return target, wiki_index_account(accounts[0]['client_instance_id'])
     if len(parts) < 2:
         raise HTTPException(404, 'artifact not found')
-    accounts = artifact_accounts(store, user)
     account = next((account for account in accounts if account['customer_id'] == parts[0]), None)
     if not account:
         raise HTTPException(404, 'artifact not found')
@@ -2009,6 +2027,10 @@ def permitted_artifact(store, user, path: str):
     if target.is_symlink() or not visible_artifact_path(Path(normalized)) or not target.is_file():
         raise HTTPException(404, 'artifact not found')
     return target, account
+
+def wiki_index_account(client_instance_id):
+    """Index.md sits at the wiki's root, outside any folder; Bob's kernel writes it."""
+    return {'id': '', 'account_name': 'Wiki', 'customer_id': '', 'client_instance_id': client_instance_id}
 
 def user_facing_artifact_markdown(path: Path) -> str:
     content = path.read_text(errors='replace')
@@ -2027,6 +2049,10 @@ async def artifact_index(request: Request):
     if not root.exists():
         return []
     results = []
+    index = root / WIKI_INDEX
+    if index.is_file() and not index.is_symlink():
+        results.append({'path': WIKI_INDEX, 'title': 'Wiki index', 'type': 'markdown', 'account_name': 'Wiki',
+                        'customer_id': '', 'updated_at': index.stat().st_mtime})
     for account in accounts:
         account_root = root / account['customer_id']
         if not account_root.exists():
@@ -2078,7 +2104,7 @@ async def artifact_page(path: str, request: Request):
         'type': kind,
         'content': '' if kind in {'image', 'video'} else user_facing_artifact_markdown(target) if kind=='markdown' else target.read_text(errors='replace'),
         'media_url': f'/api/artifacts/{path}?raw=1' if kind in {'image', 'video'} else None,
-        'editable': editable_artifact(Path(path), target),
+        'editable': editable_artifact(Path(path), target, request.app.state.store, user, account['client_instance_id']),
         'account_name': account['account_name'],
         'customer_id': account['customer_id'],
         'updated_at': target.stat().st_mtime,
@@ -2086,8 +2112,8 @@ async def artifact_page(path: str, request: Request):
 
 @app.put('/api/artifacts/{path:path}')
 async def update_artifact(path: str, body: ArtifactContentIn, request: Request):
-    user=await csrf(request); target,_=permitted_artifact(request.app.state.store,user,path)
-    if not editable_artifact(Path(path), target):
+    user=await csrf(request); target,account=permitted_artifact(request.app.state.store,user,path)
+    if not editable_artifact(Path(path), target, request.app.state.store, user, account['client_instance_id']):
         raise HTTPException(403,'artifact is read-only')
     encoded=body.content.encode('utf-8')
     if len(encoded)>250_000:
@@ -2121,19 +2147,6 @@ def account_for_knowledge(store, user, customer_id):
     if not account:
         raise HTTPException(404, 'account not found')
     return account
-
-@app.get('/api/account-knowledge')
-async def account_knowledge(request: Request):
-    user=await current_user(request); account=account_for_knowledge(request.app.state.store,user,request.query_params.get('customer_id',''))
-    path=ensure_account_kt(account['client_instance_id'],account['customer_id'])
-    return {'path':str(path.relative_to(wiki_root(account['client_instance_id']))),'customer_id':account['customer_id'],'account_name':account['account_name'],'content':path.read_text(encoding='utf-8',errors='replace'),'updated_at':path.stat().st_mtime}
-
-@app.put('/api/account-knowledge')
-async def update_account_knowledge(body: AccountKnowledgeIn, request: Request):
-    user=await csrf(request); account=account_for_knowledge(request.app.state.store,user,body.customer_id)
-    if len(body.content)>100_000: raise HTTPException(413,'account KT is limited to 100,000 characters')
-    path=ensure_account_kt(account['client_instance_id'],account['customer_id']); path.write_text(body.content, encoding='utf-8')
-    return {'ok':True,'updated_at':path.stat().st_mtime}
 
 @app.get('/api/jobs/{jid}/events')
 async def events(jid: str, request: Request):

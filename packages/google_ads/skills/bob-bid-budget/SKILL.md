@@ -40,7 +40,7 @@ At apply, eligible campaigns proceed while campaigns rejected by live checks are
 - The bid/budget weekly trend includes only campaigns marked `ENABLED` in the current W0 pull;
   that active-campaign set is applied to all three weeks. Current `bid_budget_inputs` are also
   restricted to enabled campaigns. Shared campaign-performance pulls remain status-unfiltered.
-- Treat selected-account KT exclusions as authoritative scope for the current request. They are not
+- Treat exclusions on the selected account's About page (Account Info) as authoritative scope for the current request. They are not
   a setup blocker and must never trigger a generic failsafe or be replaced by old backlog context.
 - **Check before fetching.** Use `./bob data-manifest` for the selected account and each exact date window. Do not inspect raw directories to infer coverage. If the raw windows are complete but the processed trend is wrong or stale, rebuild it without refetching.
 - Give the customer a concise mutation summary before applying. Never call `bid-budget-apply` without explicit user approval ("make it live", "apply it", "go ahead").
