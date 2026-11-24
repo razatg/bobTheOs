@@ -83,6 +83,15 @@ class BoundaryTests(unittest.TestCase):
         for relative in GOOGLE_ADS_ENTRY_POINTS:
             self.assertTrue(any(m.startswith("packages.google_ads") for m in imported_modules(ROOT / relative)), relative)
 
+    def test_creative_studio_and_google_ads_never_import_each_other(self):
+        # They meet only through Bob's handoff files (kernel/handoff); Creative Studio runs as a plugin
+        # in its own process, so it imports nothing of Bob's either.
+        for path in python_files("packages/creative_studio"):
+            bob = {m for m in imported_modules(path) if m.split(".")[0] in {"kernel", "lib", "server", "packages"}}
+            self.assertEqual(bob, set(), path)
+        for path in python_files("packages/google_ads"):
+            self.assertFalse(any("creative_studio" in m for m in imported_modules(path)), path)
+
     def test_google_ads_package_follows_the_contract_layout(self):
         package = ROOT / "packages" / "google_ads"
         for required in ("package.yaml", "skills", "tools", "tests/questions.yaml", "queries"):

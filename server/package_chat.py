@@ -6,6 +6,7 @@ uploaded packages (`./bob run <package> <command>`) share one workspace and one 
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -18,7 +19,9 @@ from kernel.runtime.run import default_sandbox
 from kernel.runtime.workspace import ScopePackage, ScopeResource
 
 GOOGLE = "google-ads"
-BUILT_IN_CHAT = {GOOGLE}  # engineered packages, run through Bob's own commands
+BUILT_IN_CHAT = {GOOGLE}  # engineered: run through Bob's own commands (`./bob <command>`)
+# Every other plugin, built in (packages/<name>/, e.g. Creative Studio) or uploaded, runs through `./bob run`.
+APP_ROOT = Path(__file__).resolve().parents[1]
 HOSTED_SKIPPED_SKILLS = {GOOGLE: frozenset({"bob-accounts"})}  # local onboarding never runs hosted
 
 
@@ -86,18 +89,17 @@ def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: d
     for name in sorted(by_package, key=lambda item: (item != GOOGLE, item)):
         items = by_package[name]
         scoped = tuple(_scoped(store, user, r, focus, permissions) for r in items)
-        if name in builtin:
+        if name in builtin and name in BUILT_IN_CHAT:
             packages.append(_engineered(builtin[name], scoped))
+            continue
+        if name in builtin:
+            folder = builtin[name].folder
+            packages.append(_plugin(builtin[name].manifest(), folder, scoped))
+            uploaded[name] = _builtin_entry(folder, items, state_root)
             continue
         live = registry.live(name)
         if live:
-            manifest = live.manifest()
-            if not manifest.wiki_folder:
-                scoped = tuple(replace(r, folder="") for r in scoped)
-            packages.append(ScopePackage(name, manifest.use_when, registry.package_dir(live.id), False, scoped,
-                                         version=str(manifest.version), produces=manifest.produces,
-                                         knowledge=manifest.knowledge, accepts=manifest.accepts,
-                                         secrets=tuple(manifest.secrets), wiki_folder=manifest.wiki_folder))
+            packages.append(_plugin(live.manifest(), registry.package_dir(live.id), scoped))
             uploaded[name] = _uploaded_entry(registry, live, items, state_root)
     return packages, uploaded, permissions
 
@@ -116,23 +118,42 @@ def _engineered(package, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
                         manifest.produces, manifest.knowledge)
 
 
+def _plugin(manifest, package_dir: Path, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
+    """A plugin run through `./bob run`, built in or uploaded."""
+    if not manifest.wiki_folder:
+        scoped = tuple(replace(r, folder="") for r in scoped)
+    return ScopePackage(manifest.name, manifest.use_when, package_dir, False, scoped, version=str(manifest.version),
+                        produces=manifest.produces, knowledge=manifest.knowledge, accepts=manifest.accepts,
+                        secrets=tuple(manifest.secrets), wiki_folder=manifest.wiki_folder)
+
+
+def _builtin_entry(folder: Path, items: list[res.Resource], state_root: Path) -> dict[str, object]:
+    """A built-in plugin runs from Bob's code with Bob's own Python (its libraries ship with Bob)."""
+    return {"home": str(folder), "package_dir": str(folder), "manifest": str(folder / "package.yaml"),
+            "python": sys.executable, "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
+
+
+def plugin_manifests(store, state_root: Path) -> dict[str, object]:
+    """Every plugin run through `./bob run`: built-in ones and the live version of each upload."""
+    found = {b.manifest().name: b.manifest() for b in builtin_packages(APP_ROOT / "packages")
+             if b.manifest().name not in BUILT_IN_CHAT}
+    for record in PackageRegistry(store, state_root / "packages").list():
+        if record.status == "live" and record.name not in found:
+            try:
+                found[record.name] = record.manifest()
+            except ValueError:
+                continue
+    return found
+
+
 def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], state_root: Path) -> dict[str, object]:
     return {"home": str(registry.home(live.id)), "python": str(live.environment.get("python") or ""),
             "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
 
 
 def folderless_plugins(store, state_root: Path) -> set[str]:
-    """Live uploaded plugins whose resources only grant access (package.yaml `wiki_folder: false`)."""
-    registry = PackageRegistry(store, state_root / "packages")
-    found = set()
-    for record in registry.list():
-        if record.status == "live":
-            try:
-                if not record.manifest().wiki_folder:
-                    found.add(record.name)
-            except ValueError:
-                continue
-    return found
+    """Plugins whose resources only grant access (package.yaml `wiki_folder: false`)."""
+    return {name for name, manifest in plugin_manifests(store, state_root).items() if not manifest.wiki_folder}
 
 
 def connections(store, secrets, client_instance_id: str, scope: Scope) -> dict[str, dict[str, str]]:

@@ -540,6 +540,45 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()["csrf"], self.app.state.store.one("SELECT id FROM client_instances")["id"]
 
+    def test_creative_studio_ships_with_bob_and_runs_as_a_plugin(self):
+        csrf, client_id = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        base = f"/api/admin/clients/{client_id}"
+        offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
+        studio = offered["creative-studio"]
+        self.assertEqual((studio["origin"], studio["status"], studio["secrets"]), ("built-in", "live", {"api_key": "Gemini API key"}))
+        with patch("shutil.which", return_value="/usr/bin/ffmpeg"):   # the server image has ffmpeg
+            listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
+        self.assertFalse([f for f in listed["creative-studio"]["findings"] if f["level"] == "error"])
+        self.client.put(f"{base}/packages/creative-studio/enabled", headers=h, json={"enabled": True})
+        self.client.put(f"{base}/packages/creative-studio/connection", headers=h, json={"secrets": {"api_key": "key-7"}})
+        resource = self.client.post(f"{base}/resources", headers=h, json={"package_name": "creative-studio",
+                                                                           "name": "Creative Studio"})
+        self.assertEqual(resource.status_code, 200, resource.text)
+        member = self.client.post(f"{base}/users", headers=h, json={"identifier": "ana@example.com",
+                                                                    "password": "ana-password-1"}).json()["user"]["id"]
+        self.client.post(f"{base}/resources/{resource.json()['id']}/grants", headers=h,
+                         json={"user_id": member, "permission": "read"})
+        self.app.state.store.run("UPDATE users SET password_must_change=0")
+        ana = {"X-CSRF-Token": self.client.post("/auth/login", json={"identifier": "ana@example.com",
+                                                                     "password": "ana-password-1"}).json()["csrf"]}
+        cid = self.client.post("/api/conversations", headers=ana).json()["id"]
+        conversation = self.client.post(f"/api/conversations/{cid}/account", headers=ana,
+                                        json={"account_id": resource.json()["id"]}).json()["conversation_id"]
+        sent = self.client.post(f"/api/conversations/{conversation}/messages", headers=ana,
+                                json={"content": "Make a square from this reference."}).json()
+        for _ in range(200):
+            if self.client.get(f"/api/jobs/{sent['job_id']}").json()["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.01)
+        call = self.app.state.runner.calls[-1]
+        agents = (Path(call["workspace"]) / "AGENTS.md").read_text()
+        self.assertIn("### Plugin `creative-studio` (commands: `./bob run creative-studio <command>`)", agents)
+        self.assertIn("It takes `image-set` files", agents)
+        self.assertTrue((Path(call["workspace"]) / ".agents" / "skills" / "creative-studio" / "SKILL.md").exists())
+        entry = json.loads(Path(call["environment"]["BOB_PACKAGES_FILE"]).read_text())["creative-studio"]
+        self.assertTrue(entry["manifest"].endswith("packages/creative_studio/package.yaml"))
+
     def test_a_plugins_secret_reaches_only_the_jobs_secret_folder_and_it_has_no_wiki_folder(self):
         csrf, client_id = self.admin()
         h = {"X-CSRF-Token": csrf}

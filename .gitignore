@@ -91,4 +91,3 @@ backup/
 !packages/**/*.md
 !skills/**/*.md
 /docs/
-dist/

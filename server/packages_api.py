@@ -19,6 +19,7 @@ from kernel.catalog.registry import LifecycleError, PackageRecord, PackageRegist
 from kernel.catalog.upload import UploadError
 from kernel.identity import resources as res
 from kernel.identity.connections import connection, save_connection
+from server.package_chat import plugin_manifests
 from kernel.memory.wiki import slug as wiki_slug
 from kernel.runtime.run import default_sandbox
 
@@ -272,7 +273,8 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
     for package in builtins():
         manifest = package.manifest()
         items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in", "status": "live",
-                      "use_when": manifest.use_when, "inputs": [], "admin_script": admin_script(package, manifest.name)})
+                      "use_when": manifest.use_when, "inputs": [], "secrets": manifest.secrets,
+                      "admin_script": admin_script(package, manifest.name)})
     seen: set[str] = set()
     records = registry(request).list()
     for record in sorted(records, key=lambda r: (r.name, r.status != "live", -r.version)):
@@ -311,8 +313,8 @@ async def set_client_connection(client_id: str, name: str, body: ConnectionIn, r
     """The client's secrets for an uploaded plugin (package.yaml `secrets`); blank keeps the saved one."""
     await admin_for(request, client_id)
     store = request.app.state.store
-    live = registry(request).live(name)
-    declared = live.manifest().secrets if live else {}
+    manifest = plugin_manifests(store, state_root()).get(name)
+    declared = manifest.secrets if manifest else {}
     if not declared:
         raise HTTPException(404, f"plugin '{name}' has no connection to set")
     refs = dict(connection(store, client_id, name).secrets)
@@ -347,16 +349,16 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
     store = request.app.state.store
     reg = registry(request)
     package = reg.live(body.package_name)
-    if not package:
+    if not package and body.package_name not in plugin_manifests(store, state_root()):
         raise HTTPException(400, f"plugin '{body.package_name}' is not live")
-    if package.name not in res.enabled_packages(store, client_id):
-        raise HTTPException(409, f"switch {package.name} on for this client first")
+    if body.package_name not in res.enabled_packages(store, client_id):
+        raise HTTPException(409, f"switch {body.package_name} on for this client first")
     # The slug is the resource's folder in the client wiki; it stays put if the resource is renamed.
-    resource = _lifecycle(lambda: res.create_resource(store, client_id, package.name, body.name, user["id"],
+    resource = _lifecycle(lambda: res.create_resource(store, client_id, body.package_name, body.name, user["id"],
                                                       external_id=wiki_slug(body.name)))
     paths = res.resource_paths(state_root(), resource)
-    sample = reg.sample_resource(package.id)
-    if sample.inputs.exists():
+    sample = reg.sample_resource(package.id) if package else None
+    if sample and sample.inputs.exists():
         shutil.copytree(sample.inputs, paths.inputs, dirs_exist_ok=True)
     return resource_payload(store, resource)
 

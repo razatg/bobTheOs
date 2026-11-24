@@ -72,14 +72,14 @@ def run_package_command(args: argparse.Namespace) -> int:
         return _list(packages, args.package_name)
     try:
         package, resource_name, extra, target = _resolve(args, packages)
-        manifest = load_manifest_text((Path(package["home"]) / "manifest.yaml").read_text())
+        manifest = load_manifest_text(_manifest_path(package).read_text())
         resource = ResourcePaths(Path(package["resources"][resource_name]))
         handed = handover.prepare(manifest, resource, extra)
     except (OSError, ManifestError, RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     try:
-        result = run_command(manifest, Path(package["home"]) / "package", resource, args.package_command, handed.args,
+        result = run_command(manifest, _package_dir(package), resource, args.package_command, handed.args,
                              python=package.get("python") or sys.executable, sandbox=default_sandbox(),
                              extras=handed.extras)
         sys.stdout.write(result.stdout)
@@ -92,6 +92,15 @@ def run_package_command(args: argparse.Namespace) -> int:
     finally:
         handed.close()
     return result.exit_code
+
+
+def _manifest_path(package: dict) -> Path:
+    """An uploaded plugin's live manifest sits in its home; a built-in one names its package.yaml."""
+    return Path(package.get("manifest") or Path(package["home"]) / "manifest.yaml")
+
+
+def _package_dir(package: dict) -> Path:
+    return Path(package.get("package_dir") or Path(package["home"]) / "package")
 
 
 def _resolve(args: argparse.Namespace, packages: dict[str, dict]) -> tuple[dict, str, list[str], str | None]:
@@ -145,7 +154,7 @@ def _list(packages: dict[str, dict], only: str | None) -> int:
         if only and name != only:
             continue
         try:
-            manifest = load_manifest_text((Path(package["home"]) / "manifest.yaml").read_text())
+            manifest = load_manifest_text(_manifest_path(package).read_text())
         except (OSError, ManifestError) as exc:
             print(f"{name}: manifest unavailable ({exc})", file=sys.stderr)
             continue

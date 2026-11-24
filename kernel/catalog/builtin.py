@@ -1,4 +1,5 @@
-"""Packages that ship with Bob's code (`packages/<name>/package.yaml`): engineered, reviewed, always live."""
+"""Plugins that ship with Bob's code (`packages/<name>/package.yaml`): reviewed, always live. An engineered one
+runs Bob's own commands; the others, such as Creative Studio, run through `./bob run` like uploads."""
 
 from __future__ import annotations
 

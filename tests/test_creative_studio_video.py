@@ -16,7 +16,7 @@ from PIL import Image
 
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "creative-studio" / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "creative_studio" / "tools"))
 
 import video  # noqa: E402
 import video_media  # noqa: E402

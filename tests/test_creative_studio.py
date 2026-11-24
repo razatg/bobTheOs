@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-TOOLS = Path(__file__).resolve().parents[1] / "plugins" / "creative-studio" / "tools"
+TOOLS = Path(__file__).resolve().parents[1] / "packages" / "creative_studio" / "tools"
 sys.path.insert(0, str(TOOLS))
 
 import adapt  # noqa: E402
