@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from kernel.catalog.manifest import ManifestError, load_manifest_text
+from kernel.runtime import handover
 from kernel.runtime.run import ResourcePaths, RunError, default_sandbox, run_command
 
 ENV_PACKAGES = "BOB_PACKAGES_FILE"
@@ -69,29 +70,64 @@ def run_package_command(args: argparse.Namespace) -> int:
         return 2
     if args.list or not args.package_command:
         return _list(packages, args.package_name)
+    try:
+        package, resource_name, extra, target = _resolve(args, packages)
+        manifest = load_manifest_text((Path(package["home"]) / "manifest.yaml").read_text())
+        resource = ResourcePaths(Path(package["resources"][resource_name]))
+        handed = handover.prepare(manifest, resource, extra)
+    except (OSError, ManifestError, RunError, handover.HandoverError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    try:
+        result = run_command(manifest, Path(package["home"]) / "package", resource, args.package_command, handed.args,
+                             python=package.get("python") or sys.executable, sandbox=default_sandbox(),
+                             extras=handed.extras)
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
+        if result.exit_code == 0:
+            _save_result(manifest, args.package_command, resource_name, handed, target)
+    except (RunError, handover.HandoverError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    finally:
+        handed.close()
+    return result.exit_code
+
+
+def _resolve(args: argparse.Namespace, packages: dict[str, dict]) -> tuple[dict, str, list[str], str | None]:
+    """The package, its resource, the plugin's own arguments and the --for target; RunError when unclear."""
     package = packages.get(args.package_name or "")
     if not package:
-        print(f"package '{args.package_name}' is not in this conversation; available: {', '.join(packages) or 'none'}",
-              file=sys.stderr)
-        return 2
-    extra, resource_name = _split_resource([item for item in args.args if item != "--"])
+        raise RunError(f"package '{args.package_name}' is not in this conversation; available: "
+                       f"{', '.join(packages) or 'none'}")
+    extra, target = _split_option([item for item in args.args if item != "--"], "--for")
+    extra, resource_name = _split_option(extra, "--resource")
     resources = package["resources"]
     if resource_name is None and len(resources) == 1:
         resource_name = next(iter(resources))
     if resource_name not in resources:
-        print(f"name the resource with --resource; {args.package_name} has: {', '.join(resources)}", file=sys.stderr)
-        return 2
+        raise RunError(f"name the resource with --resource; {args.package_name} has: {', '.join(resources)}")
+    return package, resource_name, extra, target
+
+
+def _save_result(manifest, command: str, resource_name: str, handed: handover.Handover, target: str | None) -> None:
+    """The kernel saves what the command left in result.json; the plugin never writes Bob's memory."""
+    from kernel.memory.provenance import run_provenance
+    from kernel.memory.store import save_result
+    from kernel.memory.wiki import MemoryError
+
+    found = handover.result(handed)
+    if not found:
+        return
+    provenance, names = run_provenance(dict(os.environ), manifest.name, command, resource_name,
+                                       counts=manifest.wiki_folder, handed=handed.handed, target=target or "")
     try:
-        manifest = load_manifest_text((Path(package["home"]) / "manifest.yaml").read_text())
-        result = run_command(manifest, Path(package["home"]) / "package", ResourcePaths(Path(resources[resource_name])),
-                             args.package_command, extra, python=package.get("python") or sys.executable,
-                             sandbox=default_sandbox())
-    except (OSError, ManifestError, RunError) as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-    sys.stdout.write(result.stdout)
-    sys.stderr.write(result.stderr)
-    return result.exit_code
+        saved = save_result(found, handed.extras.result_dir, provenance, names, dict(os.environ))
+    except (MemoryError, OSError) as exc:
+        raise handover.HandoverError(f"the result could not be saved to the wiki: {exc}") from exc
+    print(f"\nSaved to the wiki: {saved['link']}")
+    if saved.get("files"):
+        print(f"Its files, for you to look at: {saved['files']}")
 
 
 def _packages() -> dict[str, dict] | None:
@@ -119,14 +155,15 @@ def _list(packages: dict[str, dict], only: str | None) -> int:
     return 0
 
 
-def _split_resource(items: list[str]) -> tuple[list[str], str | None]:
+def _split_option(items: list[str], option: str) -> tuple[list[str], str | None]:
+    """Take a kernel option (--resource, --for) out of the plugin's arguments."""
     rest, name, index = [], None, 0
     while index < len(items):
         item = items[index]
-        if item == "--resource" and index + 1 < len(items):
+        if item == option and index + 1 < len(items):
             name, index = items[index + 1], index + 2
             continue
-        if item.startswith("--resource="):
+        if item.startswith(option + "="):
             name = item.split("=", 1)[1]
         else:
             rest.append(item)

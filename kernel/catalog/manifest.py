@@ -9,13 +9,18 @@ from typing import Any
 
 import yaml
 
+from kernel.handoff import HANDOFF_TYPES
+
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 COMMAND_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 ALLOWED_TOP_LEVEL = {
     "name", "version", "owner", "use_when", "writes", "python", "inputs", "commands",
     "connection", "proposals", "requires", "produces", "knowledge",
+    "accepts", "network", "binaries", "secrets", "timeout", "wiki_folder",
 }
+HOST_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+DEFAULT_TIMEOUT, LONGEST_TIMEOUT = 300, 1800
 # What a plugin may add to Bob's memory. Bob's kernel decides where (kernel.memory.wiki).
 WORK_KINDS = ("analysis", "proposal", "review", "creative", "report")
 KNOWLEDGE_KINDS = ("about", "metric", "client", "brand")
@@ -57,6 +62,12 @@ class PackageManifest:
     requires: tuple[str, ...] = ()
     produces: tuple[str, ...] = ()
     knowledge: tuple[KnowledgeSpec, ...] = ()
+    accepts: tuple[str, ...] = ()        # handoff files it takes (kernel.handoff)
+    network: tuple[str, ...] = ()        # hosts it calls; without any, its runs have no network
+    binaries: tuple[str, ...] = ()       # programs it needs on the machine (ffmpeg, ...)
+    secrets: dict[str, str] = field(default_factory=dict)   # name -> what the Admin enters, per client
+    timeout: int = DEFAULT_TIMEOUT       # seconds a command may run
+    wiki_folder: bool = True             # False: its resources only grant access; work lands with its target
 
     @property
     def input_names(self) -> set[str]:
@@ -83,6 +94,15 @@ class PackageManifest:
             data["produces"] = list(self.produces)
         if self.knowledge:
             data["knowledge"] = [{"file": k.file, "kind": k.kind, "title": k.title} for k in self.knowledge]
+        for key in ("accepts", "network", "binaries"):
+            if getattr(self, key):
+                data[key] = list(getattr(self, key))
+        if self.secrets:
+            data["secrets"] = dict(self.secrets)
+        if self.timeout != DEFAULT_TIMEOUT:
+            data["timeout"] = self.timeout
+        if not self.wiki_folder:
+            data["wiki_folder"] = False
         return data
 
 
@@ -121,9 +141,13 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     proposals = _names(raw.get("proposals"), "proposals", problems)
     requires = _names(raw.get("requires"), "requires", problems)
     produces = _names(raw.get("produces"), "produces", problems)
-    if set(produces) - set(WORK_KINDS):
-        problems.append(f"produces may list only: {', '.join(WORK_KINDS)}")
+    if set(produces) - {*WORK_KINDS, *HANDOFF_TYPES}:
+        problems.append(f"produces may list only: {', '.join((*WORK_KINDS, *HANDOFF_TYPES))}")
+    accepts = _names(raw.get("accepts"), "accepts", problems)
+    if set(accepts) - set(HANDOFF_TYPES):
+        problems.append(f"accepts may list only: {', '.join(HANDOFF_TYPES)}")
     knowledge = _knowledge(raw.get("knowledge"), problems)
+    sandbox = _sandbox(raw, problems)
     if problems:
         raise ManifestError(problems)
     return PackageManifest(
@@ -140,7 +164,33 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
         requires=requires,
         produces=produces,
         knowledge=knowledge,
+        accepts=accepts,
+        **sandbox,
     )
+
+
+def _sandbox(raw: Mapping[str, Any], problems: list[str]) -> dict[str, Any]:
+    """What a plugin's runs may reach: hosts, programs, per-client secrets, time and a wiki folder."""
+    network = _names(raw.get("network"), "network", problems)
+    bad_hosts = [host for host in network if not HOST_PATTERN.match(host)]
+    if bad_hosts:
+        problems.append(f"network must list host names such as api.example.com: {', '.join(bad_hosts)}")
+    binaries = _names(raw.get("binaries"), "binaries", problems)
+    secrets = raw.get("secrets") or {}
+    if not isinstance(secrets, Mapping) or not all(isinstance(k, str) and COMMAND_NAME_PATTERN.match(k.replace("_", "-"))
+                                                   and isinstance(v, str) for k, v in secrets.items()):
+        problems.append("secrets must map a name (like api_key) to what the Admin enters")
+        secrets = {}
+    timeout = raw.get("timeout", DEFAULT_TIMEOUT)
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= LONGEST_TIMEOUT:
+        problems.append(f"timeout must be a number of seconds from 1 to {LONGEST_TIMEOUT}")
+        timeout = DEFAULT_TIMEOUT
+    wiki = raw.get("wiki_folder", True)
+    if not isinstance(wiki, bool):
+        problems.append("wiki_folder must be true or false")
+        wiki = True
+    return {"network": network, "binaries": binaries, "secrets": {str(k): str(v).strip() for k, v in secrets.items()},
+            "timeout": timeout, "wiki_folder": wiki}
 
 
 def _knowledge(value: object, problems: list[str]) -> tuple[KnowledgeSpec, ...]:

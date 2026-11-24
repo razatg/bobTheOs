@@ -540,6 +540,63 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()["csrf"], self.app.state.store.one("SELECT id FROM client_instances")["id"]
 
+    def test_a_plugins_secret_reaches_only_the_jobs_secret_folder_and_it_has_no_wiki_folder(self):
+        csrf, client_id = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        base = f"/api/admin/clients/{client_id}"
+        archive = make_zip(Path(self.tmp.name) / "maker.zip", {
+            "maker/package.yaml": "name: maker\nuse_when: Making creatives.\nwiki_folder: false\n"
+                                  "secrets: {api_key: Provider key}\ncommands: {make: python tools/make.py}\n",
+            "maker/tools/make.py": "print('made')\n",
+            "maker/skills/make/SKILL.md": "---\nname: make\ndescription: Make a square.\n---\n\nRun make.\n"})
+        package = self.client.post("/api/admin/packages?filename=maker.zip", headers=h, content=archive.read_bytes()).json()
+        tested = self.client.post(f"/api/admin/packages/{package['id']}/test", headers=h).json()
+        self.assertEqual(tested.get("status"), "tested", (package, tested))
+        self.client.post(f"/api/admin/packages/{package['id']}/publish", headers=h)
+        self.client.put(f"{base}/packages/maker/enabled", headers=h, json={"enabled": True})
+        studio = self.client.post(f"{base}/resources", headers=h, json={"package_name": "maker", "name": "Studio"}).json()
+        offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
+        self.assertEqual((offered["maker"]["secrets"], offered["maker"]["connected"]), ({"api_key": "Provider key"}, []))
+        self.assertEqual(self.client.put(f"{base}/packages/maker/connection", headers=h,
+                                         json={"secrets": {"api_key": ""}}).status_code, 400)
+        saved = self.client.put(f"{base}/packages/maker/connection", headers=h, json={"secrets": {"api_key": "key-42"}})
+        self.assertEqual(saved.json()["connected"], ["api_key"])
+        self.assertNotIn("key-42", json.dumps([dict(r) for r in self.app.state.store.all("SELECT * FROM connections")]))
+        member = self.client.post(f"{base}/users", headers=h, json={"identifier": "ana@example.com",
+                                                                    "password": "ana-password-1"}).json()["user"]["id"]
+        self.client.post(f"{base}/resources/{studio['id']}/grants", headers=h, json={"user_id": member, "permission": "read"})
+        self.client.post("/auth/login", json={"identifier": "ana@example.com", "password": "ana-password-1"})
+        self.app.state.store.run("UPDATE users SET password_must_change=0")
+        ana = {"X-CSRF-Token": self.client.post("/auth/login", json={"identifier": "ana@example.com",
+                                                                     "password": "ana-password-1"}).json()["csrf"]}
+        # An access-only resource has no wiki folder: it is not among the client's folders.
+        self.assertNotIn("studio", {a["customer_id"] for a in __import__("server.app", fromlist=["x"]).artifact_accounts(
+            self.app.state.store, self.app.state.store.one("SELECT * FROM users WHERE id=?", (member,)))})
+        cid = self.client.post("/api/conversations", headers=ana).json()["id"]
+        conversation = self.client.post(f"/api/conversations/{cid}/account", headers=ana,
+                                        json={"account_id": studio["id"]}).json()["conversation_id"]
+        seen = {}
+        runner = self.app.state.runner
+        original = runner.run
+
+        async def capture(backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
+            path = Path(policy.environment["BOB_CONNECTIONS_FILE"])
+            seen.update(path=path, content=json.loads(path.read_text()), workspace=Path(workspace),
+                        agents=(Path(workspace) / "AGENTS.md").read_text())
+            return await original(backend, session_id, prompt, workspace, policy, emit, cancel_event)
+
+        runner.run = capture
+        sent = self.client.post(f"/api/conversations/{conversation}/messages", headers=ana,
+                                json={"content": "Make a square."}).json()
+        for _ in range(200):
+            if self.client.get(f"/api/jobs/{sent['job_id']}").json()["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.01)
+        self.assertEqual(seen["content"], {"maker": {"api_key": "key-42"}})
+        self.assertFalse(seen["path"].is_relative_to(seen["workspace"].parent))
+        self.assertFalse(seen["path"].exists())                     # deleted with the job
+        self.assertIn("no wiki folder (its work is saved with what it was made for)", seen["agents"])
+
     def test_admin_uploads_tests_publishes_and_a_granted_member_chats_with_the_package(self):
         csrf, client_id = self.admin()
         h = {"X-CSRF-Token": csrf}

@@ -51,6 +51,25 @@ class ResourcePaths:
 
 
 @dataclass(frozen=True)
+class RunExtras:
+    """What a conversation adds to a run: copied-in files, the plugin's secrets, where it leaves a result."""
+    staged: Path | None = None        # read-only: files handed to this run
+    secrets_file: Path | None = None  # read-only: this plugin's secrets for this client
+    result_dir: Path | None = None    # writable: result.json for Bob's memory
+    network: bool = False             # the manifest declares hosts it calls
+
+    def environment(self) -> dict[str, str]:
+        env = {}
+        if self.staged:
+            env["BOB_INPUT_DIR"] = str(self.staged)
+        if self.secrets_file:
+            env["BOB_SECRETS_FILE"] = str(self.secrets_file)
+        if self.result_dir:
+            env["BOB_RESULT_DIR"] = str(self.result_dir)
+        return env
+
+
+@dataclass(frozen=True)
 class RunResult:
     command: str
     exit_code: int
@@ -80,14 +99,17 @@ def build_argv(manifest: PackageManifest, command: str, resource: ResourcePaths,
 
 def run_command(manifest: PackageManifest, package_dir: Path, resource: ResourcePaths, command: str,
                 extra_args: list[str] | None = None, *, python: str, sandbox: str = "process",
-                timeout: int = RUN_TIMEOUT_SECONDS) -> RunResult:
+                timeout: int | None = None, extras: RunExtras | None = None) -> RunResult:
+    extras = extras or RunExtras()
+    timeout = timeout or manifest.timeout or RUN_TIMEOUT_SECONDS
     resource.data.mkdir(parents=True, exist_ok=True)
     argv = build_argv(manifest, command, resource, python, list(extra_args or []))
     if sandbox == "bwrap":
-        argv = _bwrap(argv, package_dir, resource, Path(python))
+        argv = _bwrap(argv, package_dir, resource, Path(python), extras)
     started = time.monotonic()
     try:
-        completed = subprocess.run(argv, cwd=package_dir, env=_minimal_env(resource, python), capture_output=True,
+        completed = subprocess.run(argv, cwd=package_dir, env={**_minimal_env(resource, python), **extras.environment()},
+                                   capture_output=True,
                                    text=True, timeout=timeout, check=False)
         code, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
     except subprocess.TimeoutExpired as exc:
@@ -118,18 +140,27 @@ def _minimal_env(resource: ResourcePaths, python: str) -> dict[str, str]:
     }
 
 
-def _bwrap(argv: list[str], package_dir: Path, resource: ResourcePaths, python: Path) -> list[str]:
-    """Whole filesystem read-only, Bob's state hidden, only this resource writable, no network."""
+def _bwrap(argv: list[str], package_dir: Path, resource: ResourcePaths, python: Path,
+           extras: RunExtras | None = None) -> list[str]:
+    """Whole filesystem read-only, Bob's state hidden, only this resource writable; network only when the
+    plugin declares the hosts it calls (bwrap cannot limit it to those hosts; the declaration is reviewed
+    at upload)."""
+    extras = extras or RunExtras()
     state_mounts = [str(p) for p in (Path("/data"), Path(os.getenv("BOB_STATE_ROOT", "/data/client"))) if p.exists()]
     args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-            "--unshare-all", "--die-with-parent"]
+            "--unshare-all", "--die-with-parent", *(["--share-net"] if extras.network else [])]
     for mount in state_mounts:
         args += ["--tmpfs", mount]
     for path in {package_dir.resolve(), python.resolve().parent.parent}:
         args += ["--ro-bind", str(path), str(path)]
     args += ["--ro-bind", str(resource.inputs.resolve()), str(resource.inputs.resolve()),
-             "--bind", str(resource.data.resolve()), str(resource.data.resolve()),
-             "--chdir", str(package_dir.resolve())]
+             "--bind", str(resource.data.resolve()), str(resource.data.resolve())]
+    for path in (extras.staged, extras.secrets_file):
+        if path:
+            args += ["--ro-bind", str(path.resolve()), str(path.resolve())]
+    if extras.result_dir:
+        args += ["--bind", str(extras.result_dir.resolve()), str(extras.result_dir.resolve())]
+    args += ["--chdir", str(package_dir.resolve())]
     return [*args, *argv]
 
 

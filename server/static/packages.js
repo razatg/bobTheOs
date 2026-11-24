@@ -171,10 +171,18 @@
 
   function renderUploadedSetup(holder, p, clientId, clientStatus, again) {
     const rows = p.resources.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td>${p.inputs.map((i) => `<div>${esc(i.name)}: ${esc((r.inputs[i.name] || ['missing']).join(', '))} <input type="file" data-res="${esc(r.id)}" data-input="${esc(i.name)}"></div>`).join('') || 'No data needed'}</td></tr>`).join('');
-    holder.innerHTML = `<h4>RESOURCES</h4><p class="admin-note">A resource holds this client's own data for the plugin. New resources start with the plugin's test files; replace them below. Give users access on USERS & ACCESS.</p>
+    const secrets = Object.entries(p.secrets || {});
+    const connected = secrets.length && secrets.every(([k]) => (p.connected || []).includes(k));
+    const connectionForm = secrets.length ? `<h4>CONNECTION</h4><p class="admin-note">Secrets this plugin needs for this client. Bob never sees them; only the plugin's own runs get them.</p>
+      <div class="pkg-row">${secrets.map(([k, label]) => `<label>${esc(label)}<input type="password" data-secret="${esc(k)}" placeholder="${(p.connected || []).includes(k) ? 'Saved · leave blank to keep' : 'Enter'}"></label>`).join('')}
+      <button data-save-connection>SAVE</button><span class="pill">${connected ? 'CONNECTED' : 'NOT CONNECTED'}</span></div>` : '';
+    holder.innerHTML = connectionForm + `<h4>RESOURCES</h4><p class="admin-note">A resource holds this client's own data for the plugin. New resources start with the plugin's test files; replace them below. Give users access on USERS & ACCESS.</p>
       ${rows ? `<table><tr><th>Resource</th><th>Data</th></tr>${rows}</table>` : '<p class="admin-note">No resources yet.</p>'}
       <div class="pkg-row"><input data-new-resource placeholder="Resource name, e.g. Funnel – India"><button data-create-resource>+ ADD RESOURCE</button></div>`;
     const act = async (done, fn) => { try { await fn(); await again(); statusIn('client-pkg-status')(done); } catch (x) { clientStatus(x.message, true); } };
+    const save = holder.querySelector('[data-save-connection]');
+    if (save) save.onclick = () => act('Connection saved.', () => call(`/api/admin/clients/${clientId}/packages/${p.name}/connection`, {
+      method: 'PUT', json: { secrets: Object.fromEntries([...holder.querySelectorAll('[data-secret]')].map((i) => [i.dataset.secret, i.value])) } }));
     holder.querySelector('[data-create-resource]').onclick = () => act('Resource created.', () => call(`/api/admin/clients/${clientId}/resources`, {
       method: 'POST', json: { package_name: p.name, name: holder.querySelector('[data-new-resource]').value } }));
     holder.querySelectorAll('[data-input]').forEach((input) => {

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from kernel.catalog.draft import read_frontmatter
+from kernel.handoff import HANDOFF_TYPES
 
 KERNEL_RULES = Path(__file__).with_name("kernel_agents.md")
 HARNESS_SKILL_DIRS = (Path(".agents") / "skills", Path(".claude") / "skills")
@@ -38,8 +39,11 @@ class ScopePackage:
     resources: tuple[ScopeResource, ...]
     skip_skills: frozenset[str] = field(default_factory=frozenset)
     version: str = ""
-    produces: tuple[str, ...] = ()       # kinds of work it makes (analysis, creative, ...)
+    produces: tuple[str, ...] = ()       # kinds of work it makes (analysis, creative, ...) and files it hands over
     knowledge: tuple = ()                # KnowledgeSpec: pages it brings for Bob's memory
+    accepts: tuple[str, ...] = ()        # files from other plugins it takes (kernel.handoff)
+    secrets: tuple[str, ...] = ()        # set per client by the Admin; never shown to Bob
+    wiki_folder: bool = True             # False: its resources only grant access
 
 
 def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: Path, kernel_skills: Path) -> Path:
@@ -70,12 +74,13 @@ def agents_text(packages: list[ScopePackage]) -> str:
     for package in packages:
         how = "`./bob <command>`" if package.engineered else f"`./bob run {package.name} <command>`"
         text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
-        if package.produces:
-            text += f"Its work is saved as: {', '.join(package.produces)}.\n\n"
+        text += _exchange(package)
         text += "Resources:\n"
         for resource in package.resources:
             focus = " — **focus of this chat**" if resource.focus else ""
-            text += f"- {resource.name}: wiki folder `wiki/{resource.folder}/`, permission {resource.permission}{focus}\n"
+            where = f"wiki folder `wiki/{resource.folder}/`" if package.wiki_folder else \
+                "no wiki folder (its work is saved with what it was made for)"
+            text += f"- {resource.name}: {where}, permission {resource.permission}{focus}\n"
         if not package.engineered and len(package.resources) > 1:
             text += f"\nName the resource with `--resource \"<name>\"` when running `{package.name}` commands.\n"
         text += "\n"
@@ -86,6 +91,21 @@ def agents_text(packages: list[ScopePackage]) -> str:
                      "with Bob's rules above, Bob's rules win. Where they name scripts, use the plugin's commands "
                      "above instead.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
     return text
+
+
+def _exchange(package: ScopePackage) -> str:
+    """What the plugin makes and takes, in Bob's handoff formats (kernel.handoff), so Bob can chain plugins."""
+    made = [kind for kind in package.produces if kind not in HANDOFF_TYPES]
+    lines = []
+    if made:
+        lines.append(f"Its work is saved as: {', '.join(made)}.")
+    handed = [kind for kind in package.produces if kind in HANDOFF_TYPES]
+    if handed:
+        lines.append(f"It writes {', '.join(f'`{kind}` files' for kind in handed)} that other plugins can take.")
+    if package.accepts:
+        lines.append(f"It takes {', '.join(f'`{kind}` files' for kind in package.accepts)}: pass the file's path as "
+                     "an option and Bob copies it, and every file it lists, into the run.")
+    return "".join(f"{line}\n" for line in lines) + ("\n" if lines else "")
 
 
 def skill_index(skills_root: Path) -> str:

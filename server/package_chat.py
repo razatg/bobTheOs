@@ -6,7 +6,7 @@ uploaded packages (`./bob run <package> <command>`) share one workspace and one 
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from kernel.catalog.builtin import builtin_packages
@@ -73,7 +73,7 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
     packages, uploaded, permissions = _packages(store, user, by_package, builtin, focus, state_root)
     if not packages and GOOGLE in builtin:
         packages.append(_engineered(builtin[GOOGLE], ()))  # nothing to open yet: setup and help still work
-    in_scope = [r for package in packages for r in by_package.get(package.name, [])]
+    in_scope = [r for package in packages if package.wiki_folder for r in by_package.get(package.name, [])]
     google_id = _google_account(by_package.get(GOOGLE, []), focus)
     folders = {wiki_folder(r.external_id, r.id): r.name for r in in_scope}
     return Scope(packages, uploaded, folders, google_id, permissions.get(google_id) or permissions.get(focus) or "read")
@@ -92,9 +92,12 @@ def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: d
         live = registry.live(name)
         if live:
             manifest = live.manifest()
+            if not manifest.wiki_folder:
+                scoped = tuple(replace(r, folder="") for r in scoped)
             packages.append(ScopePackage(name, manifest.use_when, registry.package_dir(live.id), False, scoped,
                                          version=str(manifest.version), produces=manifest.produces,
-                                         knowledge=manifest.knowledge))
+                                         knowledge=manifest.knowledge, accepts=manifest.accepts,
+                                         secrets=tuple(manifest.secrets), wiki_folder=manifest.wiki_folder))
             uploaded[name] = _uploaded_entry(registry, live, items, state_root)
     return packages, uploaded, permissions
 
@@ -116,6 +119,39 @@ def _engineered(package, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
 def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], state_root: Path) -> dict[str, object]:
     return {"home": str(registry.home(live.id)), "python": str(live.environment.get("python") or ""),
             "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
+
+
+def folderless_plugins(store, state_root: Path) -> set[str]:
+    """Live uploaded plugins whose resources only grant access (package.yaml `wiki_folder: false`)."""
+    registry = PackageRegistry(store, state_root / "packages")
+    found = set()
+    for record in registry.list():
+        if record.status == "live":
+            try:
+                if not record.manifest().wiki_folder:
+                    found.add(record.name)
+            except ValueError:
+                continue
+    return found
+
+
+def connections(store, secrets, client_instance_id: str, scope: Scope) -> dict[str, dict[str, str]]:
+    """Each uploaded plugin's secrets for this client, for the job's secret folder (kernel.runtime.handover)."""
+    from kernel.identity.connections import connection
+
+    found = {}
+    for package in scope.packages:
+        if package.engineered or not package.secrets:
+            continue
+        refs = connection(store, client_instance_id, package.name).secrets
+        values = {}
+        for name in package.secrets:
+            try:
+                values[name] = secrets.get(refs[name]) if refs.get(name) else ""
+            except (OSError, ValueError):
+                values[name] = ""
+        found[package.name] = values
+    return found
 
 
 def writable_wiki_folders(scope: Scope) -> list[str]:

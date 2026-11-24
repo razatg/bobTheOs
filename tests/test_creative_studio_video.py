@@ -1,4 +1,4 @@
-"""Video storyboard lifecycle tests."""
+"""Creative Studio video runs: storyboard, prompt, master, adaptation (a plugin; no Google Ads)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,12 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from lib.bob.creates_it import video, video_media
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "plugins" / "creative-studio" / "tools"))
+
+import video  # noqa: E402
+import video_media  # noqa: E402
 
 
 def png_bytes() -> bytes:
@@ -28,12 +33,13 @@ class VideoCreatesItTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.customer = "1234567890"
-        self.wiki = self.root / "wiki" / self.customer
+        self.runs = self.root / "data" / "runs"
         self.briefs = self.root / "briefs"; self.briefs.mkdir()
         self.provider = self.root / "provider.json"
         self.provider.write_text(json.dumps({"provider": "gemini", "api_key": "secret"}))
         self.source = self.root / "source.png"; self.source.write_bytes(png_bytes())
-        self.env = {"BOB_SELECTED_CUSTOMER_ID": self.customer, "BOB_CREATIVE_PROVIDER_CONFIG": str(self.provider)}
+        self.env = {"BOB_DATA_DIR": str(self.root / "data"), "BOB_INPUT_DIR": str(self.root),
+                    "BOB_SECRETS_FILE": str(self.provider)}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -77,33 +83,37 @@ class VideoCreatesItTests(unittest.TestCase):
         return value
 
     def _run(self, args, **kwargs):
-        with patch.dict(os.environ, self.env, clear=False), \
-             patch.object(video, "STATE_ROOT", self.root), \
-             patch.object(video, "account_wiki_dir", lambda _: self.wiki):
+        with patch.dict(os.environ, self.env, clear=False):
             video.create_video(args, **kwargs)
 
     def _approved_master(self, run_id, value, name="master.json"):
         prompt = self._write_brief({**value, "stage": "prompt", "confirmed": True, "accepted_omissions": ["timing", "sfx", "music"]}, f"prompt-{name}")
         self._run(SimpleNamespace(brief=str(prompt), run_id=run_id, visual_review=None))
-        run = self.wiki / "creative-runs" / run_id
+        run = self.runs / run_id
         prompt_hash = json.loads((run / "manifest.json").read_text())["prompt_hash"]
         return self._write_brief({**value, "stage": "master", "confirmed": True, "prompt_confirmed": True, "prompt_hash": prompt_hash}, name)
 
     def test_storyboard_is_one_editable_run_artifact(self):
         brief = self._write_brief(self._brief())
         self._run(SimpleNamespace(brief=str(brief), run_id="video-run-001", visual_review=None))
-        run = self.wiki / "creative-runs" / "video-run-001"
+        run = self.runs / "video-run-001"
         index = (run / "index.md").read_text()
         manifest = json.loads((run / "manifest.json").read_text())
-        self.assertTrue(index.startswith("<!-- bob-video-storyboard -->"))
+        self.assertTrue(index.startswith("# Chai ride"))
         self.assertIn("high-risk action; inspect closely", index)
         self.assertEqual(manifest["status"], "storyboard_ready")
-        self.assertIn("creative-runs/video-run-001/index.md", (self.wiki / "Index.md").read_text())
+        # Bob saves the run page as an editable page of the wiki.
+        result_dir = self.root / "result"; result_dir.mkdir()
+        with patch.dict(os.environ, {**self.env, "BOB_RESULT_DIR": str(result_dir)}):
+            video.create_video(SimpleNamespace(brief=str(brief), run_id="video-run-001", visual_review=None))
+        result = json.loads((result_dir / "result.json").read_text())
+        self.assertEqual((result["title"], result["editable"]), ("Chai ride", True))
+        self.assertIn("references/storyboard-panel-1.png", result["files"])
 
     def test_prompt_uses_saved_storyboard_after_a_small_confirmed_brief(self):
         board = self._write_brief(self._scene_brief(), "saved-board.json")
         self._run(SimpleNamespace(brief=str(board), run_id="saved-run", visual_review=None))
-        run = self.wiki / "creative-runs" / "saved-run"
+        run = self.runs / "saved-run"
         original = json.loads((run / "manifest.json").read_text())
         direction = {"stage": "prompt", "confirmed": True, "video_prompt": "Keep the arrival calm.", "accepted_omissions": ["timing", "music"]}
         unapproved = self._write_brief({**direction, "confirmed": False}, "unapproved-prompt.json")
@@ -135,7 +145,7 @@ class VideoCreatesItTests(unittest.TestCase):
         without_waiver = self._write_brief(prompt, "silent-prompt.json")
         with self.assertRaises(SystemExit):
             self._run(SimpleNamespace(brief=str(without_waiver), run_id="silent-run", visual_review=None))
-        manifest_path = self.wiki / "creative-runs" / "silent-run" / "manifest.json"
+        manifest_path = self.runs / "silent-run" / "manifest.json"
         self.assertEqual(json.loads(manifest_path.read_text())["status"], "storyboard_ready")
         waived = self._write_brief({**prompt, "accepted_omissions": ["timing", "sfx", "music"]}, "silent-approved.json")
         self._run(SimpleNamespace(brief=str(waived), run_id="silent-run", visual_review=None))
@@ -163,7 +173,7 @@ class VideoCreatesItTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self._run(SimpleNamespace(brief=str(unapproved), run_id="video-run-002", visual_review=None))
         master = self._approved_master("video-run-002", master_value)
-        index = (self.wiki / "creative-runs" / "video-run-002" / "index.md").read_text()
+        index = (self.runs / "video-run-002" / "index.md").read_text()
         self.assertIn("Omni text input for approval", index)
         self.assertIn('"type": "text"', index)
         self.assertIn("Captain arrives beside customer", index)
@@ -180,7 +190,7 @@ class VideoCreatesItTests(unittest.TestCase):
                 caller=fake_video,
                 image_caller=lambda *_: (png_bytes(), "image/png"),
             )
-        run = self.wiki / "creative-runs" / "video-run-002"
+        run = self.runs / "video-run-002"
         manifest = json.loads((run / "manifest.json").read_text())
         self.assertEqual(manifest["status"], "video_review_pending")
         self.assertTrue((run / manifest["approved_brief"]).is_file())
@@ -215,7 +225,7 @@ class VideoCreatesItTests(unittest.TestCase):
         storyboard = self._write_brief(brief, "three-panel-board.json")
         self._run(SimpleNamespace(brief=str(storyboard), run_id="video-run-panels", visual_review=None))
         master = self._approved_master("video-run-panels", {**brief, "video_prompt": "One continuous chai-stall scene."}, "three-panel-master.json")
-        run = self.wiki / "creative-runs" / "video-run-panels"
+        run = self.runs / "video-run-panels"
         index = (run / "index.md").read_text()
         self.assertIn("<FIRST_FRAME>@Image1", index)
         self.assertIn("<IMAGE_REF_0>@Image2", index)
@@ -270,7 +280,7 @@ class VideoCreatesItTests(unittest.TestCase):
             revision = self._approved_master("video-run-edit", {**brief, "video_prompt": "Make the reaction a small smile. Keep the rest the same.", "edit_from": "master-9x16-v1.mp4"}, "edit-second.json")
             self._run(SimpleNamespace(brief=str(revision), run_id="video-run-edit", visual_review=None), caller=caller)
         self.assertEqual(caller.call_args.args[5], "interaction-first")
-        manifest = json.loads((self.wiki / "creative-runs" / "video-run-edit" / "manifest.json").read_text())
+        manifest = json.loads((self.runs / "video-run-edit" / "manifest.json").read_text())
         self.assertEqual(manifest["candidates"][-1]["name"], "master-9x16-v2.mp4")
         self.assertEqual(manifest["candidates"][-1]["interaction_id"], "interaction-second")
         self.assertEqual(manifest["candidates"][-1]["request"]["edited_from"], "master-9x16-v1.mp4")
@@ -292,7 +302,7 @@ class VideoCreatesItTests(unittest.TestCase):
                     SimpleNamespace(brief=str(master), run_id="video-run-resume", visual_review=None),
                     caller=video_caller, image_caller=image_caller, music_caller=music_caller,
                 )
-        run = self.wiki / "creative-runs" / "video-run-resume"
+        run = self.runs / "video-run-resume"
         checkpointed = json.loads((run / "manifest.json").read_text())
         self.assertEqual(checkpointed["status"], "master_checkpointed")
         self.assertTrue((run / checkpointed["master_checkpoint"]["raw_video"]).is_file())
@@ -321,9 +331,7 @@ class VideoCreatesItTests(unittest.TestCase):
              patch.object(video, "finish_video", side_effect=ValueError("ffmpeg failed")):
             with self.assertRaisesRegex(ValueError, "ffmpeg failed"):
                 self._run(SimpleNamespace(brief=str(master), run_id="video-run-offline-finish", visual_review=None), caller=lambda *_: (b"video", "video/mp4", "interaction-offline"), image_caller=lambda *_: (png_bytes(), "image/png"))
-        with patch.dict(os.environ, {"BOB_SELECTED_CUSTOMER_ID": self.customer}, clear=True), \
-             patch.object(video, "STATE_ROOT", self.root), \
-             patch.object(video, "account_wiki_dir", lambda _: self.wiki), \
+        with patch.dict(os.environ, {"BOB_DATA_DIR": str(self.root / "data"), "BOB_INPUT_DIR": str(self.root)}, clear=True), \
              patch.object(video, "validate_video", return_value={"integrity": "passed"}), \
              patch.object(video, "finish_video", return_value={"integrity": "passed"}):
             video.create_video(SimpleNamespace(brief=str(master), run_id="video-run-offline-finish", visual_review=None))
@@ -345,7 +353,7 @@ class VideoCreatesItTests(unittest.TestCase):
                 image_caller=image_caller,
                 music_caller=lambda *_: (_ for _ in ()).throw(video.ProviderPolicyBlocked("music", "Use a different music direction.")),
             )
-        run = self.wiki / "creative-runs" / "video-run-music-policy"
+        run = self.runs / "video-run-music-policy"
         manifest = json.loads((run / "manifest.json").read_text())
         self.assertEqual(manifest["status"], "music_direction_needed")
         self.assertTrue((run / manifest["master_checkpoint"]["raw_video"]).is_file())
@@ -382,7 +390,7 @@ class VideoCreatesItTests(unittest.TestCase):
                 caller=video_caller,
                 image_caller=image_caller,
             )
-        run = self.wiki / "creative-runs" / "video-run-video-policy"
+        run = self.runs / "video-run-video-policy"
         manifest = json.loads((run / "manifest.json").read_text())
         self.assertEqual(manifest["status"], "video_direction_needed")
         self.assertTrue((run / "references" / "storyboard-panel-1.png").is_file())
@@ -399,7 +407,7 @@ class VideoCreatesItTests(unittest.TestCase):
         self.assertEqual(video_caller.call_count, 2)
 
     def test_landscape_adaptation_requires_reviewed_master(self):
-        run = self.wiki / "creative-runs" / "video-run-003"; (run / "outputs").mkdir(parents=True)
+        run = self.runs / "video-run-003"; (run / "outputs").mkdir(parents=True)
         (run / "outputs" / "master-9x16-v1.mp4").write_bytes(b"video")
         manifest = {
             "run_id": "video-run-003", "customer_id": self.customer, "status": "video_master_ready",
@@ -410,7 +418,7 @@ class VideoCreatesItTests(unittest.TestCase):
         brief = self._write_brief({"stage": "adaptation", "confirmed": True, "master_name": "master-9x16-v1.mp4"}, "adapt.json")
         with patch.object(video, "adapt_portrait_to_landscape", return_value={"integrity": "passed"}):
             self._run(SimpleNamespace(brief=str(brief), run_id="video-run-003", visual_review=None))
-        output = self.wiki / "creative-runs" / "video-run-003" / "outputs" / "adapt-16x9-v1.mp4"
+        output = self.runs / "video-run-003" / "outputs" / "adapt-16x9-v1.mp4"
         self.assertFalse(output.exists())
         manifest = json.loads((run / "manifest.json").read_text())
         self.assertEqual(manifest["status"], "video_review_pending")
@@ -492,7 +500,7 @@ class VideoCreatesItTests(unittest.TestCase):
         self.assertEqual([path.name for path in video_caller.call_args.args[3]], ["storyboard-panel-1.png", "storyboard-panel-2.png"])
         self.assertIsNone(video_caller.call_args.args[5])
         self.assertEqual(finish.call_args.kwargs["overlay_start_seconds"], 4.5)
-        self.assertNotIn('"tts_model"', (self.wiki / "creative-runs" / "video-run-clean-plate" / "details" / "master-9x16-v1.md").read_text())
+        self.assertNotIn('"tts_model"', (self.runs / "video-run-clean-plate" / "details" / "master-9x16-v1.md").read_text())
 
     def test_finishing_never_uses_visual_duration_cutoff(self):
         raw_qa = {"integrity": "passed"}

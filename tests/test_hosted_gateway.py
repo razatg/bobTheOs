@@ -928,47 +928,17 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(video.json()['type'], 'video')
             self.assertIn('?raw=1', video.json()['media_url'])
 
-    def test_client_creative_config_is_masked_and_reaches_only_runtime_file(self):
-        csrf=self.bootstrap(); store=self.app.state.store
+    def test_the_old_gemini_key_becomes_creative_studios_connection(self):
+        from server.app import migrate_creative_configs
+        from kernel.identity.connections import connection
+        self.bootstrap(); store=self.app.state.store
         client_id=store.one('SELECT id FROM client_instances')['id']
-        saved=self.client.put(
-            f'/api/admin/clients/{client_id}/creative-config',
-            headers={'X-CSRF-Token':csrf},
-            json={'api_key':'gemini-secret-value'},
-        )
-        self.assertEqual(saved.status_code,200,saved.text)
-        self.assertNotIn('gemini-secret-value',saved.text)
-        shown=self.client.get(f'/api/admin/clients/{client_id}/creative-config',headers={'X-CSRF-Token':csrf})
-        self.assertEqual(shown.json(),{'configured':True,'provider':'gemini'})
-        row=store.one('SELECT * FROM client_creative_configs WHERE client_instance_id=?',(client_id,))
-        self.assertTrue(row['api_key_ref'].startswith('secret:'))
-        self.assertEqual(row['image_model'],'')
-        self.assertNotIn('gemini-secret-value',json.dumps(dict(row)))
-        retained=self.client.put(f'/api/admin/clients/{client_id}/creative-config',
-            headers={'X-CSRF-Token':csrf},json={'api_key':''})
-        self.assertEqual(retained.status_code,200,retained.text)
-        self.assertEqual(store.one('SELECT api_key_ref FROM client_creative_configs WHERE client_instance_id=?',
-            (client_id,))['api_key_ref'],row['api_key_ref'])
-
-        add_google_account(store,client_id,'creative-account','1234567890','Creative account',active=1)
-        seen={}
-        class KeyRunner(FakeRunner):
-            async def run(inner, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
-                path=Path(policy.environment['BOB_CREATIVE_PROVIDER_CONFIG'])
-                seen.update(path=path, content=json.loads(path.read_text()), workspace=Path(workspace))
-                return await FakeRunner.run(inner, backend, session_id, prompt, workspace, policy, emit, cancel_event)
-        self.app.state.runner=KeyRunner()
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
-        sent=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},json={'content':'Check static creatives'})
-        self.assertEqual(sent.status_code,200,sent.text)
-        import time
-        for _ in range(100):
-            if seen and not seen['path'].exists(): break
-            time.sleep(.05)
-        self.assertEqual(seen['content'],{'provider':'gemini','api_key':'gemini-secret-value'})
-        self.assertFalse(seen['path'].is_relative_to(seen['workspace'].parent))
-        self.assertFalse(seen['path'].exists())
-        self.assertNotIn('gemini-secret-value',self.app.state.runner.calls[-1]['prompt'])
+        ref=self.app.state.secrets.put('gemini-secret-value')
+        store.run("INSERT INTO client_creative_configs (client_instance_id,provider,api_key_ref,image_model,created_at,updated_at) VALUES (?,?,?,?,?,?)",
+                  (client_id,'gemini',ref,'','2026-01-01','2026-01-01'))
+        migrate_creative_configs(store)
+        self.assertEqual(connection(store,client_id,'creative-studio').secrets,{'api_key':ref})
+        self.assertEqual(self.client.get(f'/api/admin/clients/{client_id}/creative-config').status_code,404)
 
     def test_set_me_up_is_a_chat_response_with_google_url(self):
         admin_csrf=self.bootstrap()
@@ -1088,7 +1058,8 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('admin-codex-sessions', html)
         for screen in ('admin-dashboard','admin-clients'):
             self.assertIn(screen,html)
-        for section in ('OVERVIEW','RESOURCES','USERS & ACCESS','CREATIVE'):
+        self.assertNotIn('creative-config',js)
+        for section in ('OVERVIEW','RESOURCES','USERS & ACCESS'):
             self.assertIn(section,js)
         self.assertNotIn('mcc_',js)
         self.assertIn('GENERATE INVITE CODE',js)
@@ -1113,7 +1084,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=56', html)
+        self.assertIn('/static/app.js?v=57', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1123,7 +1094,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('data-upload-kind="video"', html)
         self.assertIn("fetch(`/api/assets?filename=", js)
         self.assertIn("kind==='video'?'.mp4,video/mp4'", js)
-        self.assertIn('SAVE GEMINI KEY', js)
+        self.assertNotIn('SAVE GEMINI KEY', js)   # the key is Creative Studio's connection (PLUGINS tab)
         self.assertNotIn('creative-image-model', js)
         self.assertIn("page.type==='image'", js)
         self.assertIn('artifactSaveTimer', js)
@@ -1167,10 +1138,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=56')
+        bundle=self.client.get('/static/app.js?v=57')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=56',shell.text)
+        self.assertIn('/static/app.js?v=57',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 

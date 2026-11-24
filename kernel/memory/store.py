@@ -7,7 +7,7 @@ from pathlib import Path
 
 from kernel.errors import die
 from kernel.memory.provenance import job_provenance
-from kernel.memory.wiki import KINDS, MemoryError, Page, Provenance, client_wiki, save_page
+from kernel.memory.wiki import KINDS, MemoryError, Page, Provenance, client_wiki, save_page, show_in_view
 
 
 def save_from_turn(kind: str, title: str, body: str, *, period: str = "", resource: str = "",
@@ -27,6 +27,7 @@ def save_from_turn(kind: str, title: str, body: str, *, period: str = "", resour
         path = save_page(client_wiki(Path(root), client), page, provenance, names)
     except MemoryError as exc:
         die(str(exc))
+    _show(env, client_wiki(Path(root), client), path)
     return {"saved": path, "title": title.strip(), "drew_on": [names.get(f, f) for f in provenance.folders],
             "link": f"[[artifact:wiki/{path}|{title.strip()}]]",
             "note": "Saved. Put the link in your reply; do not mention folders or paths."}
@@ -53,3 +54,38 @@ def _workspace_file(name: str, env: dict[str, str]) -> Path:
         if inside and path.relative_to(inside).parts[:1] != ("wiki",) and path.is_file():
             return path
     die(f"{name} is not a file in this conversation's workspace")
+
+
+def save_result(result: dict, result_dir: Path, provenance: Provenance, names: dict[str, str],
+                environment: dict[str, str]) -> dict[str, object]:
+    """A plugin command's result.json, saved the same way as a page Bob saves (kernel.runtime.handover)."""
+    root, client = environment.get("BOB_SHARED_STATE_ROOT", ""), environment.get("BOB_CLIENT_INSTANCE_ID", "")
+    if not root or not client:
+        raise MemoryError("the client wiki is not available here")
+    kind, title = str(result.get("kind", "")), str(result.get("title", "")).strip()
+    if kind not in KINDS:
+        raise MemoryError(f"result kind must be one of: {', '.join(KINDS)}")
+    body = str(result.get("body") or "")
+    if result.get("body_file"):
+        body = _inside(result_dir, str(result["body_file"])).read_text(errors="replace")
+    attachments = {name: _inside(result_dir, name) for name in result.get("files") or []}
+    page = Page(kind, title, body, str(result.get("period") or ""), attachments=attachments,
+                editable=bool(result.get("editable")), key=str(result.get("key") or ""))
+    wiki = client_wiki(Path(root), client)
+    path = save_page(wiki, page, provenance, names)
+    _show(environment, wiki, path)
+    files = f"wiki/{Path(path).with_suffix('.files').as_posix()}/" if attachments else ""
+    return {"saved": path, "title": title, "link": f"[[artifact:wiki/{path}|{title}]]", "files": files}
+
+
+def _inside(folder: Path, name: str) -> Path:
+    path = (folder / name).resolve()
+    if not path.is_relative_to(folder.resolve()) or not path.is_file():
+        raise MemoryError(f"{name} is not a file the command left in its result folder")
+    return path
+
+
+def _show(env: dict[str, str], wiki: Path, relative: str) -> None:
+    state = env.get("BOB_STATE_ROOT", "")
+    if state:
+        show_in_view(Path(state) / "wiki", wiki, relative)

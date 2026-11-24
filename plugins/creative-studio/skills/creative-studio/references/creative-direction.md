@@ -8,7 +8,7 @@ Treat aesthetic suggestions, rough copy, example scenes, and “something like t
 
 ## Creative distance by route
 
-- **LOW edit:** Preserve the source proposition, approved copy, brand identity, key subject, broad composition, and native dimensions. Make the agreed controlled improvement visibly distinct at normal feed size; a pixel-for-pixel restaging or an imperceptible polish is not a replacement.
+- **Edit:** Preserve the source proposition, approved copy, brand identity, key subject, broad composition, and native dimensions. Make the agreed controlled improvement visibly distinct at normal feed size; a pixel-for-pixel restaging or an imperceptible polish is not a replacement.
 - **Ratio adaptation:** Preserve the approved concept, proposition, and visual identity, but recompose it for the new canvas rather than stretching or blindly cropping it.
 - **Fresh concept:** Preserve hard facts, brand identity, required product roles, and approved copy. Unless the user explicitly asks for a close adaptation, create a materially new focal idea, composition, subject arrangement, framing, and reading path.
 
@@ -31,7 +31,7 @@ Use these as judgment principles, not quotations or a fixed house style:
 Choose and review the concept against:
 
 - **Attention:** Is there a distinctive focal idea that can stop the intended audience?
-- **Creative transformation:** Is the degree of departure right for the route: recognisable for a LOW edit, faithfully recomposed for an adaptation, or materially new for a fresh concept?
+- **Creative transformation:** Is the degree of departure right for the route: recognisable for an edit, faithfully recomposed for an adaptation, or materially new for a fresh concept?
 - **Comprehension:** Can the proposition and visual story be understood quickly?
 - **Relevance:** Does it connect to a real audience need, occasion, tension, or benefit?
 - **Product ownership:** Are the brand and product proof essential to the idea rather than decorative?

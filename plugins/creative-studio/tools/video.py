@@ -1,4 +1,6 @@
-"""Account-scoped image-to-video creation and storyboard lifecycle."""
+"""Image-to-video: a storyboard people can edit, an approved production prompt, a master, a 16:9 adaptation.
+
+A run lives in this plugin's folder; after each step it leaves its page and a `creative.json` for Bob to save."""
 
 from __future__ import annotations
 
@@ -17,9 +19,9 @@ from urllib.request import Request, urlopen
 
 import yaml
 
-from lib.bob.creates_it.generate import _call_gemini, _mime_for, _provider_config
-from lib.bob.creates_it.video_media import adapt_portrait_to_landscape, fit_card_image, finish_video, probe_video, render_overlay, validate_video
-from lib.bob.platform.core import STATE_ROOT, account_wiki_dir, die, load_profile
+from common import die, input_file, leave_result, run_root
+from images import _call_gemini, _mime_for, _provider_config
+from video_media import adapt_portrait_to_landscape, fit_card_image, finish_video, probe_video, render_overlay, validate_video
 
 
 VIDEO_REVIEW_CHECKS = (
@@ -63,20 +65,8 @@ def _read_json(path: Path, label: str) -> dict[str, Any]:
     return value
 
 
-def _selected_customer_id() -> str:
-    selected = re.sub(r"\D", "", os.getenv("BOB_SELECTED_CUSTOMER_ID", ""))
-    profile = load_profile(required=not bool(selected))
-    customer_id = selected or re.sub(r"\D", "", str(profile.get("google_ads_customer_id", "")))
-    if not customer_id:
-        die("video creation requires a selected account")
-    return customer_id
-
-
 def _safe_state_file(value: str, label: str) -> Path:
-    path = Path(value).expanduser().resolve()
-    if STATE_ROOT.resolve() not in path.parents or not path.is_file() or path.is_symlink():
-        die(f"{label} must be a file inside Bob's state root")
-    return path
+    return input_file(value, label)
 
 
 def _catalog_section(name: str) -> dict[str, Any]:
@@ -324,10 +314,24 @@ def _save_master_checkpoint(manifest_path: Path, manifest: dict[str, Any], check
 
 
 def _write_index(path: Path, manifest: dict[str, Any]) -> None:
+    """Write the run's page and creative.json, and leave them for Bob to save (people may edit the board)."""
+    _write_page(path, manifest)
+    run_dir = path.parent
+    outputs = [{"file": f"outputs/{item['name']}", "media": "video", "derived_from": [],
+                "role": "video" if item.get("candidate_type") == "video_master" else "adaptation",
+                "status": {"passed": "ready", "failed": "rejected"}.get(item.get("review_status"), "pending")}
+               for item in manifest.get("candidates", [])]
+    (run_dir / "creative.json").write_text(json.dumps({"type": "creative", "version": 1, "run_id": manifest["run_id"],
+                                                         "title": manifest.get("title") or "Video storyboard",
+                                                         "outputs": outputs}, indent=2) + "\n")
+    title = str(manifest.get("title") or "Video storyboard")
+    leave_result(run_dir, title, f"{title}-{manifest['run_id'][:6]}", editable=True)
+
+
+def _write_page(path: Path, manifest: dict[str, Any]) -> None:
     brief = manifest["storyboard"]
     lines = [
-        "<!-- bob-video-storyboard -->",
-        f"# Video storyboard · {manifest['customer_id']}",
+        f"# {manifest.get('title') or 'Video storyboard'}",
         "",
         f"Status: **{manifest['status'].replace('_', ' ')}**",
         "",
@@ -398,22 +402,6 @@ def _write_index(path: Path, manifest: dict[str, Any]) -> None:
                 lines.append(f"[View generation details]({candidate['detail_page']})")
                 lines.append("")
     path.write_text("\n".join(lines).rstrip() + "\n")
-
-
-def _update_account_index(path: Path, manifest: dict[str, Any]) -> None:
-    text = path.read_text() if path.exists() else "# Bob — Wiki Index\n"
-    heading = "## Action Items"
-    if heading not in text:
-        text = text.rstrip() + f"\n\n{heading}\n"
-    marker = f"<!-- creative-run:{manifest['run_id']} -->"
-    title = re.sub(r"[\[\]\r\n]+", " ", str(manifest.get("title") or "Video storyboard")).strip()
-    date = str(manifest["created_at"])[:10]
-    row = f"- [{title} — {date}](creative-runs/{manifest['run_id']}/index.md) — video storyboard; review-only"
-    text = re.sub(rf"(?m)^{re.escape(marker)}\n- .*\n?", "", text)
-    match = re.search(rf"(?m)^{re.escape(heading)}\s*$", text)
-    insert = match.end() if match else len(text)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text((text[:insert] + f"\n\n{marker}\n{row}" + text[insert:]).rstrip() + "\n")
 
 
 def _extract_video(payload: Any) -> tuple[bytes, str, str]:
@@ -568,7 +556,7 @@ def _pause_for_policy(
     )
 
 
-def _stage_storyboard(customer_id: str, run_id: str, brief: dict[str, Any], image_caller: Callable[..., tuple[bytes, str]]) -> None:
+def _stage_storyboard(run_id: str, brief: dict[str, Any], image_caller: Callable[..., tuple[bytes, str]]) -> None:
     sections = _storyboard_sections(brief)
     panels = _storyboard_panels(brief)
     _music_provider(brief)
@@ -584,7 +572,7 @@ def _stage_storyboard(customer_id: str, run_id: str, brief: dict[str, Any], imag
     preview_mode = str(brief.get("storyboard_fidelity") or "high_fidelity")
     if preview_mode not in {"low_fidelity", "high_fidelity"}:
         die("storyboard fidelity must be low_fidelity or high_fidelity")
-    run_dir = account_wiki_dir(customer_id) / "creative-runs" / run_id
+    run_dir = run_root(run_id)
     manifest_path = run_dir / "manifest.json"
     existing = _read_json(manifest_path, "video run manifest") if manifest_path.exists() else {}
     revision = int(existing.get("storyboard_revision") or 0) + 1
@@ -613,8 +601,7 @@ def _stage_storyboard(customer_id: str, run_id: str, brief: dict[str, Any], imag
             shutil.copyfile(source, path)
         panel_files.append(str(path.relative_to(run_dir)))
     manifest = {
-        "run_id": run_id, "customer_id": customer_id, "title": str(brief.get("title") or "Video storyboard"),
-        "decision_id": brief.get("decision_id") or existing.get("decision_id"),
+        "run_id": run_id, "title": str(existing.get("title") or brief.get("title") or "Video storyboard"),
         "created_at": existing.get("created_at") or _now(), "updated_at": _now(), "status": "storyboard_ready",
         "storyboard_revision": revision, "storyboard_hash": _storyboard_hash(sections, brief),
         "scene_fingerprint": scene_fingerprint, "storyboard_fidelity": preview_mode,
@@ -624,16 +611,15 @@ def _stage_storyboard(customer_id: str, run_id: str, brief: dict[str, Any], imag
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     _write_index(run_dir / "index.md", manifest)
-    _update_account_index(account_wiki_dir(customer_id) / "Index.md", manifest)
-    print(f"[[artifact:wiki/{customer_id}/creative-runs/{run_id}/index.md|Open the video storyboard]]")
+    print(f"storyboard ready: run {run_id}")
 
 
-def _stage_prompt(customer_id: str, run_id: str, brief: dict[str, Any]) -> None:
-    run_dir = account_wiki_dir(customer_id) / "creative-runs" / run_id
+def _stage_prompt(run_id: str, brief: dict[str, Any]) -> None:
+    run_dir = run_root(run_id)
     manifest_path = run_dir / "manifest.json"
     manifest = _read_json(manifest_path, "video run manifest")
-    if manifest.get("customer_id") != customer_id or brief.get("confirmed") is not True:
-        die("production prompt requires approval of this account's storyboard")
+    if brief.get("confirmed") is not True:
+        die("production prompt requires approval of this run's storyboard")
     storyboard = manifest.get("storyboard") if isinstance(manifest.get("storyboard"), dict) else {}
     panels = storyboard.get("panels") if isinstance(storyboard.get("panels"), list) else []
     panel_files = storyboard.get("panel_files") if isinstance(storyboard.get("panel_files"), list) else []
@@ -667,15 +653,15 @@ def _stage_prompt(customer_id: str, run_id: str, brief: dict[str, Any]) -> None:
     _write_index(run_dir / "index.md", manifest)
     print(f"production prompt ready: {prompt_hash[:12]}")
     print(prompt)
-    print(f"[[artifact:wiki/{customer_id}/creative-runs/{run_id}/index.md|Review the production prompt]]")
+    print(f"production prompt saved on the run page: run {run_id}")
 
 
-def _stage_master(customer_id: str, run_id: str, brief: dict[str, Any], caller: Callable[..., tuple[bytes, str, str]], music_caller: Callable[..., tuple[bytes, str]]) -> None:
+def _stage_master(run_id: str, brief: dict[str, Any], caller: Callable[..., tuple[bytes, str, str]], music_caller: Callable[..., tuple[bytes, str]]) -> None:
     _music_provider(brief)
-    run_dir = account_wiki_dir(customer_id) / "creative-runs" / run_id
+    run_dir = run_root(run_id)
     manifest_path = run_dir / "manifest.json"
     manifest = _read_json(manifest_path, "video run manifest")
-    if manifest.get("customer_id") != customer_id or manifest.get("status") not in {"prompt_ready", "master_checkpointed"}:
+    if manifest.get("status") not in {"prompt_ready", "master_checkpointed"}:
         die("video master requires an approved production prompt in this run")
     if brief.get("confirmed") is not True or brief.get("prompt_confirmed") is not True:
         die("video master requires separate storyboard and production-prompt approvals")
@@ -802,13 +788,13 @@ def _stage_master(customer_id: str, run_id: str, brief: dict[str, Any], caller: 
     print(f"video output ready: {name}")
 
 
-def _record_visual_review(customer_id: str, run_id: str, path_text: str) -> None:
+def _record_visual_review(run_id: str, path_text: str) -> None:
     review_path = _safe_state_file(path_text, "video visual review")
     payload = _read_json(review_path, "video visual review")
     reviews = payload.get("reviews")
     if not isinstance(reviews, list) or not reviews:
         die("video visual review must contain a non-empty reviews list")
-    run_dir = account_wiki_dir(customer_id) / "creative-runs" / run_id
+    run_dir = run_root(run_id)
     manifest_path = run_dir / "manifest.json"; manifest = _read_json(manifest_path, "video run manifest")
     pending = {str(item.get("name")): item for item in manifest.get("candidates", []) if item.get("review_status") == "pending"}
     submitted: set[str] = set()
@@ -845,12 +831,11 @@ def _record_visual_review(customer_id: str, run_id: str, path_text: str) -> None
         manifest["status"] = "video_adaptations_ready"
     manifest["updated_at"] = _now(); manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
     _write_index(run_dir / "index.md", manifest)
-    if passed:
-        print(f"[[artifact:wiki/{customer_id}/creative-runs/{run_id}/index.md|Open the video review]]")
+    print(f"video review passed: {len(passed)}")
 
 
-def _stage_adaptation(customer_id: str, run_id: str, brief: dict[str, Any]) -> None:
-    run_dir = account_wiki_dir(customer_id) / "creative-runs" / run_id
+def _stage_adaptation(run_id: str, brief: dict[str, Any]) -> None:
+    run_dir = run_root(run_id)
     manifest_path = run_dir / "manifest.json"; manifest = _read_json(manifest_path, "video run manifest")
     if brief.get("confirmed") is not True or manifest.get("status") != "video_master_ready":
         die("video adaptation requires an explicitly approved, visually reviewed master")
@@ -867,38 +852,29 @@ def _stage_adaptation(customer_id: str, run_id: str, brief: dict[str, Any]) -> N
     print(f"video adaptation ready: {candidate['name']}")
 
 
+FILE_OPTIONS = {"source": "source_image", "logo": "logo_image"}
+
+
 def create_video(args: Any, caller: Callable[..., tuple[bytes, str, str]] = _call_omni, image_caller: Callable[..., tuple[bytes, str]] = _call_gemini, music_caller: Callable[..., tuple[bytes, str]] = _call_lyria) -> None:
     """Create or update one review-only image-to-video run."""
-    customer_id = _selected_customer_id()
     if getattr(args, "visual_review", None):
-        _record_visual_review(customer_id, _safe_run_id(str(args.run_id or "")), str(args.visual_review))
+        _record_visual_review(_safe_run_id(str(args.run_id or "")), str(args.visual_review))
         return
     if not getattr(args, "brief", None):
-        die("video-create requires a private storyboard brief")
-    brief_path = _safe_state_file(str(args.brief), "video brief")
-    brief = _read_json(brief_path, "video brief")
-    if brief.get("customer_id") and re.sub(r"\D", "", str(brief["customer_id"])) != customer_id:
-        die("video brief belongs to a different account")
+        die("create-video needs --brief")
+    brief = _read_json(_safe_state_file(str(args.brief), "video brief"), "video brief")
+    # Files come as options so Bob can copy them into the run; the brief refers to them by role.
+    for option, key in FILE_OPTIONS.items():
+        if getattr(args, option, None):
+            brief[key] = str(_safe_state_file(str(getattr(args, option)), f"{option} image"))
+    if getattr(args, "card", None):
+        brief["end_card"] = {**(brief.get("end_card") or {}), "image": str(_safe_state_file(str(args.card), "final card"))}
     run_id = _safe_run_id(str(getattr(args, "run_id", "") or brief.get("run_id") or uuid.uuid4().hex[:12]))
-    saved_manifest = account_wiki_dir(customer_id) / "creative-runs" / run_id / "manifest.json"
-    saved_decision = _read_json(saved_manifest, "video run manifest").get("decision_id") if saved_manifest.exists() else None
-    decision_id = brief.get("decision_id") or saved_decision
-    if saved_decision and saved_decision != decision_id:
-        die("video revision cannot change its linked decision")
-    if decision_id:
-        from kernel.memory.decisions.records import get
-        get(STATE_ROOT, customer_id, str(decision_id))
     stage = str(brief.get("stage") or "storyboard")
-    if stage == "storyboard":
-        _stage_storyboard(customer_id, run_id, brief, image_caller)
-        return
-    if stage == "prompt":
-        _stage_prompt(customer_id, run_id, brief)
-        return
-    if stage == "master":
-        _stage_master(customer_id, run_id, brief, caller, music_caller)
-        return
-    if stage == "adaptation":
-        _stage_adaptation(customer_id, run_id, brief)
-        return
-    die("video brief stage must be storyboard, prompt, master, or adaptation")
+    stages = {"storyboard": lambda: _stage_storyboard(run_id, brief, image_caller),
+              "prompt": lambda: _stage_prompt(run_id, brief),
+              "master": lambda: _stage_master(run_id, brief, caller, music_caller),
+              "adaptation": lambda: _stage_adaptation(run_id, brief)}
+    if stage not in stages:
+        die("video brief stage must be storyboard, prompt, master, or adaptation")
+    stages[stage]()

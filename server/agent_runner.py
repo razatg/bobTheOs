@@ -128,7 +128,7 @@ def bob_mcp_server(environment, schedule_action: str | None = None):
         'BOB_METADATA_DB',
         'BOB_CLIENT_INSTANCE_ID',
         'BOB_GOOGLE_ADS_RUNTIME_CONFIG',
-        'BOB_CREATIVE_PROVIDER_CONFIG',
+        'BOB_CONNECTIONS_FILE',
         'BOB_ACCOUNT_PERMISSION',
         'BOB_SELECTED_CUSTOMER_ID',
         'BOB_EXPLORATION_DIR',

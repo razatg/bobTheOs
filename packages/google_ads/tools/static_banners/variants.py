@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import json
+import os
 import shutil
 import uuid
 from pathlib import Path
@@ -148,16 +149,100 @@ def suggest_static_variants(args: argparse.Namespace) -> None:
         "assets": manifest_assets,
     }
     manifest_path = _write_static_banner_manifest(run_dir, manifest_payload)
+    image_set = _write_image_set(run_dir, manifest_path, manifest_payload)
 
     downloaded = sum(1 for asset in manifest_assets if asset.get("download_status") == "downloaded")
     with_url = sum(1 for asset in manifest_assets if asset.get("source_url"))
     print(f"{selection} static image sources written: {manifest_path}")
     print(f"candidate images downloaded: {downloaded}/{len(manifest_assets)}")
     print(f"source URLs present: {with_url}/{len(manifest_assets)}")
+    print(f"image set for a creative plugin: {image_set}")
     if selection == "low":
-        print("next: use the bob-creates-it LOW edit route with this manifest")
+        print("next: an edit of each LOW image (one output per image, same size), from this image set")
     else:
-        print("next: use the bob-creates-it concept route; agree creative families before generating masters")
+        print("next: a new concept from this image set; agree creative families before generating masters")
+
+
+def _write_image_set(run_dir: Path, manifest_path: Path, manifest: dict[str, Any]) -> Path:
+    """The selected images in Bob's image-set format, for any plugin that makes creatives. Placements
+    stay in this plugin's own manifest, named by `source.ref`; publishing reads them back from there."""
+    try:
+        sources = json.loads(os.environ.get("BOB_ENGINEERED_SOURCES") or "{}")
+    except ValueError:
+        sources = {}
+    images = []
+    for asset in manifest["assets"]:
+        local = Path(str(asset.get("local_path") or ""))
+        if asset.get("download_status") != "downloaded" or not local.is_file() or local.parent != run_dir:
+            continue
+        where = " / ".join(str(asset.get(key) or "") for key in ("campaign_name", "ad_group_name") if asset.get(key))
+        images.append({"id": str(asset["asset_id"]), "file": local.name, "width": int(number(asset.get("width")) or 0),
+                       "height": int(number(asset.get("height")) or 0),
+                       "label": "LOW" if manifest["selection"] == "low" else "requested",
+                       "notes": where})
+    contract = manifest.get("generation_contract") or {}
+    doc = {"type": "image-set", "version": 1,
+           "title": f"{manifest['selection'].upper() if manifest['selection'] == 'low' else 'Selected'} static images, "
+                    f"{manifest['period']['start']} to {manifest['period']['end']}",
+           "notes": "; ".join(f"{key.replace('_', ' ')}: {value}" for key, value in contract.items()
+                              if key not in {"upload_scope", "source_visual_step"}),
+           "source": {"plugin": "google-ads", "resource": str(sources.get("google-ads") or ""), "ref": str(manifest_path)},
+           "images": images}
+    path = run_dir / "image-set.json"
+    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+    return path
+
+
+def _placements_publish_ready(placements: list[dict[str, str]]) -> bool:
+    if not placements or any(not placement["ad_group_id"].isdigit() for placement in placements):
+        return False
+    if len(placements) > 1 and any(not placement["ad_id"].isdigit() for placement in placements):
+        return False
+    return all(not placement["ad_id"] or placement["ad_id"].isdigit() for placement in placements)
+
+
+def _asset_placements(asset: dict[str, Any]) -> list[dict[str, str]]:
+    return [{"ad_group_id": str(item.get("ad_group_id", "")), "ad_id": str(item.get("ad_id", ""))}
+            for item in (asset.get("duplicate_placements") or [asset]) if isinstance(item, dict)]
+
+
+def creative_plan(creative_path: Path) -> Path:
+    """An apply plan from a creative made from this account's image set: every ready image output replaces
+    the images it was derived from, in each of their placements. Kept beside the source manifest, so a
+    retry skips what was already replaced."""
+    try:
+        doc = json.loads(creative_path.read_text())
+    except (OSError, ValueError) as exc:
+        die(f"could not read the creative: {exc}")
+    source = doc.get("source") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict) or doc.get("type") != "creative" or not isinstance(source, dict) \
+            or source.get("plugin") != "google-ads" or not source.get("ref"):
+        die("this creative was not made from a Google Ads image set, so there is nothing in an ad to replace")
+    manifest_path = Path(str(source["ref"]))
+    _manifest, assets = _static_variant_manifest_assets(manifest_path)
+    changes, blocked = [], []
+    for output in doc.get("outputs") or []:
+        if output.get("status") != "ready" or output.get("media", "image") != "image":
+            continue
+        image = (creative_path.parent / str(output.get("file", ""))).resolve()
+        for asset_id in output.get("derived_from") or []:
+            asset = assets.get(str(asset_id))
+            placements = _asset_placements(asset) if asset else []
+            if not _placements_publish_ready(placements):
+                blocked.append({"asset_id": str(asset_id), "reason": "Google Ads placement details are required"})
+                continue
+            changes += [{"asset_id": str(asset_id), "ad_group_id": placement["ad_group_id"], "ad_id": placement["ad_id"],
+                         "replacement_image": str(image), "action": "replace"} for placement in placements]
+    plan_path = manifest_path.parent / f"apply-{doc.get('run_id') or 'creative'}.yaml"
+    import yaml as _yaml
+    previous = (_yaml.safe_load(plan_path.read_text()) or {}) if plan_path.exists() else {}
+    plan = {"customer_id": _manifest.get("customer_id", ""), "manifest": str(manifest_path), "creative": str(creative_path),
+            "changes": changes, "blocked_candidates": blocked, "applied": False,
+            "apply_results": previous.get("apply_results") or []}
+    if previous.get("decision_id"):
+        plan["decision_id"] = previous["decision_id"]
+    plan_path.write_text(_yaml.dump(plan, default_flow_style=False, allow_unicode=True, sort_keys=False))
+    return plan_path
 
 
 def _image_file_info(path: Path) -> dict[str, Any]:
@@ -212,6 +297,8 @@ def _resolve_relative_path(path_text: str, base_dir: Path) -> Path:
 
 
 def _load_static_variant_apply_changes(args: argparse.Namespace) -> tuple[dict[str, Any], list[dict[str, Any]], Path | None]:
+    if getattr(args, "creative", None):
+        args.plan = str(creative_plan(Path(args.creative).expanduser()))
     plan_path: Path | None = Path(args.plan).expanduser() if getattr(args, "plan", None) else None
     if plan_path:
         if not plan_path.exists():

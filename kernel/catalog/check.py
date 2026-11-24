@@ -41,6 +41,19 @@ def check_package(package_dir: Path, manifest: PackageManifest, *, uploaded: boo
     findings += _check_unused_inputs(manifest)
     findings += _check_mentions(package_dir, manifest)
     findings += _check_secrets(package_dir)
+    findings += _check_reach(manifest)
+    return findings
+
+
+def _check_reach(manifest: PackageManifest) -> list[Finding]:
+    """Programs it needs must be on this server; hosts it calls are shown for the Admin to review."""
+    import shutil
+
+    findings = [Finding("error", f"needs the program '{name}', which is not installed on this server")
+                for name in manifest.binaries if not shutil.which(name)]
+    if manifest.network:
+        findings.append(Finding("warning", "its commands can reach the network (declared hosts: "
+                                           + ", ".join(manifest.network) + "); review that before going live"))
     return findings
 
 

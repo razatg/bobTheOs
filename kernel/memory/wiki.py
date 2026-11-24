@@ -79,6 +79,9 @@ class Page:
     body: str
     period: str = ""
     files: list[Path] = field(default_factory=list)
+    attachments: dict[str, Path] = field(default_factory=dict)  # relative name -> file (keeps sub-folders)
+    editable: bool = False   # people may edit it on the Artifacts screen
+    key: str = ""            # names the page instead of the title (a plugin's run keeps one page per run)
 
 
 def client_wiki(state_root: Path, client_instance_id: str) -> Path:
@@ -98,11 +101,11 @@ def slug(name: str) -> str:
 
 # ------------------------------------------------------------------------------------------ placement
 
-def place(kind: str, title: str, folders: list[str], today: date | None = None) -> str:
+def place(kind: str, title: str, folders: list[str], today: date | None = None, key: str = "") -> str:
     """Where a page goes, from its kind and the resource folders the turn drew on."""
     if kind in WORK_KINDS:
         base = folders[0] if len(folders) == 1 else CROSS if folders else CLIENT
-        return f"{base}/{WORK_KINDS[kind]}/{(today or date.today()).isoformat()}-{slug(title)}.md"
+        return f"{base}/{WORK_KINDS[kind]}/{(today or date.today()).isoformat()}-{slug(key or title)}.md"
     if kind == "about":
         if len(folders) != 1:
             raise MemoryError("an About page describes exactly one resource; use it after working with that one only")
@@ -121,13 +124,15 @@ def save_page(wiki: Path, page: Page, provenance: Provenance, names: dict[str, s
     """Write one page where the kernel places it, with its provenance header; returns its path."""
     if not page.title.strip() or not page.body.strip():
         raise MemoryError("a page needs a title and a body")
-    relative = place(page.kind, page.title.strip(), provenance.folders, today)
+    relative = place(page.kind, page.title.strip(), provenance.folders, today, page.key)
     target = wiki / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     superseded = _retire(target, page.kind)
-    target.write_text(_header(page, provenance, superseded) + _body(page), encoding="utf-8")
-    if page.files:
-        _attach(page.files, target.with_suffix(".files"))
+    attachments = {**{source.name: source for source in page.files}, **page.attachments}
+    target.write_text(_header(page, provenance, superseded) + _link_attachments(_body(page), target, attachments),
+                      encoding="utf-8")
+    if attachments:
+        _attach(attachments, target.with_suffix(".files"))
     write_index(wiki, names or {})
     return relative
 
@@ -153,6 +158,9 @@ def _retire(target: Path, kind: str) -> str:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     for page in old:
         shutil.move(str(page), history / f"{page.stem}.{stamp}{page.suffix}")
+        files = page.with_suffix(".files")
+        if files.is_dir() and not files.is_symlink():
+            shutil.move(str(files), history / f"{page.stem}.{stamp}.files")
     return old[-1].name
 
 
@@ -175,6 +183,8 @@ def _header(page: Page, provenance: Provenance, superseded: str) -> str:
     data["saved_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     if superseded:
         data["supersedes"] = superseded
+    if page.editable:
+        data["editable"] = True
     return "---\n" + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100).strip() + "\n---\n\n"
 
 
@@ -185,12 +195,37 @@ def _body(page: Page) -> str:
     return body + "\n"
 
 
-def _attach(files: list[Path], folder: Path) -> None:
-    folder.mkdir(parents=True, exist_ok=True)
-    for source in files:
-        if source.is_symlink() or not source.is_file():
-            raise MemoryError(f"{source.name} is not a file Bob can attach")
-        shutil.copyfile(source, folder / source.name)
+def _attach(files: dict[str, Path], folder: Path) -> None:
+    if folder.exists():
+        shutil.rmtree(folder)
+    for name, source in files.items():
+        if source.is_symlink() or not source.is_file() or not _inside_name(name):
+            raise MemoryError(f"{name} is not a file Bob can attach")
+        target = folder / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
+
+def _inside_name(name: str) -> bool:
+    parts = Path(name).parts
+    return bool(parts) and not Path(name).is_absolute() and ".." not in parts and not any(p.startswith(".") for p in parts)
+
+
+_LINK = re.compile(r"(\]\()([^)\s]+)(\))")
+
+
+def _link_attachments(body: str, target: Path, attachments: dict[str, Path]) -> str:
+    """A link written relative to the page's own files (`outputs/a.png`) points into `<page>.files/`."""
+    if not attachments:
+        return body
+    folder = target.with_suffix(".files").name
+
+    def fix(match: re.Match) -> str:
+        link = match.group(2)
+        name = link[2:] if link.startswith("./") else link
+        return f"{match.group(1)}{folder}/{name}{match.group(3)}" if name in attachments else match.group(0)
+
+    return _LINK.sub(fix, body)
 
 
 def front_matter(path: Path) -> dict[str, object]:
@@ -296,6 +331,42 @@ def build_view(view: Path, wiki: Path, writable: list[str], names: dict[str, str
             continue
         _copy(entry, view / entry.name)
     _read_only(view, linked)
+
+
+def show_in_view(view: Path, wiki: Path, relative: str) -> None:
+    """Put a page Bob just saved (and its files, and the index) into the conversation's read-only copy."""
+    if not view.is_dir():
+        return
+    page = Path(relative)
+    top = view / page.parts[0]
+    if top.is_symlink():
+        return   # a writable folder: already the real one
+    for item in (page, page.with_suffix(".files")):
+        source, target = wiki / item, view / item
+        if not source.exists():
+            continue
+        _writable_path(view, target.parent)
+        if target.exists():
+            remove(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _copy(source, target)
+    _writable_path(view, view)
+    if (view / INDEX).exists():
+        (view / INDEX).chmod(0o644)
+        (view / INDEX).unlink()
+    shutil.copyfile(wiki / INDEX, view / INDEX)
+    _read_only(view, {entry.name for entry in view.iterdir() if entry.is_symlink()})
+
+
+def _writable_path(view: Path, folder: Path) -> None:
+    """Open the folders from the view down to `folder` for writing (the view is re-sealed afterwards)."""
+    for here in [view, *(view / part for part in _prefixes(folder.relative_to(view)))]:
+        if here.is_dir() and not here.is_symlink():
+            here.chmod(0o755)
+
+
+def _prefixes(relative: Path) -> list[Path]:
+    return [Path(*relative.parts[:index]) for index in range(1, len(relative.parts) + 1)]
 
 
 def _copy(source: Path, target: Path) -> None:

@@ -1,4 +1,9 @@
-"""Generate review-only static replacements through a client creative provider."""
+"""Images from a brief: edits of given images, new concept masters, and adaptations of an approved master.
+
+The images come from an image set another plugin handed over (Bob's `image-set` format) or from
+reference files. A run lives in this plugin's folder; after each step it leaves its page, files and a
+`creative.json` (Bob's `creative` format) for Bob to save to the wiki. It never publishes anything.
+"""
 
 from __future__ import annotations
 
@@ -16,8 +21,8 @@ from urllib.request import Request, urlopen
 
 import yaml
 
-from lib.bob.platform.core import STATE_ROOT, account_wiki_dir, die, load_profile
-from lib.bob.creates_it.adapt import TARGET_FORMATS, adapt_master_png, normalize_generated_png
+from adapt import TARGET_FORMATS, adapt_master_png, normalize_generated_png
+from common import die, input_file, leave_result, now, provider_key, read_json, run_root
 
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 MAX_REPLACEMENTS = 20
@@ -34,43 +39,20 @@ VISUAL_REVIEW_CHECKS = (
 )
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
 def _image_prompt(*parts: str) -> str:
     return "\n\n".join(str(part).strip() for part in parts if str(part).strip())
 
 
+def _now() -> str:
+    return now()
+
+
 def _read_json(path: Path, label: str) -> dict[str, Any]:
-    try:
-        value = json.loads(path.read_text())
-    except (OSError, ValueError) as exc:
-        die(f"could not read {label}: {path}: {exc}")
-    if not isinstance(value, dict):
-        die(f"{label} must contain a JSON object: {path}")
-    return value
-
-
-def _selected_customer_id() -> str:
-    selected = re.sub(r"\D", "", os.getenv("BOB_SELECTED_CUSTOMER_ID", ""))
-    profile = load_profile(required=not bool(selected))
-    customer_id = selected or re.sub(r"\D", "", str(profile.get("google_ads_customer_id", "")))
-    if not customer_id:
-        die("create-static-replacements requires a selected account")
-    return customer_id
+    return read_json(path, label)
 
 
 def _provider_config() -> dict[str, str]:
-    raw_path = os.getenv("BOB_CREATIVE_PROVIDER_CONFIG", "").strip()
-    if not raw_path:
-        die("creative generation is not configured for this client; ask an admin to configure Gemini")
-    config = _read_json(Path(raw_path), "creative provider configuration")
-    provider = str(config.get("provider", "")).strip().lower()
-    api_key = str(config.get("api_key", "")).strip()
-    if provider != "gemini" or not api_key:
-        die("creative provider configuration is incomplete; ask an admin to configure Gemini")
-    return {"provider": provider, "api_key": api_key}
+    return {"provider": "gemini", "api_key": provider_key()}
 
 
 def _image_model(brief: dict[str, Any]) -> str:
@@ -91,19 +73,6 @@ def _image_model(brief: dict[str, Any]) -> str:
     if model not in allowed:
         die(f"image model is not approved in creative model catalog v1: {model}")
     return model
-
-
-def _safe_state_file(path_text: str, label: str, *, allow_shared: bool = False) -> Path:
-    path = Path(path_text).expanduser().resolve()
-    allowed_roots = [STATE_ROOT.resolve()]
-    shared_root = os.getenv("BOB_SHARED_STATE_ROOT", "").strip()
-    if allow_shared and shared_root:
-        allowed_roots.append(Path(shared_root).expanduser().resolve())
-    if not any(path == root or root in path.parents for root in allowed_roots):
-        die(f"{label} must be inside Bob's state root")
-    if not path.is_file() or path.is_symlink():
-        die(f"{label} not found: {path}")
-    return path
 
 
 def _mime_for(path: Path) -> str:
@@ -222,11 +191,24 @@ def _save_exact_png(image_bytes: bytes, output: Path, width: int, height: int) -
         die(str(exc))
 
 
-def _asset_map(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    assets = manifest.get("assets")
-    if not isinstance(assets, list):
-        die("static source manifest has no assets list")
-    return {str(asset.get("asset_id", "")): asset for asset in assets if isinstance(asset, dict) and asset.get("asset_id")}
+def _images(image_set: Path | None, references: list[Path]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Every image this run may use, by id: an image set's images, then reference files (id: file name)."""
+    found: dict[str, dict[str, Any]] = {}
+    source: dict[str, Any] = {}
+    if image_set:
+        doc = read_json(image_set, "image set")
+        if doc.get("type") != "image-set" or not isinstance(doc.get("images"), list):
+            die("--image-set must be an image-set file")
+        source = doc.get("source") if isinstance(doc.get("source"), dict) else {}
+        for image in doc["images"]:
+            if not isinstance(image, dict) or not str(image.get("id", "")).strip():
+                die("every image in the image set needs an id")
+            path = input_file(str(image_set.parent / str(image.get("file", ""))), f"image {image['id']}")
+            found[str(image["id"])] = {**image, "id": str(image["id"]), "path": path}
+    for path in references:
+        width, height = _source_dimensions(path)
+        found.setdefault(path.stem, {"id": path.stem, "path": path, "width": width, "height": height, "label": "reference"})
+    return found, source
 
 
 def _next_output_name(outputs: Path, asset_id: str) -> str:
@@ -261,6 +243,10 @@ def _next_adaptation_name(outputs: Path, concept_id: str, format_name: str) -> s
         if match:
             versions.append(int(match.group(1)))
     return f"adapt-{safe_id}-{format_name}-v{max(versions, default=0) + 1}.png"
+
+
+def _index_title(manifest: dict[str, Any]) -> str:
+    return str(manifest.get("title") or "").strip() or f"Creative run {manifest['run_id']}"
 
 
 def _generation_request(
@@ -387,9 +373,9 @@ def _write_candidate_details(run_dir: Path, candidates: list[dict[str, Any]]) ->
         _write_visual_review_detail(run_dir, candidate)
 
 
-def _write_run_index(path: Path, customer_id: str, candidates: list[dict[str, Any]]) -> None:
+def _write_run_index(path: Path, title: str, candidates: list[dict[str, Any]]) -> None:
     lines = [
-        f"# Creative review · {customer_id}",
+        f"# {title}",
         "",
         "Review-only outputs; nothing has been published.",
         "",
@@ -400,10 +386,10 @@ def _write_run_index(path: Path, customer_id: str, candidates: list[dict[str, An
         and _visual_review_status(item) == "passed"
     ]
     masters = [item for item in visible if item.get("candidate_type") == "master"]
-    low = [item for item in visible if item.get("candidate_type") == "low_replacement"]
+    low = [item for item in visible if item.get("candidate_type") == "edit"]
     adaptations = [item for item in visible if item.get("candidate_type") == "adaptation"]
     for title, items in (
-        ("LOW replacements", low),
+        ("Edits", low),
         ("Master concepts", masters),
         ("Approved adaptations", adaptations),
     ):
@@ -433,159 +419,26 @@ def _write_run_index(path: Path, customer_id: str, candidates: list[dict[str, An
     path.write_text("\n".join(lines) + "\n")
 
 
-def _index_label(value: str) -> str:
-    return re.sub(r"[\[\]\r\n]+", " ", value).strip()[:100] or "Creative Review"
-
-
-def _ensure_index_section(text: str, heading: str) -> str:
-    if re.search(rf"(?m)^{re.escape(heading)}\s*$", text):
-        return text
-    backlog = re.search(r"(?m)^## Backlog\s*$", text)
-    if backlog:
-        return text[:backlog.start()] + f"{heading}\n\n" + text[backlog.start():]
-    return text.rstrip() + f"\n\n{heading}\n"
-
-
-def _insert_after_heading(text: str, heading: str, block: str) -> str:
-    section = re.search(rf"(?m)^{re.escape(heading)}\s*$", text)
-    insert_at = section.end() if section else len(text)
-    return text[:insert_at] + f"\n\n{block}" + text[insert_at:]
-
-
-def _normalize_account_index(index_path: Path, marker: str, row: str) -> str:
-    text = index_path.read_text() if index_path.exists() else "# Bob — Wiki Index\n"
-    text = _ensure_index_section(text, "## Action Items")
-    text = _ensure_index_section(text, "## Design")
-
-    creative_blocks: dict[str, str] = {}
-    block_pattern = re.compile(r"(?m)^(<!-- creative-run:([^>]+) -->)\n(- [^\n]*)\n?")
-    for match in block_pattern.finditer(text):
-        creative_blocks[match.group(2)] = f"{match.group(1)}\n{match.group(3)}"
-    creative_blocks[marker.removeprefix("<!-- creative-run:").removesuffix(" -->")] = (
-        f"{marker}\n{row}"
-    )
-    text = block_pattern.sub("", text)
-
-    design_row_pattern = re.compile(
-        r"(?m)^- .*?(?:Account Design Guidance|design/DESIGN\.md).*?$\n?"
-    )
-    text = design_row_pattern.sub("", text)
-    design = index_path.parent / "design" / "DESIGN.md"
-    strategy = index_path.parent / "design" / "DESIGN_STRATEGY.md"
-    if design.is_file() and strategy.is_file():
-        design_row = (
-            "- [DESIGN.md](design/DESIGN.md) · "
-            "[DESIGN_STRATEGY.md](design/DESIGN_STRATEGY.md) — account design guidance"
-        )
-        text = _insert_after_heading(text, "## Design", design_row)
-
-    if creative_blocks:
-        text = _insert_after_heading(
-            text,
-            "## Action Items",
-            "\n\n".join(creative_blocks.values()),
-        )
-    return text.rstrip() + "\n"
-
-
-def _update_account_index(index_path: Path, manifest: dict[str, Any]) -> None:
-    run_id = str(manifest["run_id"])
-    marker = f"<!-- creative-run:{run_id} -->"
-    active = sum(
-        1 for item in manifest["candidates"]
-        if item.get("review_status") != "superseded"
-        and _visual_review_status(item) == "passed"
-    )
-    title = _index_label(str(manifest.get("title") or manifest.get("goal") or "Creative Review"))
-    date = str(manifest.get("created_at") or "")[:10]
-    dated_title = f"{title} — {date}" if date else title
-    row = (
-        f"- [{dated_title}](creative-runs/{run_id}/index.md) — "
-        f"{active} review output{'s' if active != 1 else ''}; nothing published"
-    )
-    index_path.parent.mkdir(parents=True, exist_ok=True)
-    index_path.write_text(_normalize_account_index(index_path, marker, row))
-
-
-def _candidate_placements(asset: dict[str, Any]) -> list[dict[str, str]]:
-    placements = asset.get("duplicate_placements") or [asset]
-    return [
-        {
-            "campaign_id": str(item.get("campaign_id", "")),
-            "ad_group_id": str(item.get("ad_group_id", "")),
-            "ad_id": str(item.get("ad_id", "")),
-        }
-        for item in placements if isinstance(item, dict)
-    ]
-
-
-def _placements_publish_ready(placements: list[dict[str, str]]) -> bool:
-    if not placements or any(not placement["ad_group_id"].isdigit() for placement in placements):
-        return False
-    if len(placements) > 1 and any(not placement["ad_id"].isdigit() for placement in placements):
-        return False
-    return all(not placement["ad_id"] or placement["ad_id"].isdigit() for placement in placements)
-
-
-def _apply_changes(candidates: list[dict[str, Any]], outputs: Path) -> list[dict[str, str]]:
-    changes = []
-    for item in candidates:
-        if item.get("review_status") != "pending" or _visual_review_status(item) != "passed":
-            continue
-        if item.get("candidate_type") == "master" and not item.get("approved_for_adaptation"):
-            continue
-        replacement_targets = item.get("replacement_targets")
-        if isinstance(replacement_targets, list):
-            for target in replacement_targets:
-                if not isinstance(target, dict) or not _placements_publish_ready(target.get("placements", [])):
-                    continue
-                for placement in target["placements"]:
-                    changes.append({
-                        "asset_id": str(target.get("asset_id", "")),
-                        "ad_group_id": placement["ad_group_id"],
-                        "ad_id": placement["ad_id"],
-                        "replacement_image": str(outputs / item["name"]),
-                        "action": "replace",
-                    })
-            continue
-        placements = item.get("placements", [])
-        if not _placements_publish_ready(placements):
-            continue
-        for placement in placements:
-            changes.append({
-                "asset_id": item["asset_id"],
-                "ad_group_id": placement["ad_group_id"],
-                "ad_id": placement["ad_id"],
-                "replacement_image": str(outputs / item["name"]),
-                "action": "replace",
-            })
-    return changes
-
-
 def _generate_one(
     replacement: dict[str, Any],
-    asset: dict[str, Any],
+    image: dict[str, Any],
     provider: dict[str, str],
     references: Path,
     outputs: Path,
     caller: Callable[..., tuple[bytes, str]],
     model: str,
 ) -> dict[str, Any]:
-    asset_id = str(asset.get("asset_id", ""))
-    source = _safe_state_file(
-        str(asset.get("local_path", "")),
-        f"source image for asset {asset_id}",
-        allow_shared=True,
-    )
+    asset_id = str(image["id"])
+    source = Path(image["path"])
     width, height = _source_dimensions(source)
-    reference = references / f"source-{asset_id}{source.suffix.lower()}"
+    reference = references / f"source-{_safe_label(asset_id, 'image')}{source.suffix.lower()}"
     if not reference.exists():
         shutil.copy2(source, reference)
     prompt = str(replacement.get("prompt", "")).strip()
     if not prompt:
-        die(f"replacement brief is missing a prompt for asset {asset_id}")
+        die(f"the brief is missing a prompt for image {asset_id}")
     full_prompt = _image_prompt(
-        f"Create one review-only {width}x{height} ad from the supplied LOW reference. "
+        f"Create one review-only {width}x{height} ad from the supplied reference. "
         "Preserve its proposition, approved copy, branding, native dimensions, key subject, and "
         "broad composition, but create a visibly distinct controlled evolution. The requested "
         "improvement must be obvious at normal feed size; do not reproduce the source layout or "
@@ -601,17 +454,14 @@ def _generate_one(
     qa = _save_exact_png(image_bytes, output, width, height)
     return {
         "name": output_name,
-        "candidate_type": "low_replacement",
+        "candidate_type": "edit",
         "format": "source dimensions",
         "asset_id": asset_id,
+        "derived_from": [asset_id],
         "source_reference": str(reference.name),
         "output": str(output.relative_to(outputs.parent)),
         "provider_mime": returned_mime,
         "model": model,
-        "campaign_name": asset.get("campaign_name", ""),
-        "ad_group_name": asset.get("ad_group_name", ""),
-        "placements": _candidate_placements(asset),
-        "publish_ready": _placements_publish_ready(_candidate_placements(asset)),
         "qa": qa,
         "visual_review": {"status": "pending"},
         "review_status": "pending",
@@ -634,24 +484,20 @@ def _copy_concept_references(
     assets: dict[str, dict[str, Any]],
     references: Path,
 ) -> tuple[list[str], list[Path], list[dict[str, Any]]]:
-    source_ids = concept.get("source_asset_ids") or concept.get("reference_asset_ids") or []
+    source_ids = concept.get("image_ids") or []
     if not isinstance(source_ids, list) or not source_ids:
-        die("each concept must contain source_asset_ids")
+        die("each concept must contain image_ids")
     normalized = [str(value) for value in source_ids]
     if len(normalized) != len(set(normalized)):
-        die("concept source_asset_ids must be unique")
+        die("concept image_ids must be unique")
     source_paths: list[Path] = []
     selected_assets: list[dict[str, Any]] = []
     reference_names: list[str] = []
     for asset_id in normalized:
         asset = assets.get(asset_id)
         if not asset:
-            die(f"concept source asset {asset_id} is not in the source manifest")
-        source = _safe_state_file(
-            str(asset.get("local_path", "")),
-            f"source image for asset {asset_id}",
-            allow_shared=True,
-        )
+            die(f"concept image {asset_id} was not given to this run")
+        source = Path(asset["path"])
         suffix = source.suffix.lower() or ".png"
         reference = references / f"source-{_safe_label(asset_id, 'asset')}{suffix}"
         if not reference.exists():
@@ -660,25 +506,6 @@ def _copy_concept_references(
         selected_assets.append(asset)
         reference_names.append(reference.name)
     return reference_names, source_paths, selected_assets
-
-
-def _concept_placements(selected_assets: list[dict[str, Any]]) -> list[dict[str, str]]:
-    placements: list[dict[str, str]] = []
-    seen: set[tuple[str, str, str, str]] = set()
-    for asset in selected_assets:
-        asset_id = str(asset.get("asset_id", ""))
-        for placement in _candidate_placements(asset):
-            key = (
-                asset_id,
-                placement["campaign_id"],
-                placement["ad_group_id"],
-                placement["ad_id"],
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            placements.append({"asset_id": asset_id, **placement})
-    return placements
 
 
 def _generate_master(
@@ -720,13 +547,12 @@ def _generate_master(
         "candidate_type": "master",
         "concept_id": concept_id,
         "format": "square master",
-        "source_asset_ids": [str(asset.get("asset_id", "")) for asset in selected_assets],
+        "source_asset_ids": [str(asset["id"]) for asset in selected_assets],
         "source_references": reference_names,
         "output": str(output.relative_to(outputs.parent)),
         "provider_mime": returned_mime,
         "model": model,
-        "placements": _concept_placements(selected_assets),
-        "publish_ready": False,
+        "derived_from": [],
         "approved_for_adaptation": False,
         "qa": qa,
         "visual_review": {"status": "pending"},
@@ -756,19 +582,9 @@ def _asset_format(asset: dict[str, Any]) -> str:
     ))
 
 
-def _replacement_targets(
-    source_ids: list[str], assets: dict[str, dict[str, Any]], format_name: str
-) -> list[dict[str, Any]]:
-    targets = []
-    for asset_id in source_ids:
-        asset = assets.get(asset_id)
-        if not asset or _asset_format(asset) != format_name:
-            continue
-        targets.append({
-            "asset_id": asset_id,
-            "placements": _candidate_placements(asset),
-        })
-    return targets
+def _same_format(source_ids: list[str], assets: dict[str, dict[str, Any]], format_name: str) -> list[str]:
+    """The master's source images an adaptation in this format can stand in for."""
+    return [asset_id for asset_id in source_ids if assets.get(asset_id) and _asset_format(assets[asset_id]) == format_name]
 
 
 def _adapt_master(
@@ -797,13 +613,10 @@ def _adapt_master(
         die(f"approved master output is missing: {source.name}")
     created: list[dict[str, Any]] = []
     for format_name in dict.fromkeys(str(value) for value in formats):
-        targets = _replacement_targets(source_ids, assets, format_name)
+        targets = _same_format(source_ids, assets, format_name)
         if format_name == "square":
             master["approved_for_adaptation"] = True
-            master["replacement_targets"] = targets
-            master["publish_ready"] = bool(targets) and all(
-                _placements_publish_ready(item["placements"]) for item in targets
-            )
+            master["derived_from"] = targets
             continue
         output_name = _next_adaptation_name(outputs, str(master.get("concept_id", "concept")), format_name)
         output = outputs / output_name
@@ -865,13 +678,10 @@ def _adapt_master(
             "master_name": master["name"],
             "source_asset_ids": source_ids,
             "source_references": master.get("source_references", []),
-            "replacement_targets": targets,
+            "derived_from": targets,
             "output": str(output.relative_to(outputs.parent)),
             "provider_mime": provider_mime,
             "model": model if method == "ai" else "deterministic-python",
-            "publish_ready": bool(targets) and all(
-                _placements_publish_ready(item["placements"]) for item in targets
-            ),
             "qa": qa,
             "visual_review": {"status": "pending"},
             "review_status": "pending",
@@ -892,18 +702,18 @@ def _generate_low_stage(
     caller: Callable[..., tuple[bytes, str]],
     model: str,
 ) -> list[dict[str, Any]]:
-    replacements = brief.get("replacements")
+    replacements = brief.get("edits")
     if not isinstance(replacements, list) or not replacements or len(replacements) > MAX_REPLACEMENTS:
-        die(f"LOW brief must contain 1–{MAX_REPLACEMENTS} replacements")
+        die(f"an edit brief must contain 1–{MAX_REPLACEMENTS} edits")
     replacement_ids = [
-        str(item.get("asset_id", "")) for item in replacements if isinstance(item, dict)
+        str(item.get("image_id", "")) for item in replacements if isinstance(item, dict)
     ]
     if len(replacement_ids) != len(replacements) or len(set(replacement_ids)) != len(replacements):
-        die("LOW brief must name each source asset once")
+        die("an edit brief must name each image once")
     generated = []
     for replacement, asset_id in zip(replacements, replacement_ids):
         if asset_id not in assets:
-            die(f"asset {asset_id} is not in the selected static source manifest")
+            die(f"image {asset_id} was not given to this run")
         generated.append(_generate_one(
             replacement, assets[asset_id], provider,
             references, outputs, caller, model,
@@ -989,45 +799,6 @@ def _supersede_prior_candidates(
             existing["review_status"] = "superseded"
 
 
-def _blocked_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, str]]:
-    blocked = []
-    for item in candidates:
-        publish_surface = (
-            item.get("candidate_type") in {"low_replacement", "adaptation"}
-            or item.get("approved_for_adaptation")
-        )
-        if item.get("review_status") != "pending" or not publish_surface:
-            continue
-        if _visual_review_status(item) != "passed":
-            blocked.append({
-                "asset_id": item.get("asset_id") or ",".join(item.get("source_asset_ids", [])),
-                "reason": "visual review must pass before publishing this candidate",
-            })
-            continue
-        if item.get("publish_ready"):
-            continue
-        blocked.append({
-            "asset_id": item.get("asset_id") or ",".join(item.get("source_asset_ids", [])),
-            "reason": "Google Ads placement details are required before publishing this candidate",
-        })
-    return blocked
-
-
-def _write_apply_plan(
-    run_dir: Path,
-    manifest: dict[str, Any],
-    outputs: Path,
-) -> None:
-    plan = {
-        "customer_id": manifest["customer_id"],
-        "manifest": manifest["source_manifest"],
-        "changes": _apply_changes(manifest["candidates"], outputs),
-        "blocked_candidates": _blocked_candidates(manifest["candidates"]),
-        "applied": False,
-    }
-    (run_dir / "apply-plan.yaml").write_text(json.dumps(plan, indent=2) + "\n")
-
-
 def _validated_review(item: Any) -> tuple[str, dict[str, Any]]:
     if not isinstance(item, dict):
         die("each visual review must be a JSON object")
@@ -1055,21 +826,56 @@ def _validated_review(item: Any) -> tuple[str, dict[str, Any]]:
     }
 
 
+def _output_status(item: dict[str, Any]) -> str:
+    """Bob's creative format: ready means reviewed and approved to use (an edit, an adaptation, or a master
+    approved for adaptation)."""
+    if item.get("review_status") == "superseded":
+        return "superseded"
+    review = _visual_review_status(item)
+    if review == "failed":
+        return "rejected"
+    usable = item.get("candidate_type") in {"edit", "adaptation"} or item.get("approved_for_adaptation")
+    return "ready" if review == "passed" and usable else "pending"
+
+
+def _write_creative(run_dir: Path, manifest: dict[str, Any]) -> None:
+    outputs = []
+    for item in manifest["candidates"]:
+        dims = item.get("qa", {}).get("final_dimensions") or [0, 0]
+        outputs.append({
+            "file": f"outputs/{item['name']}", "media": "image", "width": dims[0], "height": dims[1],
+            "derived_from": list(item.get("derived_from") or []),
+            "role": {"edit": "edit", "master": "master", "adaptation": "adaptation"}.get(item.get("candidate_type"), "edit"),
+            "status": _output_status(item), "label": _candidate_label(item),
+        })
+    doc = {"type": "creative", "version": 1, "run_id": manifest["run_id"], "title": _index_title(manifest),
+           "outputs": outputs}
+    if manifest.get("source"):
+        doc["source"] = manifest["source"]
+    (run_dir / "creative.json").write_text(json.dumps(doc, indent=2) + "\n")
+
+
+def _publish(run_dir: Path, manifest: dict[str, Any]) -> None:
+    """Write the run's page and creative.json, and leave them for Bob to save to the wiki."""
+    manifest["updated_at"] = _now()
+    (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    _write_run_index(run_dir / "index.md", _index_title(manifest), manifest["candidates"])
+    _write_creative(run_dir, manifest)
+    leave_result(run_dir, _index_title(manifest), f"{_index_title(manifest)}-{manifest['run_id'][:6]}")
+
+
 def _record_visual_reviews(args: Any) -> None:
-    customer_id = _selected_customer_id()
     run_id = str(getattr(args, "run_id", "") or "")
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{6,64}", run_id):
-        die("visual review requires a valid run ID")
-    review_path = _safe_state_file(str(args.visual_review), "visual review")
+    run_dir = run_root(run_id)
+    review_path = input_file(str(args.visual_review), "visual review")
     payload = _read_json(review_path, "visual review")
     reviews = payload.get("reviews")
     if not isinstance(reviews, list) or not reviews:
         die("visual review must contain a non-empty reviews list")
-    run_dir = account_wiki_dir(customer_id) / "creative-runs" / run_id
     manifest_path = run_dir / "manifest.json"
+    if not manifest_path.is_file():
+        die(f"creative run {run_id} does not exist")
     manifest = _read_json(manifest_path, "creative run manifest")
-    if manifest.get("customer_id") != customer_id:
-        die("creative run belongs to a different account")
     pending = {
         str(candidate.get("name")): candidate
         for candidate in manifest.get("candidates", [])
@@ -1078,205 +884,169 @@ def _record_visual_reviews(args: Any) -> None:
         and _visual_review_status(candidate) == "pending"
     }
     validated = [_validated_review(item) for item in reviews]
-    names = [name for name, _review in validated]
-    if len(names) != len(set(names)):
-        die("visual review must name each candidate once")
-    if set(names) != set(pending):
-        missing = sorted(set(pending) - set(names))
-        unknown = sorted(set(names) - set(pending))
-        details = []
-        if missing:
-            details.append("missing " + ", ".join(missing))
-        if unknown:
-            details.append("unknown " + ", ".join(unknown))
-        die("visual review must cover every pending output: " + "; ".join(details))
+    _check_coverage([name for name, _review in validated], set(pending))
     for name, review in validated:
         pending[name]["visual_review"] = review
         _write_visual_review_detail(run_dir, pending[name])
     passed = [candidate for candidate in pending.values() if _visual_review_status(candidate) == "passed"]
-    if not passed:
-        manifest["status"] = "visual_review_failed"
-    elif all(candidate.get("candidate_type") == "master" for candidate in passed):
-        manifest["status"] = "masters_ready"
-    elif all(candidate.get("candidate_type") == "adaptation" for candidate in passed):
-        manifest["status"] = "adaptations_ready"
-    else:
-        manifest["status"] = "ready_for_review"
-    manifest["updated_at"] = _now()
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
-    _write_run_index(run_dir / "index.md", customer_id, manifest["candidates"])
-    _write_apply_plan(run_dir, manifest, run_dir / "outputs")
+    manifest["status"] = _review_status(passed)
+    _publish(run_dir, manifest)
     print(f"visual review passed: {len(passed)}; failed: {len(pending) - len(passed)}")
-    if passed:
-        _update_account_index(account_wiki_dir(customer_id) / "Index.md", manifest)
-        print(
-            f"[[artifact:wiki/{customer_id}/creative-runs/{run_id}/index.md|"
-            "Open the full creative review]]"
-        )
 
 
-def create_static_replacements(args: Any, caller: Callable[..., tuple[bytes, str]] = _call_gemini) -> None:
-    """Generate LOW edits, generic masters, or approved master adaptations."""
+def _check_coverage(names: list[str], pending: set[str]) -> None:
+    if len(names) != len(set(names)):
+        die("visual review must name each candidate once")
+    if set(names) != pending:
+        missing, unknown = sorted(pending - set(names)), sorted(set(names) - pending)
+        details = (["missing " + ", ".join(missing)] if missing else []) + (["unknown " + ", ".join(unknown)] if unknown else [])
+        die("visual review must cover every pending output: " + "; ".join(details))
+
+
+def _review_status(passed: list[dict[str, Any]]) -> str:
+    if not passed:
+        return "visual_review_failed"
+    if all(candidate.get("candidate_type") == "master" for candidate in passed):
+        return "masters_ready"
+    if all(candidate.get("candidate_type") == "adaptation" for candidate in passed):
+        return "adaptations_ready"
+    return "ready_for_review"
+
+
+def _check_brief(brief: dict[str, Any], guides: list[Path], images: dict[str, dict[str, Any]]) -> tuple[str, str, str]:
+    """The route (edit or concept), the stage, and what the user asked for; stops on an incomplete brief."""
+    if brief.get("confirmed") is not True:
+        die("the brief must contain confirmed: true")
+    mode = str(brief.get("mode") or "edit")
+    if mode not in {"edit", "concept"}:
+        die("brief mode must be edit or concept")
+    stage = str(brief.get("stage") or ("edit" if mode == "edit" else "masters"))
+    if (mode, stage) not in {("edit", "edit"), ("concept", "masters"), ("concept", "adaptations")}:
+        die("an edit brief has the edit stage; a concept brief has masters or adaptations")
+    goal = str(brief.get("user_request") or brief.get("goal") or "").strip()
+    if mode == "concept" and stage == "masters":
+        if not goal and not images:
+            die("a concept brief needs user_request text or reference images")
+        if not guides:
+            die("a new concept needs the brand's design guidance: pass it with --guide (the brand guide, and "
+                "what works for the target when there is one)")
+    return mode, stage, goal
+
+
+def _existing_run(run_dir: Path, new_run: bool) -> dict[str, Any] | None:
+    """The run's manifest when continuing; refuses an accidental new or missing run."""
+    manifest_path = run_dir / "manifest.json"
+    existing = _read_json(manifest_path, "creative run manifest") if manifest_path.exists() else None
+    if existing and new_run:
+        die("creative run already exists; continue the task without --new-run")
+    if not existing and not new_run:
+        die("creative run does not exist; start the task with --new-run")
+    return existing
+
+
+def _start_run(args: Any, brief: dict[str, Any], mode: str, goal: str, source: dict[str, Any],
+               guides: list[Path]) -> tuple[Path, dict[str, Any], bool]:
+    run_id = str(getattr(args, "run_id", "") or brief.get("run_id") or uuid.uuid4().hex[:12])
+    run_dir = run_root(run_id)
+    existing = _existing_run(run_dir, bool(getattr(args, "new_run", False)))
+    manifest = existing or {
+        "run_id": run_id, "status": "generating", "created_at": _now(), "title": str(brief.get("title") or "").strip(),
+        "source": source, "mode": mode, "goal": goal, "provider": "gemini", "models_used": [], "images": {},
+        "guides": [], "candidates": [],
+    }
+    if manifest.get("mode") != mode or (source and manifest.get("source") and manifest["source"] != source):
+        die("this creative run worked from a different image set or route; start a new run for this task")
+    manifest["source"] = manifest.get("source") or source
+    manifest["guides"] = list(dict.fromkeys([*manifest.get("guides", []), *(path.name for path in guides)]))
+    return run_dir, manifest, bool(existing)
+
+
+def create_images(args: Any, caller: Callable[..., tuple[bytes, str]] = _call_gemini) -> None:
+    """Generate edits, concept masters, or adaptations of an approved master; or record a visual review."""
     if getattr(args, "visual_review", None):
         _record_visual_reviews(args)
         return
-    customer_id = _selected_customer_id()
-    if not getattr(args, "brief", None) or not getattr(args, "manifest", None):
-        die("generation requires --manifest and --brief")
-    brief_path = _safe_state_file(str(args.brief), "replacement brief")
-    source_manifest_path = _safe_state_file(
-        str(args.manifest), "static source manifest", allow_shared=True
-    )
-    brief = _read_json(brief_path, "replacement brief")
-    source_manifest = _read_json(source_manifest_path, "static source manifest")
-    if brief.get("confirmed") is not True:
-        die("replacement brief must contain confirmed: true")
-    if re.sub(r"\D", "", str(source_manifest.get("customer_id", ""))) != customer_id:
-        die("static source manifest belongs to a different account")
-    if brief.get("customer_id") and re.sub(r"\D", "", str(brief["customer_id"])) != customer_id:
-        die("creative brief belongs to a different account")
-    selection = str(source_manifest.get("selection") or "low")
-    if selection not in {"low", "campaign", "assets"}:
-        die("unsupported static source selection")
-    if brief.get("selection") and brief["selection"] != selection:
-        die("creative brief selection does not match the source manifest")
-    assets = _asset_map(source_manifest)
-    mode = str(brief.get("mode") or ("low_edit" if selection == "low" else "concept"))
-    if mode not in {"low_edit", "concept"}:
-        die("creative brief mode must be low_edit or concept")
-    if mode == "low_edit" and selection != "low":
-        die("low_edit mode requires a LOW source manifest")
-    if mode == "concept" and selection == "low":
-        die("LOW sources use low_edit mode; use campaign or assets for a new concept")
-    stage = str(brief.get("stage") or ("edit" if mode == "low_edit" else "masters"))
-    if stage not in {"edit", "masters", "adaptations"}:
-        die("creative brief stage must be edit, masters, or adaptations")
-    if mode == "low_edit" and stage != "edit":
-        die("low_edit mode supports only the edit stage")
-    if mode == "concept" and stage == "edit":
-        die("concept mode supports masters or adaptations")
-    goal = str(brief.get("user_request") or brief.get("goal") or "").strip()
-    top_level_references = brief.get("reference_asset_ids") or brief.get("reference_images") or []
-    if mode == "concept" and not goal and not top_level_references:
-        die("concept brief requires user_request text or an explicit reference image")
-    wiki = account_wiki_dir(customer_id)
-    design_path = wiki / "design" / "DESIGN.md"
-    strategy_path = wiki / "design" / "DESIGN_STRATEGY.md"
-    if mode == "concept" and (not design_path.is_file() or not strategy_path.is_file()):
-        die("create the selected account's DESIGN.md and DESIGN_STRATEGY.md before generating concepts")
-    run_id = str(getattr(args, "run_id", "") or brief.get("run_id") or uuid.uuid4().hex[:12])
-    if not re.fullmatch(r"[a-zA-Z0-9_-]{6,64}", run_id):
-        die("run ID must contain only letters, numbers, underscores, or hyphens")
-    run_dir = wiki / "creative-runs" / run_id
-    manifest_path = run_dir / "manifest.json"
-    existing_manifest = _read_json(manifest_path, "creative run manifest") if manifest_path.exists() else None
-    new_run = bool(getattr(args, "new_run", False))
-    if existing_manifest and new_run:
-        die("creative run already exists; continue the task without --new-run")
-    if not existing_manifest and not new_run:
-        die("creative run does not exist; start the task with --new-run")
-    references = run_dir / "references"
-    outputs = run_dir / "outputs"
-    references.mkdir(parents=True, exist_ok=True)
-    outputs.mkdir(parents=True, exist_ok=True)
-    provider: dict[str, str] | None = None
-    model = ""
-    adaptation_requests = brief.get("adaptations") if stage == "adaptations" else []
-    needs_ai_adaptation = isinstance(adaptation_requests, list) and any(
-        isinstance(item, dict) and str(item.get("method") or "python") == "ai"
-        for item in adaptation_requests
-    )
-    if stage in {"edit", "masters"} or needs_ai_adaptation:
-        provider = _provider_config()
-        model = _image_model(brief)
-    if brief.get("decision_id"):
-        from kernel.memory.decisions.records import get
-        get(STATE_ROOT, customer_id, str(brief["decision_id"]))
-    if existing_manifest and existing_manifest.get("decision_id") and brief.get("decision_id") and existing_manifest["decision_id"] != brief["decision_id"]:
-        die("creative revision cannot change its linked decision")
-    run_manifest = existing_manifest or {
-        "decision_id": brief.get("decision_id"),
-        "run_id": run_id,
-        "customer_id": customer_id,
-        "status": "generating",
-        "created_at": _now(),
-        "title": str(brief.get("title") or "").strip(),
-        "source_manifest": str(source_manifest_path),
-        "selection": selection,
-        "mode": mode,
-        "goal": goal,
-        "provider": provider["provider"] if provider else "gemini",
-        "model": model,
-        "models_used": [model] if model else [],
-        "candidates": [],
-    }
-    if brief.get('decision_id'):
-        run_manifest['decision_id'] = brief['decision_id']
-    if (
-        run_manifest.get("customer_id") != customer_id
-        or run_manifest.get("source_manifest") != str(source_manifest_path)
-        or run_manifest.get("mode") != mode
-    ):
-        die("existing creative run belongs to a different account or source selection")
-    if stage == "adaptations" and not existing_manifest:
+    brief, images, source, guides = _given(args)
+    mode, stage, goal = _check_brief(brief, guides, images)
+    run_dir, run_manifest, existing = _start_run(args, brief, mode, goal, source, guides)
+    if stage == "adaptations" and not existing:
         die("adaptations require an existing creative run with an approved master")
-    stored_brief = run_dir / "brief.json"
-    if not stored_brief.exists():
-        shutil.copy2(brief_path, stored_brief)
+    known = run_manifest.setdefault("images", {})
+    for image_id, image in images.items():
+        known[image_id] = {"width": image.get("width"), "height": image.get("height"), "label": image.get("label", "")}
+    references_dir, outputs = run_dir / "references", run_dir / "outputs"
+    references_dir.mkdir(parents=True, exist_ok=True)
+    outputs.mkdir(parents=True, exist_ok=True)
+    provider = _provider_config() if _needs_provider(stage, brief) else None
+    model = _image_model(brief) if provider else ""
     briefs_dir = run_dir / "briefs"
     briefs_dir.mkdir(exist_ok=True)
-    shutil.copy2(brief_path, briefs_dir / f"{uuid.uuid4().hex}.json")
-    manifest_path.write_text(json.dumps(run_manifest, indent=2) + "\n")
-    generated: list[dict[str, Any]] = []
-    try:
-        if stage == "edit":
-            generated = _generate_low_stage(
-                brief, assets, provider or {}, references,
-                outputs, caller, model,
-            )
-        elif stage == "masters":
-            generated = _generate_master_stage(
-                brief, assets, provider or {}, references,
-                outputs, caller, model,
-            )
-        else:
-            generated = _generate_adaptation_stage(
-                brief, run_manifest, assets, outputs,
-                provider, model, caller,
-            )
-    except BaseException:
-        for item in generated:
-            (outputs / item["name"]).unlink(missing_ok=True)
-        run_manifest["status"] = "failed"
-        run_manifest["updated_at"] = _now()
-        manifest_path.write_text(json.dumps(run_manifest, indent=2) + "\n")
-        raise
+    (briefs_dir / f"{uuid.uuid4().hex}.json").write_text(json.dumps(brief, indent=2))
+    (run_dir / "manifest.json").write_text(json.dumps(run_manifest, indent=2) + "\n")
+    generated = _generate(stage, brief, images, known, run_manifest, provider, references_dir, outputs, caller, model)
+    _record_outputs(run_dir, run_manifest, generated, model)
+
+
+def _given(args: Any) -> tuple[dict[str, Any], dict[str, dict[str, Any]], dict[str, Any], list[Path]]:
+    """The brief, the images (from an image set and references), the set's source and the guidance files."""
+    if not getattr(args, "brief", None):
+        die("create-image needs --brief (and --image-set or --reference for the images to work from)")
+    brief = _read_json(input_file(str(args.brief), "brief"), "brief")
+    image_set = input_file(str(args.image_set), "image set") if getattr(args, "image_set", None) else None
+    references = [input_file(str(value), "reference image") for value in getattr(args, "reference", None) or []]
+    guides = [input_file(str(value), "design guidance") for value in getattr(args, "guide", None) or []]
+    images, source = _images(image_set, references)
+    return brief, images, source, guides
+
+
+def _needs_provider(stage: str, brief: dict[str, Any]) -> bool:
+    requests = brief.get("adaptations") if stage == "adaptations" else []
+    needs_ai = isinstance(requests, list) and any(
+        isinstance(item, dict) and str(item.get("method") or "python") == "ai" for item in requests)
+    return stage in {"edit", "masters"} or needs_ai
+
+
+def _record_outputs(run_dir: Path, run_manifest: dict[str, Any], generated: list[dict[str, Any]], model: str) -> None:
+    outputs = run_dir / "outputs"
     hashes = [item["qa"]["sha256"] for item in generated]
-    previous_hashes = {
-        str(item.get("qa", {}).get("sha256", ""))
-        for item in run_manifest["candidates"]
-        if isinstance(item, dict)
-    }
-    if len(hashes) != len(set(hashes)) or any(value in previous_hashes for value in hashes):
-        for item in generated:
-            (outputs / item["name"]).unlink(missing_ok=True)
-        run_manifest["status"] = "failed"
-        run_manifest["updated_at"] = _now()
-        manifest_path.write_text(json.dumps(run_manifest, indent=2) + "\n")
+    previous = {str(item.get("qa", {}).get("sha256", "")) for item in run_manifest["candidates"] if isinstance(item, dict)}
+    if len(hashes) != len(set(hashes)) or any(value in previous for value in hashes):
+        _discard(generated, outputs, run_dir, run_manifest)
         die("duplicate generated outputs detected; the run was not presented")
     _write_candidate_details(run_dir, generated)
     _supersede_prior_candidates(run_manifest["candidates"], generated)
     run_manifest["candidates"].extend(generated)
     if model:
-        run_manifest["models_used"] = list(
-            dict.fromkeys([*run_manifest.get("models_used", []), model])
-        )
+        run_manifest["models_used"] = list(dict.fromkeys([*run_manifest.get("models_used", []), model]))
     run_manifest["status"] = "visual_review_pending"
-    run_manifest["updated_at"] = _now()
-    manifest_path.write_text(json.dumps(run_manifest, indent=2) + "\n")
-    _write_run_index(run_dir / "index.md", customer_id, run_manifest["candidates"])
-    _write_apply_plan(run_dir, run_manifest, outputs)
+    _publish(run_dir, run_manifest)
     print(f"creative outputs ready: {len(generated)}")
     print(f"visual review required: {len(generated)}")
+    print(f"run: {run_manifest['run_id']}")
     for item in generated:
-        print(f"wiki/{customer_id}/creative-runs/{run_id}/outputs/{item['name']}")
+        print(f"outputs/{item['name']}")
+
+
+def _generate(stage: str, brief: dict[str, Any], images: dict[str, dict[str, Any]], known: dict[str, Any],
+              run_manifest: dict[str, Any], provider: dict[str, str] | None, references: Path, outputs: Path,
+              caller: Callable[..., tuple[bytes, str]], model: str) -> list[dict[str, Any]]:
+    generated: list[dict[str, Any]] = []
+    try:
+        if stage == "edit":
+            generated = _generate_low_stage(brief, images, provider or {}, references, outputs, caller, model)
+        elif stage == "masters":
+            generated = _generate_master_stage(brief, images, provider or {}, references, outputs, caller, model)
+        else:
+            generated = _generate_adaptation_stage(brief, run_manifest, known, outputs, provider, model, caller)
+    except BaseException:
+        _discard(generated, outputs, outputs.parent, run_manifest)
+        raise
+    return generated
+
+
+def _discard(generated: list[dict[str, Any]], outputs: Path, run_dir: Path, run_manifest: dict[str, Any]) -> None:
+    for item in generated:
+        (outputs / item["name"]).unlink(missing_ok=True)
+    run_manifest["status"] = "failed"
+    run_manifest["updated_at"] = _now()
+    (run_dir / "manifest.json").write_text(json.dumps(run_manifest, indent=2) + "\n")

@@ -1,0 +1,157 @@
+"""What `./bob run` adds around a plugin command in a conversation.
+
+Before the command: every option value that names a file in this conversation (its workspace, its state
+folder or the client wiki) is copied into the run, read-only, and the option is pointed at the copy. A
+handoff file (kernel.handoff) brings every file it lists. The plugin's secrets for this client are
+written to a file only this run can read.
+
+After the command: a `result.json` the command left in BOB_RESULT_DIR is saved to Bob's memory by the
+kernel, with where it came from (kernel.memory.provenance.run_provenance); the plugin never writes the wiki.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from kernel import handoff
+from kernel.catalog.manifest import PackageManifest
+from kernel.runtime.run import ResourcePaths, RunExtras
+
+RESULT_FILE = "result.json"
+ENV_CONNECTIONS = "BOB_CONNECTIONS_FILE"   # {plugin: {secret name: value}}, in the job's secret folder
+
+
+class HandoverError(ValueError):
+    """A file or secret the run cannot be given."""
+
+
+@dataclass
+class Handover:
+    args: list[str]
+    extras: RunExtras
+    handed: list[dict] = field(default_factory=list)   # source of each handoff file given to the run
+    cleanup: list[Path] = field(default_factory=list)
+
+    def close(self) -> None:
+        for path in self.cleanup:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+
+
+def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
+            environment: dict[str, str] | None = None) -> Handover:
+    env = environment if environment is not None else dict(os.environ)
+    run_id = uuid.uuid4().hex[:12]
+    staged = resource.root / "handed" / run_id
+    result_dir = resource.root / "results" / run_id
+    result_dir.mkdir(parents=True)
+    roots = _conversation_roots(env)
+    handed: list[dict] = []
+    new_args = [_stage_option(item, staged, roots, handed, manifest) for item in args]
+    secrets = _secrets_file(manifest, env, run_id)
+    extras = RunExtras(staged=staged if staged.exists() else None, secrets_file=secrets, result_dir=result_dir,
+                       network=bool(manifest.network))
+    cleanup = [path for path in (staged, secrets) if path]
+    return Handover(new_args, extras, handed, cleanup)
+
+
+def result(handover: Handover) -> dict | None:
+    """The command's result.json, if it left one."""
+    if not handover.extras.result_dir:
+        return None
+    path = handover.extras.result_dir / RESULT_FILE
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text())
+    except ValueError as exc:
+        raise HandoverError(f"{RESULT_FILE} is not valid JSON: {exc}") from exc
+    if not isinstance(value, dict):
+        raise HandoverError(f"{RESULT_FILE} must be an object")
+    return value
+
+
+def _conversation_roots(env: dict[str, str]) -> list[Path]:
+    exploration, state = env.get("BOB_EXPLORATION_DIR", ""), env.get("BOB_STATE_ROOT", "")
+    shared, client = env.get("BOB_SHARED_STATE_ROOT", ""), env.get("BOB_CLIENT_INSTANCE_ID", "")
+    roots = [Path.cwd()]
+    if exploration:
+        roots.append(Path(exploration).parent)
+    if state:
+        roots.append(Path(state))
+    if shared and client:
+        roots.append(Path(shared) / "clients" / client / "wiki")
+    return [root.resolve() for root in roots if root.exists()]
+
+
+def _stage_option(item: str, staged: Path, roots: list[Path], handed: list[dict], manifest: PackageManifest) -> str:
+    prefix, value = (item.split("=", 1)[0] + "=", item.split("=", 1)[1]) if item.startswith("--") and "=" in item \
+        else ("", item)
+    path = _conversation_file(value, roots)
+    if not path:
+        return item
+    target = staged / uuid.uuid4().hex[:8]
+    kind = handoff.kind_of(path)
+    if kind:
+        if kind not in manifest.accepts:
+            raise HandoverError(f"{manifest.name} does not take {kind} files")
+        handed.append(handoff.source(_stage_handoff(path, target)))
+    else:
+        target.mkdir(parents=True)
+        shutil.copyfile(path, target / path.name)
+    return prefix + str(target / path.name)
+
+
+def _conversation_file(value: str, roots: list[Path]) -> Path | None:
+    if not value or value.startswith("-") or len(value) > 4096:
+        return None
+    try:
+        path = Path(value).expanduser()
+        path = (Path.cwd() / path) if not path.is_absolute() else path
+        real = path.resolve()
+    except (OSError, ValueError):
+        return None
+    if not real.is_file():
+        return None
+    inside = any(real.is_relative_to(root) or path.absolute().is_relative_to(root) for root in roots)
+    return real if inside else None
+
+
+def _stage_handoff(path: Path, target: Path) -> dict:
+    try:
+        doc = handoff.read(path)
+    except handoff.HandoffError as exc:
+        raise HandoverError(str(exc)) from exc
+    target.mkdir(parents=True)
+    shutil.copyfile(path, target / path.name)
+    for name in handoff.files(doc):
+        source = (path.parent / name)
+        if not source.is_file() or not source.resolve().is_relative_to(path.parent.resolve()):
+            raise HandoverError(f"{path.name} lists {name}, which is not beside it")
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target / name)
+    return doc
+
+
+def _secrets_file(manifest: PackageManifest, env: dict[str, str], run_id: str) -> Path | None:
+    if not manifest.secrets:
+        return None
+    connections = env.get(ENV_CONNECTIONS, "")
+    try:
+        values = json.loads(Path(connections).read_text()).get(manifest.name) if connections else None
+    except (OSError, ValueError):
+        values = None
+    if not isinstance(values, dict) or not all(values.get(name) for name in manifest.secrets):
+        missing = ", ".join(label for name, label in manifest.secrets.items() if not (values or {}).get(name))
+        raise HandoverError(f"{manifest.name} is not connected for this client (missing: {missing}); ask the Admin")
+    path = Path(connections).parent / f"{manifest.name}-{run_id}.json"
+    path.write_text(json.dumps({name: values[name] for name in manifest.secrets}))
+    path.chmod(0o600)
+    return path

@@ -37,6 +37,34 @@ def job_provenance(environment: dict[str, str] | None = None,
                           saved_by=_user(db, env.get("BOB_SCHEDULE_USER_ID", ""))), names
 
 
+def run_provenance(environment: dict[str, str], plugin: str, command: str, resource: str, *,
+                   counts: bool = True, handed: list[dict] = (), target: str = "") -> tuple[Provenance, dict[str, str]]:
+    """A plugin command's result: its resource (unless the plugin has no wiki folder), the resources whose
+    handed-over files it worked from (`source.resource` of each), and the resource it was made for."""
+    db_path, client = environment.get("BOB_METADATA_DB", ""), environment.get("BOB_CLIENT_INSTANCE_ID", "")
+    method = (f"./bob run {plugin} {command}",)
+    if not db_path or not client:
+        return Provenance(method=method), {}
+    with sqlite3.connect(db_path) as db:
+        db.row_factory = sqlite3.Row
+        names = {wiki_folder(row["external_id"] or "", row["id"]): row["name"] for row in
+                 db.execute("SELECT id,name,external_id FROM resources WHERE client_instance_id=? AND is_active=1", (client,))}
+        found = [_named_source(db, client, plugin, resource)] if counts else []
+        for doc_source in handed:
+            found.append(_id_source(db, client, str(doc_source.get("plugin", "")), str(doc_source.get("resource", ""))))
+        if target:
+            found.append(_target_source(db, client, target))
+        sources = sorted({source.folder: source for source in found if source}.values(), key=lambda source: source.folder)
+        return Provenance(sources=tuple(sources), method=method, thread=_thread(db, environment),
+                          saved_by=_user(db, environment.get("BOB_SCHEDULE_USER_ID", ""))), names
+
+
+def _target_source(db: sqlite3.Connection, client: str, name: str) -> Source | None:
+    row = db.execute("SELECT id,name,external_id,package_name FROM resources WHERE client_instance_id=? AND is_active=1 "
+                     "AND (lower(name)=lower(?) OR external_id=? OR id=?)", (client, name, name, name)).fetchone()
+    return Source(wiki_folder(row["external_id"] or "", row["id"]), row["name"], row["package_name"]) if row else None
+
+
 def _steps(db: sqlite3.Connection, job_id: str) -> list[dict]:
     steps = []
     for (payload,) in db.execute("SELECT payload FROM job_events WHERE job_id=? AND event_type='agent' ORDER BY event_id", (job_id,)):

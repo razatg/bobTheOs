@@ -44,10 +44,10 @@ bounded actions; you investigate and exercise judgement.
 
 ## Creative work
 
-- Use the creates-it recipe and registered commands for image and video production and publishing.
-  Image-to-video shows a storyboard, then the exact production prompt for approval before paid
-  generation. Keep storyboard, prompt, master, adaptations and publishing approvals distinct.
-  Review-only generation never grants permission to publish.
+- Google Ads chooses static images (`bob-static-images`) and publishes approved ones; making images
+  and videos is a creative plugin's job. Hand it the image set `suggest-static-variants` prints, and
+  publish only from the `creative.json` it returns, with `static-variants-apply --creative`.
+  Generation never grants permission to publish.
 
 ## Hosted setup and output
 

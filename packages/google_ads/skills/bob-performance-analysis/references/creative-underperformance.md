@@ -52,14 +52,11 @@ See `references/creative-copy-suggest.md` for the full workflow.
 #   downloaded source images when URLs are available
 ```
 
-Use the `bob-creates-it` skill's LOW Static Replacement Workflow after this command. The agent inspects each source image, consumes the selected account's editable design guidance, generates review-only replacements, and presents only output images. Generation must not upload or replace Google Ads assets.
+Then follow the `bob-static-images` skill: hand the printed image set to a creative plugin for review-only edits. Generation must not upload or replace Google Ads assets.
 
 After the user explicitly approves a preview to make live, use:
 ```bash
-./bob static-variants-apply \
-  --manifest wiki/{customer_id}/design/low-static-variants/YYYY-MM-DD/manifest.json \
-  --asset-id <LOW_ASSET_ID> \
-  --replacement <generated-final-png-or-jpg>
+./bob static-variants-apply --creative wiki/<creative page>.files/creative.json
 ```
 
 The apply command has its own approval table and waits for `y` before uploading the image asset or updating the app ad.
@@ -96,7 +93,7 @@ Then show the low-action table from the CLI output.
 
 - **pause**: low-action text asset — stop serving, review copy
 - **replace text**: LOW-action text asset — use `suggest-creative-copy`, then `creative-copy-apply` only after explicit user approval
-- **replace static image preview**: LOW `IMAGE` asset — use `suggest-static-variants`, then the `bob-creates-it` LOW Static Replacement Workflow
+- **replace static image preview**: LOW `IMAGE` asset — use `suggest-static-variants`, then the `bob-static-images` handover to a creative plugin
 - **apply approved static image**: approved generated `IMAGE` replacement — use `static-variants-apply`, which asks for final approval before upload/mutation
 - **review media**: LOW `YOUTUBE_VIDEO` or `MEDIA_BUNDLE` asset — review for refresh; no automated generation path yet
 - **observe**: low-watch — monitor for one more week before acting

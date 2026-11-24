@@ -688,7 +688,7 @@ def _write_static_banner_strategy_markdown(
         lines += [
             "",
             "## Strategist Status",
-            "Visual strategist JSON was not supplied, so this file is diagnostic only. Refetch creative_period if image URLs are missing, then run the `bob-creates-it` skill with the strategist packet.",
+            "Visual strategist JSON was not supplied, so this file is diagnostic only. Refetch creative_period if image URLs are missing, then follow the `bob-static-images` design guide with the strategist packet.",
         ]
 
     path.write_text("\n".join(lines) + "\n")
@@ -992,7 +992,7 @@ def suggest_static_banners(args: argparse.Namespace) -> None:
             )
         else:
             print(
-                "\nRun the bob-creates-it skill with the strategist packet, save its JSON as "
+                "\nFollow the bob-static-images design guide with the strategist packet, save its JSON as "
                 f"{design_dir / 'banner-design-strategy.json'}, then finalize with:\n"
                 f"  ./bob suggest-static-banners --customer {customer_id} --force "
                 f"--strategy-json {design_dir / 'banner-design-strategy.json'}"

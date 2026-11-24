@@ -265,8 +265,6 @@ class ClientIn(BaseModel):
     name: str; slug: str | None = None; identifier: str; password: str = ''  # ignored for an existing user
     codex_model: str | None = None
     scheduling_timezone: str = 'Asia/Kolkata'
-class CreativeConfigIn(BaseModel):
-    api_key: str = ''
 class RuntimeSettingsIn(BaseModel): thread_handoff_input_tokens: int
 
 def validated_scheduling_timezone(value):
@@ -302,6 +300,7 @@ async def lifespan(app):
     shutil.rmtree(job_secret_root(app), ignore_errors=True)
     google_ads.ensure_schema(app.state.store)
     provision_environment_admin(app.state.store)
+    migrate_creative_configs(app.state.store)
     for path in (STATE_ROOT / '.bob', STATE_ROOT / 'data', STATE_ROOT / 'garf' / 'outputs' / 'raw', STATE_ROOT / 'wiki', STATE_ROOT / 'logs', STATE_ROOT / 'validation' / 'reports'):
         path.mkdir(parents=True, exist_ok=True)
     for account in app.state.store.all("SELECT client_instance_id, external_id AS customer_id FROM resources WHERE package_name='google-ads' AND is_active=1"):
@@ -322,10 +321,11 @@ from server.packages_api import router as packages_router
 from server.brains import router as brains_router
 from server import package_chat
 from server import brains
-from kernel.memory.wiki import ABOUT as WIKI_ABOUT, INDEX as WIKI_INDEX, KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, migrate as migrate_wiki, wiki_folder
+from kernel.memory.wiki import ABOUT as WIKI_ABOUT, INDEX as WIKI_INDEX, KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, front_matter as wiki_front_matter, migrate as migrate_wiki, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
 from packages.google_ads.ledger import POST_KINDS as GOOGLE_POST_KINDS
+from kernel.runtime.handover import ENV_CONNECTIONS
 from kernel.runtime.workspace import prepare_workspace
 from packages.google_ads import web as google_ads
 app.include_router(google_ads.router)
@@ -531,25 +531,27 @@ def prepare_conversation_runtime(workspace_id: str):
         _replace_runtime_copy(garf_workspace / 'queries', queries_source)
     _safe_link(garf_workspace / 'outputs', state_root / 'garf' / 'outputs')
     return workspace, state_root
-def runtime_creative_config(store, client_instance_id, secret_dir: Path):
-    """The creative provider key for this job, beside the Google config in the job's secret folder."""
-    config=store.one('SELECT * FROM client_creative_configs WHERE client_instance_id=?',(client_instance_id,))
-    path=secret_dir / 'creative-provider.json'
-    if not config:
-        path.unlink(missing_ok=True)
+CREATIVE_STUDIO = 'creative-studio'
+
+def write_connections_file(store, client_instance_id, scope, secret_dir: Path):
+    """Uploaded plugins' secrets for this client, in the job's secret folder; `./bob run` gives each plugin
+    only its own (kernel.runtime.handover). Deleted with the folder when the job ends."""
+    found=package_chat.connections(store,app.state.secrets,client_instance_id,scope)
+    if not found:
         return None
-    try:
-        api_key=app.state.secrets.get(config['api_key_ref'])
-    except (OSError,ValueError):
-        path.unlink(missing_ok=True)
-        return None
+    path=secret_dir / 'connections.json'
     path.parent.mkdir(parents=True,exist_ok=True)
-    path.write_text(json.dumps({
-        'provider':config['provider'],'api_key':api_key,
-    }))
+    path.write_text(json.dumps(found))
     try: path.chmod(0o600)
     except OSError: pass
     return str(path)
+
+def migrate_creative_configs(store):
+    """The client's Gemini key, once in its own table, is the Creative Studio plugin's connection."""
+    from kernel.identity.connections import connection, save_connection
+    for row in store.all('SELECT client_instance_id, api_key_ref FROM client_creative_configs'):
+        if not connection(store,row['client_instance_id'],CREATIVE_STUDIO).secrets:
+            save_connection(store,row['client_instance_id'],CREATIVE_STUDIO,{},{'api_key':row['api_key_ref']})
 
 def resource_permission(store, user_id, client_instance_id, resource_id):
     user = store.one('SELECT id, role FROM users WHERE id=?', (user_id,))
@@ -946,34 +948,9 @@ async def admin_client_detail(client_id: str, request: Request):
       WHERE m.client_instance_id=? AND m.role='member' ORDER BY u.email_or_identifier''',(client_id,))]
     permissions=[{'user_id':g.user_id,'resource_id':g.resource_id,'permission':g.permission,'can_schedule':g.can_schedule}
                  for g in package_chat.res.client_grants(s,client_id)]
-    creative=s.one('SELECT provider FROM client_creative_configs WHERE client_instance_id=?',(client_id,))
     return {'client':dict(client),
-            'creative_config':{'configured':bool(creative),'provider':creative['provider'] if creative else 'gemini'},
             'resources':resources,'users':users,'permissions':permissions,'enabled_packages':sorted(enabled)}
 
-@app.get('/api/admin/clients/{client_id}/creative-config')
-async def get_client_creative_config(client_id: str, request: Request):
-    user=await csrf(request); s=request.app.state.store; client_for_user(s,user,client_id)
-    if user['role']!='admin': raise HTTPException(403,'admin required')
-    row=s.one('SELECT provider FROM client_creative_configs WHERE client_instance_id=?',(client_id,))
-    return {'configured':bool(row),'provider':row['provider'] if row else 'gemini'}
-
-@app.put('/api/admin/clients/{client_id}/creative-config')
-async def put_client_creative_config(client_id: str, body: CreativeConfigIn, request: Request):
-    user=await csrf(request); s=request.app.state.store; client_for_user(s,user,client_id)
-    if user['role']!='admin': raise HTTPException(403,'admin required')
-    existing=s.one('SELECT * FROM client_creative_configs WHERE client_instance_id=?',(client_id,))
-    api_key=body.api_key.strip()
-    if not api_key and not existing:
-        raise HTTPException(400,'Gemini API key is required')
-    key_ref=app.state.secrets.put(api_key) if api_key else existing['api_key_ref']
-    created=existing['created_at'] if existing else now(); updated=now()
-    s.run('''INSERT INTO client_creative_configs
-      (client_instance_id,provider,api_key_ref,image_model,created_at,updated_at)
-      VALUES (?,"gemini",?,'',?,?) ON CONFLICT(client_instance_id) DO UPDATE SET
-      provider="gemini",api_key_ref=excluded.api_key_ref,image_model='',updated_at=excluded.updated_at''',
-      (client_id,key_ref,created,updated))
-    return {'configured':True,'provider':'gemini'}
 class ClientUpdateIn(BaseModel):
     name: str; slug: str; codex_model: str | None = None
     scheduling_timezone: str | None = None
@@ -1643,7 +1620,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
                 runtime_config=google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,scope.google_account_id,secret_dir=job_secret_dir) if google_job else None
-                creative_config=runtime_creative_config(s,row['client_instance_id'],job_secret_dir) if google_job else None
+                plugin_secrets=write_connections_file(s,row['client_instance_id'],scope,job_secret_dir)
                 google_connected = google_ads.connected(s,row['user_id'],row['client_instance_id'])
                 environment = {
                     'BOB_STATE_ROOT': str(state_root),
@@ -1657,8 +1634,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock,schedule_action=None):
                 }
                 if runtime_config:
                     environment['BOB_GOOGLE_ADS_RUNTIME_CONFIG'] = runtime_config
-                if creative_config:
-                    environment['BOB_CREATIVE_PROVIDER_CONFIG'] = creative_config
+                if plugin_secrets:
+                    environment[ENV_CONNECTIONS] = plugin_secrets
                 environment['BOB_ACCOUNT_PERMISSION'] = scope.permission
                 environment.update(package_chat.scope_environment(scope, state_root))
                 selected_account=google_ads.account(s,row['client_instance_id'],scope.google_account_id) if scope.google_account_id else None
@@ -1826,8 +1803,10 @@ def wiki_root(client_instance_id: str) -> Path:
     return client_wiki(STATE_ROOT, client_instance_id)
 
 def client_folder_names(store, client_instance_id: str) -> dict[str, str]:
-    """Every resource folder of the client's wiki -> the resource's name."""
-    return {wiki_folder(r.external_id, r.id): r.name for r in package_chat.res.list_resources(store, client_instance_id) if r.is_active}
+    """Every resource folder of the client's wiki -> the resource's name (not for plugins without folders)."""
+    folderless = package_chat.folderless_plugins(store, STATE_ROOT)
+    return {wiki_folder(r.external_id, r.id): r.name for r in package_chat.res.list_resources(store, client_instance_id)
+            if r.is_active and r.package_name not in folderless}
 
 def default_account_info(name=''):
     title = f'# Account Info' + (f': {name}' if name else '')
@@ -2004,8 +1983,20 @@ def editable_info_page(store, user, path: Path, client_instance_id: str) -> bool
     return any(wiki_folder(r.external_id, r.id) == path.parts[0]
                for r in package_chat.res.permitted_resources(store, user['id'], user['role'], client_instance_id))
 
+def editable_by_header(store, user, path: Path, target: Path, client_instance_id: str) -> bool:
+    """A saved page whose header says `editable: true`: anyone who can open its resource (or anyone in the
+    client, for pages outside resource folders) may edit it."""
+    if target.suffix.lower() != '.md' or wiki_front_matter(target).get('editable') is not True:
+        return False
+    folders = client_folder_names(store, client_instance_id)
+    if path.parts[0] not in folders:
+        return True
+    return any(wiki_folder(r.external_id, r.id) == path.parts[0]
+               for r in package_chat.res.permitted_resources(store, user['id'], user['role'], client_instance_id))
+
 def editable_artifact(path: Path, target: Path, store=None, user=None, client_instance_id='') -> bool:
-    if store is not None and editable_info_page(store, user, path, client_instance_id):
+    if store is not None and (editable_info_page(store, user, path, client_instance_id)
+                              or editable_by_header(store, user, path, target, client_instance_id)):
         return True
     return editable_design_artifact(path) or editable_video_storyboard(path, target)
 

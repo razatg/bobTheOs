@@ -16,7 +16,7 @@ TARGET_FORMATS: Final[dict[str, tuple[int, int]]] = {
     "vertical": (1200, 1500),
 }
 
-MAX_GOOGLE_IMAGE_BYTES: Final = 5_000_000
+MAX_IMAGE_BYTES: Final = 5_000_000
 # Gemini's nearest landscape generation ratio is 16:9 while Google App
 # Campaign horizontal images are 1.91:1. Permit that modest crop, but reject
 # materially different geometry instead of stretching it.
@@ -38,9 +38,9 @@ def _save_checked(image: Image.Image, output: Path, *, source_size: tuple[int, i
     with Image.open(output) as checked:
         final_size = checked.size
     data = output.read_bytes()
-    if len(data) > MAX_GOOGLE_IMAGE_BYTES:
+    if len(data) > MAX_IMAGE_BYTES:
         output.unlink(missing_ok=True)
-        raise ValueError(f"generated image exceeds the 5 MB Google Ads limit: {output.name}")
+        raise ValueError(f"generated image exceeds the 5 MB output limit: {output.name}")
     return {
         "source_dimensions": list(source_size),
         "final_dimensions": list(final_size),

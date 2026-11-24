@@ -18,6 +18,7 @@ from kernel.catalog.manifest import ManifestError
 from kernel.catalog.registry import LifecycleError, PackageRecord, PackageRegistry, copy_input
 from kernel.catalog.upload import UploadError
 from kernel.identity import resources as res
+from kernel.identity.connections import connection, save_connection
 from kernel.memory.wiki import slug as wiki_slug
 from kernel.runtime.run import default_sandbox
 
@@ -280,11 +281,11 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
         seen.add(record.name)
         try:
             manifest = record.manifest()
-            use_when, inputs = manifest.use_when, [asdict(i) for i in manifest.inputs]
+            use_when, inputs, secrets = manifest.use_when, [asdict(i) for i in manifest.inputs], manifest.secrets
         except ManifestError:
-            use_when, inputs = "", []
+            use_when, inputs, secrets = "", [], {}
         items.append({"name": record.name, "version": record.version, "origin": "uploaded", "status": record.status,
-                      "use_when": use_when, "inputs": inputs, "admin_script": ""})
+                      "use_when": use_when, "inputs": inputs, "secrets": secrets, "admin_script": ""})
     return items
 
 
@@ -296,8 +297,35 @@ async def client_packages(client_id: str, request: Request):
     enabled = res.enabled_packages(store, client_id)
     resources = res.list_resources(store, client_id)
     return [{**item, "enabled": item["name"] in enabled,
+             "connected": sorted(connection(store, client_id, item["name"]).secrets) if item.get("secrets") else [],
              "resources": [resource_payload(store, r) for r in resources if r.package_name == item["name"]]}
             for item in live_catalog(request)]
+
+
+class ConnectionIn(BaseModel):
+    secrets: dict[str, str]
+
+
+@router.put("/api/admin/clients/{client_id}/packages/{name}/connection")
+async def set_client_connection(client_id: str, name: str, body: ConnectionIn, request: Request):
+    """The client's secrets for an uploaded plugin (package.yaml `secrets`); blank keeps the saved one."""
+    await admin_for(request, client_id)
+    store = request.app.state.store
+    live = registry(request).live(name)
+    declared = live.manifest().secrets if live else {}
+    if not declared:
+        raise HTTPException(404, f"plugin '{name}' has no connection to set")
+    refs = dict(connection(store, client_id, name).secrets)
+    for key, value in body.secrets.items():
+        if key not in declared:
+            raise HTTPException(400, f"{name} has no secret called {key}")
+        if value.strip():
+            refs[key] = request.app.state.secrets.put(value.strip())
+    missing = [declared[key] for key in declared if key not in refs]
+    if missing:
+        raise HTTPException(400, f"enter: {', '.join(missing)}")
+    save_connection(store, client_id, name, connection(store, client_id, name).settings, refs)
+    return {"name": name, "connected": sorted(refs)}
 
 
 @router.put("/api/admin/clients/{client_id}/packages/{name}/enabled")
