@@ -37,7 +37,7 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(values['mcp_servers.bob.command'], '/usr/bin/env')
         self.assertEqual(values['mcp_servers.bob.default_tools_approval_mode'], 'approve')
         self.assertEqual(values['mcp_servers.bob.enabled_tools'], [
-            'bob_resolve_dates', 'bob_memory_save', 'bob_data_catalog', 'bob_prepare_data',
+            'bob_resolve_dates', 'bob_memory_save', 'bob_plugin_submit', 'bob_data_catalog', 'bob_prepare_data',
             'bob_analyze', 'bob_materialize_exploration', 'bob_verify_exploration', 'bob_publish_result', 'bob_record_decision',
             'bob_schedule_list', 'bob_schedule_create', 'bob_schedule_update',
             'bob_schedule_pause', 'bob_schedule_resume', 'bob_schedule_run_now',
@@ -58,6 +58,8 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(only_irf, ['bob_resolve_dates', 'bob_memory_save', *schedule])
         both = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'google-ads,irf'}))['mcp_servers.bob.enabled_tools']
         self.assertEqual(both, [*google, *schedule])
+        builder = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'plugin-builder'}))['mcp_servers.bob.enabled_tools']
+        self.assertEqual(builder, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_submit', *schedule])
 
     def test_claude_hides_the_tools_of_plugins_out_of_scope(self):
         from types import SimpleNamespace

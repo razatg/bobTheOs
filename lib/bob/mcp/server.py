@@ -252,6 +252,17 @@ def bob_memory_save(kind: str, title: str, body: str, period: str = "", resource
                                  tool_plugins=BOB_TOOLS)
 
 
+@server.tool(name="bob_plugin_submit", structured_output=True)
+def bob_plugin_submit(folder: str) -> dict[str, object]:
+    """Submit a plugin folder you wrote in the workspace (Plugin Builder). Bob checks it, installs its
+    libraries, runs each command once on its sample data, and makes it a personal plugin: only this user can
+    use it, with no internet or keys, until their Admin makes it available to the client. On problems,
+    nothing is submitted; fix them and submit again. folder: a path relative to the workspace."""
+    from kernel.catalog.submit import submit_folder
+
+    return submit_folder(folder)
+
+
 @server.tool(name="bob_schedule_list", structured_output=True)
 def bob_schedule_list() -> dict[str, object]:
     """List the current user's scheduled jobs in this Chat so references can be resolved safely."""

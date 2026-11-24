@@ -40,7 +40,7 @@ class AssetStorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             with self.assertRaises(AssetValidationError):
-                asyncio.run(store_upload(chunks(b"not media"), root, "client-1", "asset-1", "x.txt"))
+                asyncio.run(store_upload(chunks(b"not media"), root, "client-1", "asset-1", "x.exe"))
             self.assertFalse((root / "client-assets" / "client-1" / "asset-1").exists())
             self.assertIsNone(resolve_asset_path(root, "../outside.png"))
 

@@ -39,8 +39,22 @@ def missing_libraries(declared: tuple[str, ...]) -> list[str]:
     return [name for name in declared if importlib.util.find_spec(PIP_TO_IMPORT.get(name, name)) is None]
 
 
-def ensure_environment(package_home: Path, declared: tuple[str, ...], installer: Installer | None = None) -> PackageEnvironment:
+def allowed_libraries(approved: set[str] = frozenset()) -> set[str]:
+    """Libraries a plugin may install: Bob's list (libraries.yaml) and those the Admin approved."""
+    import yaml
+
+    listed = yaml.safe_load(Path(__file__).with_name("libraries.yaml").read_text()).get("allowed") or []
+    return {str(name).lower() for name in listed} | {name.lower() for name in approved}
+
+
+def ensure_environment(package_home: Path, declared: tuple[str, ...], installer: Installer | None = None,
+                       allowed: set[str] | None = None) -> PackageEnvironment:
+    """`allowed`: when given, a library Bob does not ship must be on it (so a near-miss name is never installed)."""
     missing = missing_libraries(declared)
+    unknown = sorted(name for name in missing if allowed is not None and name.lower() not in allowed)
+    if unknown:
+        raise DependencyError(f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} not on Bob's approved "
+                              "library list; ask your Admin to approve it, or use a library Bob already has")
     if not missing:
         return PackageEnvironment(python=sys.executable, installed=_versions(sys.executable, list(declared)))
     venv = package_home / ".venv"
@@ -57,8 +71,9 @@ def ensure_environment(package_home: Path, declared: tuple[str, ...], installer:
 
 def _uv_install(python: Path, libraries: list[str]) -> None:
     uv = shutil.which("uv")
-    command = [uv, "pip", "install", "--python", str(python), *libraries] if uv else \
-        [str(python), "-m", "pip", "install", *libraries]
+    # Pre-built wheels only: an install never runs a library's own setup code.
+    command = [uv, "pip", "install", "--only-binary", ":all:", "--python", str(python), *libraries] if uv else \
+        [str(python), "-m", "pip", "install", "--only-binary", ":all:", *libraries]
     try:
         subprocess.run(command, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:

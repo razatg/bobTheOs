@@ -74,7 +74,7 @@ def run_package_command(args: argparse.Namespace) -> int:
         package, resource_name, extra, target = _resolve(args, packages)
         manifest = load_manifest_text(_manifest_path(package).read_text())
         resource = ResourcePaths(Path(package["resources"][resource_name]))
-        handed = handover.prepare(manifest, resource, extra)
+        handed = handover.prepare(manifest, resource, extra, personal=bool(package.get("personal")))
     except (OSError, ManifestError, RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -85,7 +85,8 @@ def run_package_command(args: argparse.Namespace) -> int:
         sys.stdout.write(result.stdout)
         sys.stderr.write(result.stderr)
         if result.exit_code == 0:
-            _save_result(manifest, args.package_command, resource_name, handed, target)
+            _save_result(manifest, args.package_command, resource_name, handed, target,
+                         counts=manifest.resources and not package.get("personal"))
     except (RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -119,7 +120,8 @@ def _resolve(args: argparse.Namespace, packages: dict[str, dict]) -> tuple[dict,
     return package, resource_name, extra, target
 
 
-def _save_result(manifest, command: str, resource_name: str, handed: handover.Handover, target: str | None) -> None:
+def _save_result(manifest, command: str, resource_name: str, handed: handover.Handover, target: str | None,
+                 counts: bool = True) -> None:
     """The kernel saves what the command left in result.json; the plugin never writes Bob's memory."""
     from kernel.memory.provenance import run_provenance
     from kernel.memory.store import save_result
@@ -129,7 +131,7 @@ def _save_result(manifest, command: str, resource_name: str, handed: handover.Ha
     if not found:
         return
     provenance, names = run_provenance(dict(os.environ), manifest.name, command, resource_name,
-                                       counts=manifest.resources, handed=handed.handed, target=target or "")
+                                       counts=counts, handed=handed.handed, target=target or "")
     try:
         saved = save_result(found, handed.extras.result_dir, provenance, names, dict(os.environ))
     except (MemoryError, OSError) as exc:

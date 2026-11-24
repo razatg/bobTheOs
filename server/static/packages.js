@@ -75,8 +75,17 @@
       <div class="pkg-row"><input id="pkg-file" type="file" accept=".zip"><button id="pkg-upload">UPLOAD PLUGIN</button></div>
       <div id="pkg-status" class="admin-status"></div>
       <section><h3>PLUGINS</h3><div id="pkg-list" class="pkg-list"><div class="admin-note">No plugins yet.</div></div></section>
-      <div id="pkg-detail"></div>`;
+      <div id="pkg-detail"></div>
+      <section><h3>APPROVED LIBRARIES</h3><p class="admin-note">Python libraries plugins may install beyond those Bob already has. Installs use pre-built packages only. Add one only when someone asks for it.</p>
+        <p id="pkg-libraries-listed" class="admin-note"></p>
+        <div class="pkg-row"><input id="pkg-libraries" placeholder="Approved by you, comma separated, e.g. statsmodels"><button id="pkg-libraries-save">SAVE</button></div></section>`;
     $('#admin .admin-shell')?.append(screen);
+    const showLibraries = (l) => { $('#pkg-libraries-listed').textContent = `Bob's list: ${l.listed.join(', ')}`; $('#pkg-libraries').value = l.approved.join(', '); };
+    call('/api/admin/libraries').then(showLibraries).catch(() => {});
+    $('#pkg-libraries-save').onclick = async () => {
+      try { showLibraries(await call('/api/admin/libraries', { method: 'PUT', json: { approved: $('#pkg-libraries').value.split(',') } })); status('Libraries saved.'); }
+      catch (x) { status(x.message, true); }
+    };
     $('#pkg-upload').onclick = async () => {
       const file = $('#pkg-file').files[0];
       if (!file) return status('Choose a .zip first.', true);
@@ -114,7 +123,9 @@
         <h4>TEST QUESTIONS (one per line; ask them in chat once live)</h4><textarea id="pkg-questions" class="short" ${editable ? '' : 'readonly'}>${esc(p.questions.join('\n'))}</textarea>
         <div class="pkg-row">${editable ? '<button id="pkg-save">SAVE</button>' : ''}
           ${p.can_test ? '<button id="pkg-test">RUN TEST</button>' : ''}
-          ${p.status === 'tested' ? '<button id="pkg-publish">GO LIVE</button>' : ''}</div>
+          ${p.status === 'tested' ? '<button id="pkg-publish">GO LIVE</button>' : ''}
+          ${p.personal ? '<button id="pkg-share">MAKE AVAILABLE TO CLIENT</button>' : ''}</div>
+        ${p.personal ? `<p class="admin-note">Personal plugin by ${esc(p.personal.author)} in ${esc(p.personal.client)}: ${esc(p.personal.summary)}. Only they can use it, with no internet or keys. Sharing makes it live and switches it on for that client; enter any keys on the client's PLUGINS tab.</p>` : ''}
         ${builtIn ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>
       <div id="pkg-global-admin"></div>`;
     if (builtIn) {
@@ -128,6 +139,7 @@
     const base = `/api/admin/packages/${p.id}`;
     $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved.', () => call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } })));
     $('#pkg-test') && ($('#pkg-test').onclick = () => { status('Installing libraries and running every command on the test inputs…'); act('Test finished.', () => call(`${base}/test`, { method: 'POST' })); });
+    $('#pkg-share') && ($('#pkg-share').onclick = () => act('Shared: everyone in the client can use it now.', () => call(`${base}/share`, { method: 'POST' })));
     $('#pkg-publish') && ($('#pkg-publish').onclick = () => act('Live. Switch it on for a client on that client\'s PLUGINS tab.', () => call(`${base}/publish`, { method: 'POST' })));
     target.querySelectorAll('[data-sample]').forEach((input) => { input.onchange = () => act('Test file replaced.', () => upload(`${base}/sample-inputs/${input.dataset.sample}`, input.files[0])); });
   }

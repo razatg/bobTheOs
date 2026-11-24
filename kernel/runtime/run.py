@@ -109,7 +109,7 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
     started = time.monotonic()
     try:
         completed = subprocess.run(argv, cwd=package_dir, env={**_minimal_env(resource, python), **extras.environment()},
-                                   capture_output=True,
+                                   preexec_fn=lambda: _limit(timeout), capture_output=True,
                                    text=True, timeout=timeout, check=False)
         code, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
     except subprocess.TimeoutExpired as exc:
@@ -118,6 +118,28 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
                        stderr=stderr[-OUTPUT_LIMIT:], seconds=round(time.monotonic() - started, 2), sandbox=sandbox)
     _log(resource, manifest, result, extra_args or [])
     return result
+
+
+MEMORY_LIMIT = 8 * 1024 ** 3        # address space; video tools need room
+FILE_LIMIT = 2 * 1024 ** 3          # largest file a run may write
+OPEN_FILES = 1024
+
+
+def _limit(timeout: int) -> None:
+    """In the child, before the command starts: CPU time, memory, file size and open files. Runaway or
+    copied code (a miner, a loop that fills the disk) stops at these. Limits the platform lacks are skipped."""
+    import resource
+
+    for name, value in (("RLIMIT_CPU", timeout), ("RLIMIT_AS", MEMORY_LIMIT), ("RLIMIT_FSIZE", FILE_LIMIT),
+                        ("RLIMIT_NOFILE", OPEN_FILES)):
+        limit = getattr(resource, name, None)
+        if limit is None:
+            continue
+        try:
+            current = resource.getrlimit(limit)[1]
+            resource.setrlimit(limit, (min(value, current) if current != resource.RLIM_INFINITY else value,) * 2)
+        except (ValueError, OSError):
+            continue
 
 
 def default_sandbox() -> str:

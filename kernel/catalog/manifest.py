@@ -136,7 +136,7 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     use_when = _text(raw, "use_when", problems)
     writes = str(raw.get("writes") or "none").strip()
     inputs = _inputs(raw.get("inputs"), problems)
-    commands = _commands(raw.get("commands"), problems)
+    commands = _commands(raw.get("commands"), problems, bool(inputs or raw.get("python")))
     _check_placeholders(commands, {i.name for i in inputs}, problems)
     python = _names(raw.get("python"), "python", problems)
     proposals = _names(raw.get("proposals"), "proposals", problems)
@@ -270,9 +270,14 @@ def _inputs(value: object, problems: list[str]) -> tuple[InputSpec, ...]:
     return tuple(specs)
 
 
-def _commands(value: object, problems: list[str]) -> dict[str, str]:
-    if not isinstance(value, Mapping) or not value:
-        problems.append("commands is required: at least one name and the script it runs")
+def _commands(value: object, problems: list[str], needs_commands: bool = False) -> dict[str, str]:
+    """Optional: a plugin made only of skills has none (and then no inputs or libraries, which only commands use)."""
+    if value in (None, "", {}):
+        if needs_commands:
+            problems.append("a plugin with no commands cannot have inputs or python libraries (nothing would use them)")
+        return {}
+    if not isinstance(value, Mapping):
+        problems.append("commands must map each name to the script it runs")
         return {}
     commands: dict[str, str] = {}
     for name, template in value.items():

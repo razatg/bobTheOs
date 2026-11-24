@@ -44,6 +44,7 @@ class ScopePackage:
     accepts: tuple[str, ...] = ()        # files from other plugins it takes (kernel.handoff)
     secrets: tuple[str, ...] = ()        # set per client by the Admin; never shown to Bob
     needs_resources: bool = True         # False: needs no data; everyone in the client may use it
+    personal: bool = False               # only its author's chats; no network or secrets until shared
 
 
 def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: Path, kernel_skills: Path) -> Path:
@@ -75,6 +76,10 @@ def agents_text(packages: list[ScopePackage]) -> str:
         how = "`./bob <command>`" if package.engineered else f"`./bob run {package.name} <command>`"
         text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
         text += _exchange(package)
+        if package.personal:
+            text += ("Personal: this user built it and only they can use it. It works on the files they give it, "
+                     "with no internet and no keys, until their Admin makes it available to the client.\n\n")
+            continue
         if not package.needs_resources:
             text += ("It needs no resources: everyone in this client can use it. Its work is saved with what it "
                      "was made for (pass `--for <resource>` when that is not clear from the files it was given).\n\n")

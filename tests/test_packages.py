@@ -1,5 +1,6 @@
 """Package contract: upload cleaning, drafting, checks, lifecycle, running commands and resource access."""
 
+import io
 import json
 import os
 import sqlite3
@@ -10,6 +11,7 @@ import textwrap
 import time
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
@@ -245,10 +247,11 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ManifestError):
                 load_manifest_text(text)
 
-    def test_requires_commands_and_unique_inputs(self):
+    def test_a_skill_only_plugin_has_no_commands_inputs_or_libraries(self):
+        self.assertEqual(parse_manifest({"name": "notes", "use_when": "x"}).commands, {})
         with self.assertRaises(ManifestError) as caught:
             parse_manifest({"name": "ok", "use_when": "x", "inputs": [{"name": "a"}, {"name": "a"}]})
-        self.assertIn("commands is required", str(caught.exception))
+        self.assertIn("cannot have inputs or python libraries", str(caught.exception))
         self.assertIn("inputs are listed twice: a", str(caught.exception))
 
 
@@ -539,6 +542,108 @@ class GatewayPackageTests(unittest.TestCase):
                                                        "password": "a-secure-password", "client_name": "Test Client"})
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()["csrf"], self.app.state.store.one("SELECT id FROM client_instances")["id"]
+
+    def _chat(self, headers, text="Hello"):
+        conversation = self.client.post("/api/conversations", headers=headers).json()["id"]
+        sent = self.client.post(f"/api/conversations/{conversation}/messages", headers=headers,
+                                json={"content": text}).json()
+        for _ in range(200):
+            if self.client.get(f"/api/jobs/{sent['job_id']}").json()["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.01)
+        return self.app.state.runner.calls[-1]
+
+    def _member(self, base, h, email, password):
+        self.client.post(f"{base}/users", headers=h, json={"identifier": email, "password": password})
+        self.app.state.store.run("UPDATE users SET password_must_change=0")
+
+    def _login(self, email, password):
+        return {"X-CSRF-Token": self.client.post("/auth/login", json={"identifier": email, "password": password}).json()["csrf"]}
+
+    def test_anyone_builds_a_personal_plugin_in_chat_and_the_admin_shares_it(self):
+        from kernel.catalog.submit import submit_folder
+
+        csrf, client_id = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        base = f"/api/admin/clients/{client_id}"
+        self.client.put(f"{base}/packages/plugin-builder/enabled", headers=h, json={"enabled": True})
+        self._member(base, h, "bo@example.com", "bo-password-12")
+        self._member(base, h, "ana@example.com", "ana-password-1")
+        ana = self._login("ana@example.com", "ana-password-1")
+        call = self._chat(ana, "I want to make a plugin for funnel reports")
+        self.assertIn("plugin-builder", call["environment"]["BOB_SCOPE_PACKAGES"])
+        self.assertTrue((Path(call["workspace"]) / ".agents" / "skills" / "plugin-builder" / "SKILL.md").exists())
+        # What Bob writes in the workspace with the Plugin Builder skill.
+        folder = Path(call["workspace"]) / "plugins" / "funnel"
+        files = {
+            "package.yaml": "name: funnel\nuse_when: Funnel report questions.\ninputs:\n  - name: report\n"
+                            "    description: funnel export\ncommands:\n  rows: python tools/rows.py --input {inputs.report}\n",
+            "tools/rows.py": "import argparse, csv\np = argparse.ArgumentParser(); p.add_argument('--input', action='append')\n"
+                             "rows = list(csv.DictReader(open(p.parse_args().input[-1])))\nprint(f'{len(rows)} rows')\n",
+            "skills/funnel/SKILL.md": "---\nname: funnel\ndescription: Funnel report questions.\n---\n\nRun rows.\n",
+            "data/report/report.csv": "stage,users\nvisit,10\nsignup,3\n",
+            "tests/questions.yaml": "questions:\n  - How many stages?\n"}
+        for name, text in files.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(text)
+        env = {**call["environment"], "BOB_PACKAGE_SANDBOX": "process"}
+        broken = folder.parent / "broken"
+        broken.mkdir()
+        (broken / "package.yaml").write_text("name: broken\nuse_when: x\ncommands:\n  go: python tools/go.py\n")
+        (broken / "tools").mkdir()
+        (broken / "tools" / "go.py").write_text("raise SystemExit('no data')\n")
+        (broken / "skills" / "b").mkdir(parents=True)
+        (broken / "skills" / "b" / "SKILL.md").write_text("---\nname: b\ndescription: b\n---\nb\n")
+        failed = submit_folder("plugins/broken", env)
+        self.assertFalse(failed["submitted"])
+        self.assertIn("go failed", failed["problems"][0])
+        self.assertFalse(self.app.state.store.one("SELECT 1 FROM packages WHERE name='broken'"))   # nothing left behind
+        self.assertFalse(submit_folder("../../etc", env)["submitted"])
+        done = submit_folder("plugins/funnel", env)
+        self.assertTrue(done["submitted"], done)
+        self.assertEqual(done["questions"], ["How many stages?"])
+
+        # Ana's next chat has it, personal: on its sample data, no internet or keys; Bo's does not.
+        call = self._chat(ana, "How many stages?")
+        agents = (Path(call["workspace"]) / "AGENTS.md").read_text()
+        self.assertIn("### Plugin `funnel`", agents)
+        self.assertIn("Personal: this user built it", agents)
+        entry = json.loads(Path(call["environment"]["BOB_PACKAGES_FILE"]).read_text())["funnel"]
+        self.assertTrue(entry["personal"])
+        out = io.StringIO()
+        newer = Path(call["workspace"]) / "newer.csv"
+        newer.write_text("stage,users\na,1\nb,1\nc,1\nd,1\n")
+        with patch.dict(os.environ, {**call["environment"], "BOB_PACKAGE_SANDBOX": "process"}), redirect_stdout(out), \
+                patch("os.getcwd", return_value=call["workspace"]):
+            from kernel.runtime import cli
+            import argparse
+            self.assertEqual(cli.run_package_command(argparse.Namespace(package_name="funnel", package_command="rows",
+                                                                        list=False, args=[])), 0)
+            self.assertEqual(cli.run_package_command(argparse.Namespace(package_name="funnel", package_command="rows",
+                                                                        list=False, args=["--input", str(newer)])), 0)
+        self.assertEqual(out.getvalue().split(), ["2", "rows", "4", "rows"])
+        bo = self._login("bo@example.com", "bo-password-12")
+        self.assertNotIn("### Plugin `funnel`", (Path(self._chat(bo)["workspace"]) / "AGENTS.md").read_text())
+
+        # The Admin sees who built it and makes it available to the client.
+        h = self._login("admin", "a-secure-password")
+        listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
+        self.assertEqual((listed["funnel"]["status"], listed["funnel"]["personal"]["author"]), ("personal", "ana@example.com"))
+        shared = self.client.post(f"/api/admin/packages/{listed['funnel']['id']}/share", headers=h)
+        self.assertEqual(shared.json()["status"], "live", shared.text)
+        offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
+        self.assertTrue(offered["funnel"]["enabled"])
+
+    def test_a_library_outside_the_list_needs_the_admin(self):
+        from kernel.catalog.deps import DependencyError, allowed_libraries, ensure_environment
+
+        with self.assertRaises(DependencyError) as caught:
+            ensure_environment(Path(self.tmp.name), ("reqeusts-typo",), installer=lambda *_: None,
+                               allowed=allowed_libraries())
+        self.assertIn("not on Bob's approved library list", str(caught.exception))
+        csrf, _client = self.admin()
+        saved = self.client.put("/api/admin/libraries", headers={"X-CSRF-Token": csrf}, json={"approved": ["statsmodels"]})
+        self.assertEqual(saved.json()["approved"], ["statsmodels"])
 
     def test_creative_studio_ships_with_bob_and_runs_as_a_plugin(self):
         csrf, client_id = self.admin()

@@ -419,11 +419,16 @@ class GatewayTests(unittest.TestCase):
 
     def test_chat_upload_rejects_unsupported_content_and_cross_user_reuse(self):
         admin_csrf=self.bootstrap()
-        invalid=self.client.post(
-            '/api/assets?filename=payload.txt',headers={'X-CSRF-Token':admin_csrf},content=b'not media',
-        )
-        self.assertEqual(invalid.status_code,400,invalid.text)
+        for name,content in (('payload.exe',b'MZ binary'),('data.csv',b'a,b\n\x00\xff\n'),('fake.zip',b'not a zip')):
+            invalid=self.client.post(f'/api/assets?filename={name}',headers={'X-CSRF-Token':admin_csrf},content=content)
+            self.assertEqual(invalid.status_code,400,(name,invalid.text))
         self.assertEqual(self.app.state.store.one('SELECT COUNT(*) n FROM client_assets')['n'],0)
+        # Working files people hand Bob: scripts, notes, data and zips, checked by content.
+        for name,content,media in (('pacing.py',b'print(1)\n','text/x-python'),('notes.md',b'# Notes\n','text/markdown'),
+                                   ('plugin.zip',b'PK\x03\x04rest','application/zip')):
+            stored=self.client.post(f'/api/assets?filename={name}',headers={'X-CSRF-Token':admin_csrf},content=content)
+            self.assertEqual((stored.status_code,stored.json()['media_type']),(200,media),stored.text)
+        self.app.state.store.run('DELETE FROM client_assets')
 
         png=b'\x89PNG\r\n\x1a\n'+b'admin-owned'
         owned=self.client.post(
@@ -1084,7 +1089,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=57', html)
+        self.assertIn('/static/app.js?v=58', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1138,10 +1143,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=57')
+        bundle=self.client.get('/static/app.js?v=58')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=57',shell.text)
+        self.assertIn('/static/app.js?v=58',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 

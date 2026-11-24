@@ -7,6 +7,7 @@ Packages are stored as folders on the state volume; their records live in the me
 from __future__ import annotations
 
 import json
+import sqlite3
 import shutil
 import stat
 import uuid
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Protocol
 
 from kernel.catalog.check import Finding, check_package, has_errors
-from kernel.catalog.deps import DependencyError, Installer, ensure_environment
+from kernel.catalog.deps import DependencyError, Installer, allowed_libraries, ensure_environment
 from kernel.catalog.draft import draft_inputs, draft_package
 from kernel.catalog.manifest import ManifestError, PackageManifest, dump_manifest, load_manifest_text
 from kernel.catalog.upload import clean_archive
@@ -33,7 +34,9 @@ CREATE TABLE IF NOT EXISTS packages (
   UNIQUE(name, version)
 );
 """
-STATUSES = ("draft", "tested", "live")
+# personal: tested and usable in its author's chats in one client only, before the Admin makes it live.
+STATUSES = ("draft", "tested", "personal", "live")
+COLUMNS = [("personal_user_id", "TEXT"), ("personal_client_id", "TEXT")]
 
 
 class Store(Protocol):
@@ -58,6 +61,9 @@ class PackageRecord:
     questions: list[str]
     test: dict[str, object]
     environment: dict[str, object]
+    uploaded_by: str = ""
+    personal_user_id: str = ""
+    personal_client_id: str = ""
 
     def manifest(self) -> PackageManifest:
         return load_manifest_text(self.manifest_yaml)
@@ -154,7 +160,8 @@ class PackageRegistry:
             raise LifecycleError("fix the errors before testing: " + "; ".join(f.message for f in findings if f.level == "error"))
         manifest = record.manifest()
         try:
-            environment = ensure_environment(self.home(package_id), manifest.python, self.installer)
+            environment = ensure_environment(self.home(package_id), manifest.python, self.installer,
+                                             allowed=allowed_libraries(self.approved_libraries()))
         except DependencyError as exc:
             raise LifecycleError(str(exc)) from exc
         _make_read_only(self.package_dir(package_id))
@@ -167,9 +174,44 @@ class PackageRegistry:
                        ("tested" if passed else "draft", json.dumps(test), json.dumps(env), _now(), package_id))
         return self.get(package_id)
 
-    def publish(self, package_id: str) -> PackageRecord:
+    def approved_libraries(self) -> set[str]:
+        """Libraries the Admin approved beyond Bob's list (platform setting `approved_libraries`)."""
+        from kernel.identity.connections import platform_setting
+
+        try:
+            value = platform_setting(self.store, "approved_libraries")
+        except sqlite3.Error:   # a store without platform settings (tests, tools): Bob's list only
+            value = ""
+        return {name.strip() for name in value.split(",") if name.strip()}
+
+    def make_personal(self, package_id: str, user_id: str, client_id: str) -> PackageRecord:
+        """A tested version becomes usable in its author's chats in one client (no network, no secrets)."""
         record = self.get(package_id)
         if record.status != "tested":
+            raise LifecycleError("only a tested plugin can be used")
+        self.store.run("UPDATE packages SET status='draft',updated_at=? WHERE name=? AND status='personal' "
+                       "AND personal_user_id=? AND personal_client_id=?", (_now(), record.name, user_id, client_id))
+        self.store.run("UPDATE packages SET status='personal',personal_user_id=?,personal_client_id=?,updated_at=? "
+                       "WHERE id=?", (user_id, client_id, _now(), package_id))
+        (self.home(package_id) / "manifest.yaml").write_text(record.manifest_yaml)
+        return self.get(package_id)
+
+    def personal(self, user_id: str, client_id: str) -> list[PackageRecord]:
+        rows = self.store.all("SELECT * FROM packages WHERE status='personal' AND personal_user_id=? AND "
+                              "personal_client_id=? ORDER BY name", (user_id, client_id))
+        return [_record(row) for row in rows]
+
+    def discard(self, package_id: str) -> None:
+        """Remove a draft that never passed (a failed submission)."""
+        record = self.get(package_id)
+        if record.status in ("live", "personal"):
+            raise LifecycleError("only a draft can be discarded")
+        self.store.run("DELETE FROM packages WHERE id=?", (package_id,))
+        shutil.rmtree(self.home(package_id), ignore_errors=True)
+
+    def publish(self, package_id: str) -> PackageRecord:
+        record = self.get(package_id)
+        if record.status not in ("tested", "personal"):
             raise LifecycleError("only a tested plugin can go live")
         self.store.run("UPDATE packages SET status='draft',updated_at=? WHERE name=? AND status='live'",
                        (_now(), record.name))
@@ -263,4 +305,13 @@ def _record(row) -> PackageRecord:
         status=row["status"], manifest_yaml=row["manifest_yaml"], files=json.loads(row["files_json"]),
         notes=json.loads(row["notes_json"]), questions=json.loads(row["questions_json"]),
         test=json.loads(row["test_json"]), environment=json.loads(row["environment_json"]),
+        uploaded_by=row["uploaded_by"], personal_user_id=_column(row, "personal_user_id"),
+        personal_client_id=_column(row, "personal_client_id"),
     )
+
+
+def _column(row, name: str) -> str:
+    try:
+        return str(row[name] or "")
+    except (IndexError, KeyError):
+        return ""

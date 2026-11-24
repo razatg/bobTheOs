@@ -48,6 +48,31 @@ def detect_media(header: bytes) -> tuple[str, str] | None:
     return None
 
 
+# Working files people hand Bob (scripts, notes, data, a plugin folder), checked by content, not trusted by name.
+TEXT_TYPES = {".py": "text/x-python", ".md": "text/markdown", ".txt": "text/plain", ".csv": "text/csv",
+              ".json": "application/json", ".yaml": "application/yaml", ".yml": "application/yaml"}
+MAX_TEXT_BYTES = 10 * 1024 * 1024
+
+
+def detect_file(header: bytes, original_name: str, path: Path) -> tuple[str, str] | None:
+    """An image or video by its bytes; otherwise a text file (valid UTF-8, no NUL bytes) or a zip by its name
+    and bytes."""
+    media = detect_media(header)
+    if media:
+        return media
+    suffix = Path(original_name).suffix.lower()
+    if suffix == ".zip" and header.startswith(b"PK\x03\x04"):
+        return "application/zip", ".zip"
+    if suffix in TEXT_TYPES and path.stat().st_size <= MAX_TEXT_BYTES:
+        data = path.read_bytes()
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        return (TEXT_TYPES[suffix], suffix) if b"\x00" not in data else None
+    return None
+
+
 def asset_storage_root(state_root: Path) -> Path:
     return (state_root / "client-assets").resolve()
 
@@ -95,11 +120,12 @@ async def store_upload(
                     header.extend(chunk[: 32 - len(header)])
                 digest.update(chunk)
                 output.write(chunk)
-        media = detect_media(bytes(header))
         if not size:
             raise AssetValidationError("uploaded file is empty")
+        media = detect_file(bytes(header), original_name, temporary)
         if not media:
-            raise AssetValidationError("only PNG, JPEG, WebP, and MP4 files are supported")
+            raise AssetValidationError("supported files: images (PNG, JPEG, WebP), MP4 video, zip, and text files "
+                                       "(.py .md .txt .csv .json .yaml) up to 10 MB")
         media_type, extension = media
         final_path = directory / f"original{extension}"
         os.replace(temporary, final_path)

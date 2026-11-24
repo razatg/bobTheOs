@@ -26,6 +26,9 @@ class Store:
         # The brain and model that actually ran each job (the client's setting can change later).
         self._ensure_column('jobs', 'brain', 'TEXT')
         self._ensure_column('jobs', 'model', 'TEXT')
+        from kernel.catalog.registry import COLUMNS as PACKAGE_COLUMNS
+        for column, definition in PACKAGE_COLUMNS:
+            self._ensure_column('packages', column, definition)
         from server.brains import COLUMNS as BRAIN_COLUMNS
         for column, definition in BRAIN_COLUMNS:
             self._ensure_column('client_instances', column, definition)

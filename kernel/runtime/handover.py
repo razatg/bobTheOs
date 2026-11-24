@@ -46,8 +46,12 @@ class Handover:
 
 
 def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
-            environment: dict[str, str] | None = None) -> Handover:
+            environment: dict[str, str] | None = None, *, personal: bool = False) -> Handover:
+    """`personal`: a plugin only its author uses, not yet reviewed: no secrets and no network."""
     env = environment if environment is not None else dict(os.environ)
+    if personal and manifest.secrets:
+        raise HandoverError(f"{manifest.name} needs keys, which a personal plugin cannot have; ask your Admin to "
+                            "make it available to the client and enter them")
     run_id = uuid.uuid4().hex[:12]
     staged = resource.root / "handed" / run_id
     result_dir = resource.root / "results" / run_id
@@ -55,9 +59,9 @@ def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
     roots = _conversation_roots(env)
     handed: list[dict] = []
     new_args = [_stage_option(item, staged, roots, handed, manifest) for item in args]
-    secrets = _secrets_file(manifest, env, run_id)
+    secrets = None if personal else _secrets_file(manifest, env, run_id)
     extras = RunExtras(staged=staged if staged.exists() else None, secrets_file=secrets, result_dir=result_dir,
-                       network=bool(manifest.network))
+                       network=bool(manifest.network) and not personal)
     cleanup = [path for path in (staged, secrets) if path]
     return Handover(new_args, extras, handed, cleanup)
 

@@ -3,6 +3,7 @@ Per client: which packages the client uses, their resources and data, and access
 
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 from dataclasses import asdict
@@ -123,9 +124,28 @@ def package_payload(reg: PackageRegistry, record: PackageRecord) -> dict[str, ob
         "id": record.id, "name": record.name, "version": record.version, "status": record.status,
         "manifest_yaml": record.manifest_yaml, "summary": summary, "files": record.files, "notes": record.notes,
         "questions": record.questions, "test": record.test, "environment": record.environment,
-        "findings": [asdict(f) for f in findings], "can_test": not has_errors(findings) and record.status != "live",
-        "sample_inputs": sample_inputs,
+        "findings": [asdict(f) for f in findings],
+        "can_test": not has_errors(findings) and record.status not in ("live", "personal"),
+        "sample_inputs": sample_inputs, "personal": _personal(reg, record),
     }
+
+
+def _personal(reg: PackageRegistry, record: PackageRecord) -> dict[str, str] | None:
+    """Who built a personal plugin, for which client, and what it uses, in one plain line for the Admin."""
+    if record.status != "personal":
+        return None
+    author = reg.store.one("SELECT email_or_identifier FROM users WHERE id=?", (record.personal_user_id,))
+    client = reg.store.one("SELECT display_name FROM client_instances WHERE id=?", (record.personal_client_id,))
+    try:
+        manifest = record.manifest()
+        uses = [f"uses {', '.join(manifest.python)}" if manifest.python else "",
+                f"calls {', '.join(manifest.network)}" if manifest.network else "",
+                f"needs {', '.join(manifest.secrets.values())}" if manifest.secrets else ""]
+        line = " · ".join([manifest.use_when, *[item for item in uses if item]])
+    except ManifestError:
+        line = ""
+    return {"author": author[0] if author else "", "client_id": record.personal_client_id,
+            "client": client[0] if client else "", "summary": line}
 
 
 def _lifecycle(call):
@@ -230,6 +250,47 @@ async def publish_package(package_id: str, request: Request):
     if name in {p.manifest().name for p in builtins()}:
         raise HTTPException(400, f"'{name}' is the name of a plugin that ships with Bob; rename it in package.yaml")
     return package_payload(reg, _lifecycle(lambda: reg.publish(package_id)))
+
+
+@router.post("/api/admin/packages/{package_id}/share")
+async def share_package(package_id: str, request: Request):
+    """Make a personal plugin available to its author's client: it goes live and is switched on there."""
+    user = await admin_only(request)
+    reg = registry(request)
+    record = _lifecycle(lambda: reg.get(package_id))
+    if record.status != "personal":
+        raise HTTPException(400, "only a personal plugin is shared this way")
+    if record.name in {p.manifest().name for p in builtins()}:
+        raise HTTPException(400, f"'{record.name}' is the name of a plugin that ships with Bob; rename it")
+    live = _lifecycle(lambda: reg.publish(package_id))
+    res.enable_package(request.app.state.store, record.personal_client_id, record.name, user["id"])
+    return package_payload(reg, live)
+
+
+class LibrariesIn(BaseModel):
+    approved: list[str]
+
+
+@router.get("/api/admin/libraries")
+async def get_libraries(request: Request):
+    """Libraries plugins may install: Bob's list and the Admin's approvals (Bob's own are always allowed)."""
+    from kernel.catalog.deps import allowed_libraries
+
+    await admin_only(request)
+    approved = sorted(registry(request).approved_libraries())
+    return {"listed": sorted(allowed_libraries() - set(approved)), "approved": approved}
+
+
+@router.put("/api/admin/libraries")
+async def put_libraries(body: LibrariesIn, request: Request):
+    from kernel.identity.connections import save_platform_setting
+
+    await admin_only(request)
+    names = sorted({name.strip().lower() for name in body.approved if name.strip()})
+    if any(not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", name) for name in names):
+        raise HTTPException(400, "library names are letters, digits, dots, dashes and underscores")
+    save_platform_setting(request.app.state.store, "approved_libraries", ",".join(names))
+    return await get_libraries(request)
 
 
 @router.get("/api/admin/settings")

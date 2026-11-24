@@ -6,8 +6,9 @@ uploaded packages (`./bob run <package> <command>`) share one workspace and one 
 
 from __future__ import annotations
 
+import shutil
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from kernel.catalog.builtin import builtin_packages
@@ -74,6 +75,8 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
     builtin = {b.manifest().name: b for b in builtin_packages(app_root / "packages")}
     focus = row.get("resource_id")
     packages, uploaded, permissions = _packages(store, user, by_package, builtin, focus, state_root)
+    if user:
+        _add_personal(store, user["id"], row["client_instance_id"], state_root, packages, uploaded)
     _add_resourceless(store, row["client_instance_id"], builtin, state_root, packages, uploaded)
     if not packages and GOOGLE in builtin:
         packages.append(_engineered(builtin[GOOGLE], ()))  # nothing to open yet: setup and help still work
@@ -124,6 +127,24 @@ def _plugin(manifest, package_dir: Path, scoped: tuple[ScopeResource, ...]) -> S
     return ScopePackage(manifest.name, manifest.use_when, package_dir, False, scoped, version=str(manifest.version),
                         produces=manifest.produces, knowledge=manifest.knowledge, accepts=manifest.accepts,
                         secrets=tuple(manifest.secrets), needs_resources=manifest.resources)
+
+
+def _add_personal(store, user_id: str, client: str, state_root: Path, packages: list[ScopePackage],
+                  uploaded: dict[str, dict[str, object]]) -> None:
+    """The user's own plugins (built with Plugin Builder, not yet shared): only in their chats, with no
+    resources, no network and no secrets. A personal version of a live plugin replaces it for its author."""
+    registry = PackageRegistry(store, state_root / "packages")
+    for record in registry.personal(user_id, client):
+        manifest = record.manifest()
+        packages[:] = [package for package in packages if package.name != record.name]
+        packages.append(replace(_plugin(manifest, registry.package_dir(record.id), ()), needs_resources=False,
+                                personal=True))
+        folder = state_root / "plugins" / client / "personal" / user_id / record.name
+        sample = registry.sample_resource(record.id).inputs
+        if sample.is_dir():   # it starts on its own sample data; a newer file is passed as an option in chat
+            shutil.copytree(sample, folder / "inputs", dirs_exist_ok=True)
+        uploaded[record.name] = {"home": str(registry.home(record.id)), "python": str(record.environment.get("python") or ""),
+                                 "resources": {record.name: str(folder)}, "personal": True}
 
 
 def _add_resourceless(store, client: str, builtin: dict, state_root: Path, packages: list[ScopePackage],

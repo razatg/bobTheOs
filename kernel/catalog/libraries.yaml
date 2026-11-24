@@ -1,0 +1,13 @@
+# Python libraries a plugin may use beyond those Bob already ships (which are always allowed and reused).
+# Anything else needs the Admin to approve it once (Admin → Plugins → APPROVED LIBRARIES). Installs are pre-built
+# wheels only, so no install script runs, and the exact version is recorded with the plugin.
+version: 1
+allowed:
+  - openpyxl
+  - xlrd
+  - matplotlib
+  - scipy
+  - tabulate
+  - pyarrow
+  - google-api-python-client
+  - google-auth

@@ -174,6 +174,7 @@ def bob_mcp_config(environment, schedule_action: str | None = None):
 
 TOOL_ACTIVITY = {
     'bob_resolve_dates': 'waiting on a date lookup', 'bob_data_catalog': 'reading the data catalogue',
+    'bob_plugin_submit': 'checking and testing the plugin',
     'bob_prepare_data': 'preparing data', 'bob_analyze': 'running an analysis',
     'bob_materialize_exploration': 'setting up an exploration', 'bob_verify_exploration': 'checking an exploration',
     'bob_publish_result': 'saving a result', 'bob_record_decision': 'recording a decision',

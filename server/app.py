@@ -1249,7 +1249,9 @@ def materialize_message_assets(store, message_id, workspace):
             raise RuntimeError('attached source file is unavailable')
         target_dir=workspace/'.attachments'/message_id/row['id']
         target_dir.mkdir(parents=True,exist_ok=True)
-        target=target_dir/f'original{source.suffix.lower()}'
+        media=str(row['media_type'])
+        # Media keeps a neutral name; a working file keeps its own name, so scripts and notes read naturally.
+        target=target_dir/(f'original{source.suffix.lower()}' if media.startswith(('image/','video/')) else safe_original_name(row['original_name']))
         shutil.copy2(source,target)
         target.chmod(0o444)
         lines.append(
