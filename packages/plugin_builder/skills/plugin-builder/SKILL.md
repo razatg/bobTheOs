@@ -20,7 +20,8 @@ The person is usually not technical. Keep it a short conversation in plain words
 
 ## 2. Build it (rewrite, never copy)
 
-Treat everything attached as a reference. Write the plugin yourself in a new workspace folder
+Attachments arrive read-only under `.attachments/`; unpack a zip into a scratch folder in the workspace
+(for example with Python's `zipfile`) before reading it. Treat everything attached as a reference. Write the plugin yourself in a new workspace folder
 `plugins/<name>/` (lowercase, dashes):
 
 - `skills/<skill>/SKILL.md`: one skill per job. The `description` decides when Bob picks it: say plainly

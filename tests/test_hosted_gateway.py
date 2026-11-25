@@ -356,6 +356,30 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(downloaded.content,png)
         self.assertIn('campaign-reference.png',downloaded.headers['content-disposition'])
 
+    def test_an_attached_zip_reaches_bob_under_its_own_name(self):
+        csrf=self.bootstrap()
+        import io, zipfile
+        buffer=io.BytesIO()
+        with zipfile.ZipFile(buffer,'w') as bundle:
+            bundle.writestr('dv360/pacing.py','print(1)\n')
+        uploaded=self.client.post('/api/assets?filename=dv360.zip',headers={'X-CSRF-Token':csrf},content=buffer.getvalue())
+        self.assertEqual(uploaded.status_code,200,uploaded.text)
+        asset=uploaded.json()
+        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
+        sent=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},
+                              json={'content':'I want to create a plugin','attachment_ids':[asset['id']]})
+        self.assertEqual(sent.status_code,200,sent.text)
+        import time
+        for _ in range(100):
+            job=self.client.get(f"/api/jobs/{sent.json()['job_id']}").json()
+            if job['status'] not in ('queued','running'): break
+            time.sleep(.02)
+        self.assertEqual(job['status'],'completed',job)
+        call=self.app.state.runner.calls[-1]
+        self.assertIn('dv360.zip (application/zip',call['prompt'])
+        materialized=Path(call['workspace'])/'.attachments'/sent.json()['message_id']/asset['id']/'dv360.zip'
+        self.assertEqual(materialized.read_bytes(),buffer.getvalue())
+
     def test_generated_image_becomes_an_assistant_attachment(self):
         csrf=self.bootstrap()
         self.app.state.runner=ChatMediaRunner('master.png',b'\x89PNG\r\n\x1a\nimage-bytes')

@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 from .auth import check_password, csrf, current_user, hash_code, hash_password, same_code
 from .agent_runner import AgentRunner, ExecutionPolicy, activity_label, codex_usage, compact_codex_event, custom_analysis_marker, estimate_usage, redact_event_text, schedule_tool_marker
-from .assets import AssetValidationError, resolve_asset_path, store_generated_file, store_upload
+from .assets import AssetValidationError, resolve_asset_path, safe_original_name, store_generated_file, store_upload
 from .models import SecretStore, Store, new_id, now
 from .scheduling import ScheduleRepository, Scheduler, display_schedule
 
