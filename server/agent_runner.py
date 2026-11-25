@@ -139,6 +139,7 @@ def bob_mcp_server(environment, schedule_action: str | None = None):
         'BOB_SHARED_STATE_ROOT',
         'BOB_PACKAGES_FILE',
         'BOB_ENGINEERED_SOURCES',
+        'BOB_PACKAGE_SANDBOX',   # how plugin commands are isolated here (bob_plugin_submit runs their test)
     )
     python = str(Path(sys.executable))
     child_args = ['-i', f'PATH={Path(python).parent}:/usr/local/bin:/usr/bin:/bin', 'PYTHONUNBUFFERED=1',

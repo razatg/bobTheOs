@@ -30,7 +30,7 @@ class AgentRunnerTests(unittest.TestCase):
 
     def test_mcp_child_environment_is_explicit_and_secret_minimal(self):
         values = dict(bob_mcp_config({
-            'BOB_STATE_ROOT':'/safe/state','BOB_SELECTED_CUSTOMER_ID':'123',
+            'BOB_STATE_ROOT':'/safe/state','BOB_SELECTED_CUSTOMER_ID':'123','BOB_PACKAGE_SANDBOX':'process',
             'ADMIN_PASSWORD':'never-pass-this',
         }))
         args = values['mcp_servers.bob.args']
@@ -46,6 +46,7 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(args[0], '-i')
         self.assertIn('BOB_STATE_ROOT=/safe/state', args)
         self.assertIn('BOB_SELECTED_CUSTOMER_ID=123', args)
+        self.assertIn('BOB_PACKAGE_SANDBOX=process', args)   # the submit tool tests plugins the same way
         self.assertNotIn('BOB_EXPLORATION_DIR=', args)
         self.assertFalse(any('ADMIN_PASSWORD' in value for value in args))
 
