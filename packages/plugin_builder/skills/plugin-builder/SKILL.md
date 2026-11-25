@@ -14,9 +14,15 @@ The person is usually not technical. Keep it a short conversation in plain words
   answer; they become its test questions.
 - What do they have: scripts, notes, report exports, existing skills? Ask them to attach them (UPLOAD
   FILE takes scripts, notes, CSV, JSON, YAML and zips).
-- Where does the data come from? A personal plugin works on files the person gives it: it has no
-  internet and no keys. If it will need a service's key or API later, say that comes when their Admin
-  makes it available to the team; the key goes to the Admin directly, never into chat.
+- Where does the data come from? This decides the plugin's shape (see package-yaml.md):
+  - **Brought each time**: files people attach in chat (this week's report, a plan), or a service's API.
+    Most plugins. `resources: false`, no `inputs`; commands take the files as options (`--plan`,
+    `--report`), defaulting to small samples under `tests/samples/` for the test.
+  - **Stored for the client**: a reference file the Admin uploads once and keeps up to date (a city list,
+    a rate card). `inputs`, so each client gets a resource the Admin fills in.
+- A personal plugin works on files the person gives it: it has no internet and no keys. If it should
+  also fetch from a service's API, write that part as package-yaml.md shows; the key and the sites come
+  when their Admin makes it available. The key goes to the Admin directly, never into chat.
 
 ## 2. Build it (rewrite, never copy)
 
@@ -28,14 +34,14 @@ Attachments arrive read-only under `.attachments/`; unpack a zip into a scratch 
   what questions it is for. The body is the method: which command to run, how to read its output, what
   to say, what to check, and when to ask. Put long reference material in `references/`.
 - `tools/<script>.py`: only when something must be computed. Write clean, short code you can explain
-  line by line, with `argparse`: read the file given as `--input` (the command in `package.yaml` passes
-  the sample or the resource's file; a newer file passed in chat comes later on the command line and
-  wins), print results to stdout or write files in `$BOB_DATA_DIR`. Keep from pasted code only the logic
-  you understand and need.
-  Leave out, and tell the person you left out: anything that calls the internet, runs shell commands,
-  uses `eval`/`exec`, decodes hidden (base64 or compressed) code, reads files outside what it was given, or
-  needs a password or key.
-- `data/<input>/<file>.csv`: a small sample of each data file, used to test the commands.
+  line by line, with `argparse`: read the files given as options (`--plan`, `--report`, or `--input` for a
+  stored input; a newer file passed in chat comes later on the command line and wins), print results to
+  stdout or write files in `$BOB_DATA_DIR`. Keep from pasted code only the logic you understand and need.
+  Leave out, and tell the person you left out: anything that runs shell commands, uses `eval`/`exec`,
+  decodes hidden (base64 or compressed) code, reads files outside what it was given, or has a password or
+  key in it. Calls to the internet only as the API fetch step in package-yaml.md, written by you.
+- Samples: `tests/samples/<file>.csv` for files brought each time; `data/<input>/<file>.csv` for a stored
+  input. Small, made up or trimmed, used to test the commands.
 - `package.yaml`: see [package-yaml.md](references/package-yaml.md).
 - `tests/questions.yaml`: the questions from step 1, as `questions: [...]`.
 - `AGENTS.md` (optional): rules for its subject, e.g. metric definitions.
@@ -54,7 +60,7 @@ need something from them.
 ## 4. Tell them
 
 When it is submitted: it is ready in their own chats from a new chat, working on its sample until they
-attach a newer file (then run its command with `--input <that file>`); suggest one of its questions.
+attach their own files (then run its command with those files as its options); suggest one of its questions.
 Only they can use it, with no internet or keys. When they want the team to have it, they ask their
 Admin to make it available to the client (Admin → Plugins → MAKE AVAILABLE TO CLIENT), and send any
 key to the Admin directly.
@@ -63,4 +69,5 @@ key to the Admin directly.
 
 Ask for the current folder (or rebuild it from what they describe), change it, keep the same `name`, and
 submit; the new version replaces their personal one. A live plugin is not affected until the Admin
-makes the new version available.
+makes the new version available. Leave out `secrets`, `network` and `access`: a new version keeps the
+ones the Admin set on the live version.

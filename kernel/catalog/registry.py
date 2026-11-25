@@ -110,6 +110,10 @@ class PackageRegistry:
         files = {"kept": list(cleaned.kept), "ignored": list(cleaned.ignored), "inputs": list(cleaned.offered_inputs)}
         version = self._next_version(_manifest_name(manifest_yaml, default_name))
         manifest_yaml = _with_version(manifest_yaml, version)
+        live = self.live(_manifest_name(manifest_yaml, default_name))
+        manifest_yaml, kept = _keep_admin_fields(manifest_yaml, live.manifest_yaml if live else "")
+        if kept:
+            notes.insert(1, f"Kept from live v{live.version}, set by the Admin: {', '.join(kept)}")
         now = _now()
         self.store.run(
             """INSERT INTO packages (id,name,version,status,origin,manifest_yaml,files_json,
@@ -313,6 +317,25 @@ def _with_version(manifest_yaml: str, version: int) -> str:
         return manifest_yaml
     data["version"] = version
     return dump_manifest(data)
+
+
+# Fields the Admin sets on a plugin (what it may reach, and who may use it), not its author.
+ADMIN_FIELDS = ("secrets", "network", "access")
+
+
+def _keep_admin_fields(manifest_yaml: str, live_yaml: str) -> tuple[str, list[str]]:
+    """A new version keeps the live version's keys, sites and access unless it sets its own, so the Admin
+    does not add them again (access only when the new version still needs no resources)."""
+    import yaml
+
+    data, live = yaml.safe_load(manifest_yaml), yaml.safe_load(live_yaml or "{}")
+    if not isinstance(data, dict) or not isinstance(live, dict):
+        return manifest_yaml, []
+    kept = [field for field in ADMIN_FIELDS if live.get(field) and field not in data
+            and (field != "access" or data.get("resources") is False)]
+    if not kept:
+        return manifest_yaml, []
+    return dump_manifest({**data, **{field: live[field] for field in kept}}), kept
 
 
 def _record(row) -> PackageRecord:

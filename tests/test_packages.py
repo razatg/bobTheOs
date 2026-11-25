@@ -2,6 +2,8 @@
 
 import io
 import json
+
+import yaml
 import os
 import sqlite3
 import stat
@@ -662,6 +664,32 @@ class GatewayPackageTests(unittest.TestCase):
         offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
         self.assertTrue(offered["funnel"]["enabled"])
         self.assertEqual(offered["funnel"]["secrets"], {"api_key": "Funnel API key"})   # its CONNECTION form
+
+        # Version 2 takes its files from chat (no resource) and keeps the Admin's key and site.
+        (folder / "package.yaml").write_text(
+            "name: funnel\nuse_when: Funnel report questions.\nresources: false\n"
+            "commands:\n  rows: python tools/rows.py --input tests/samples/report.csv\n")
+        (folder / "tests" / "samples").mkdir()
+        (folder / "tests" / "samples" / "report.csv").write_text("stage,users\nvisit,10\n")
+        done = submit_folder("plugins/funnel", env)
+        self.assertTrue(done["submitted"], done)
+        v2 = next(p for p in self.client.get("/api/admin/packages", headers=h).json()
+                  if p["name"] == "funnel" and p["version"] == done["version"])
+        manifest = yaml.safe_load(v2["manifest_yaml"])
+        self.assertEqual((manifest["secrets"], manifest["network"], manifest["resources"]),
+                         ({"api_key": "Funnel API key"}, ["api.example.com"], False))
+        self.assertIn("Kept from live v1, set by the Admin: secrets, network", v2["notes"])
+        ana = self._login("ana@example.com", "ana-password-1")
+        call = self._chat(ana, "How many stages?")
+        out = io.StringIO()
+        with patch.dict(os.environ, {**call["environment"], "BOB_PACKAGE_SANDBOX": "process"}), redirect_stdout(out), \
+                patch("os.getcwd", return_value=call["workspace"]):
+            newer = Path(call["workspace"]) / "newer.csv"
+            newer.write_text("stage,users\na,1\nb,1\nc,1\n")
+            for extra in ([], ["--input", str(newer)]):
+                self.assertEqual(cli.run_package_command(argparse.Namespace(
+                    package_name="funnel", package_command="rows", list=False, args=extra)), 0)
+        self.assertEqual(out.getvalue().split(), ["1", "rows", "3", "rows"])   # its sample, then the chat file
 
     def test_a_library_outside_the_list_needs_the_admin(self):
         from kernel.catalog.deps import DependencyError, allowed_libraries, ensure_environment
