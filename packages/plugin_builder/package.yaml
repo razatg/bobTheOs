@@ -5,3 +5,4 @@ use_when: >-
   Someone wants to make or change a Bob plugin: turn their scripts, notes, sample data or skills into a
   plugin Bob can use (for example "I want to make a plugin for DV360 reports").
 resources: false
+access: chosen          # the Admin ticks who can build plugins on Users & Access

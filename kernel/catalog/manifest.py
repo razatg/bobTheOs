@@ -17,7 +17,7 @@ PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 ALLOWED_TOP_LEVEL = {
     "name", "version", "owner", "use_when", "writes", "python", "inputs", "commands",
     "connection", "proposals", "requires", "produces", "knowledge",
-    "accepts", "network", "binaries", "secrets", "timeout", "resources",
+    "accepts", "network", "binaries", "secrets", "timeout", "resources", "access",
 }
 HOST_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 DEFAULT_TIMEOUT, LONGEST_TIMEOUT = 300, 1800
@@ -69,6 +69,7 @@ class PackageManifest:
     timeout: int = DEFAULT_TIMEOUT       # seconds a command may run
     resources: bool = True               # False: needs no client data; everyone in the client may use it once
                                          # it is switched on, and its work lands with what it was made for
+    access: str = "everyone"             # with resources: false, "chosen": only people the Admin ticks
 
     @property
     def input_names(self) -> set[str]:
@@ -104,6 +105,8 @@ class PackageManifest:
             data["timeout"] = self.timeout
         if not self.resources:
             data["resources"] = False
+        if self.access != "everyone":
+            data["access"] = self.access
         return data
 
 
@@ -187,8 +190,18 @@ def _sandbox(raw: Mapping[str, Any], problems: list[str]) -> dict[str, Any]:
         problems.append(f"timeout must be a number of seconds from 1 to {LONGEST_TIMEOUT}")
         timeout = DEFAULT_TIMEOUT
     wiki = _resources(raw, problems)
+    access = _access(raw, wiki, problems)
     return {"network": network, "binaries": binaries, "secrets": {str(k): str(v).strip() for k, v in secrets.items()},
-            "timeout": timeout, "resources": wiki}
+            "timeout": timeout, "resources": wiki, "access": access}
+
+
+def _access(raw: Mapping[str, Any], resources: bool, problems: list[str]) -> str:
+    """Who may use a plugin without resources: everyone in the client, or people the Admin chooses."""
+    access = str(raw.get("access") or "everyone")
+    if access not in ("everyone", "chosen") or (access == "chosen" and resources):
+        problems.append("access must be everyone or chosen, and chosen is for a plugin with resources: false")
+        return "everyone"
+    return access
 
 
 def _resources(raw: Mapping[str, Any], problems: list[str]) -> bool:

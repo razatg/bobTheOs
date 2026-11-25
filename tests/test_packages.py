@@ -569,6 +569,17 @@ class GatewayPackageTests(unittest.TestCase):
         self.client.put(f"{base}/packages/plugin-builder/enabled", headers=h, json={"enabled": True})
         self._member(base, h, "bo@example.com", "bo-password-12")
         self._member(base, h, "ana@example.com", "ana-password-1")
+        users = {u["email_or_identifier"]: u["id"] for u in self.client.get(base, headers=h).json()["users"]}
+        detail = self.client.get(base, headers=h).json()
+        self.assertEqual(detail["plugin_access"][0]["name"], "plugin-builder")   # off for everyone until ticked
+        ana = self._login("ana@example.com", "ana-password-1")
+        self.assertNotIn("plugin-builder", self._chat(ana)["environment"]["BOB_SCOPE_PACKAGES"])
+        self.assertEqual({p["name"]: p["state"] for p in self.client.get("/api/packages").json()}["plugin-builder"],
+                         "no_access")
+        h = self._login("admin", "a-secure-password")
+        ticked = self.client.put(f"{base}/packages/plugin-builder/users/{users['ana@example.com']}", headers=h,
+                                 json={"allowed": True})
+        self.assertEqual(ticked.json()["users"], [users["ana@example.com"]], ticked.text)
         ana = self._login("ana@example.com", "ana-password-1")
         call = self._chat(ana, "I want to make a plugin for funnel reports")
         self.assertIn("plugin-builder", call["environment"]["BOB_SCOPE_PACKAGES"])
@@ -623,7 +634,9 @@ class GatewayPackageTests(unittest.TestCase):
                                                                         list=False, args=["--input", str(newer)])), 0)
         self.assertEqual(out.getvalue().split(), ["2", "rows", "4", "rows"])
         bo = self._login("bo@example.com", "bo-password-12")
-        self.assertNotIn("### Plugin `funnel`", (Path(self._chat(bo)["workspace"]) / "AGENTS.md").read_text())
+        bo_call = self._chat(bo)
+        self.assertNotIn("### Plugin `funnel`", (Path(bo_call["workspace"]) / "AGENTS.md").read_text())
+        self.assertNotIn("plugin-builder", bo_call["environment"]["BOB_SCOPE_PACKAGES"])   # not ticked
 
         # The Admin sees who built it and makes it available to the client.
         h = self._login("admin", "a-secure-password")

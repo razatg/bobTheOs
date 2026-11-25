@@ -367,6 +367,24 @@ async def client_packages(client_id: str, request: Request):
             for item in live_catalog(request)]
 
 
+class PluginUserIn(BaseModel):
+    allowed: bool
+
+
+@router.put("/api/admin/clients/{client_id}/packages/{name}/users/{user_id}")
+async def set_plugin_user(client_id: str, name: str, user_id: str, body: PluginUserIn, request: Request):
+    """Give one person a plugin that the Admin hands out person by person (package.yaml `access: chosen`)."""
+    admin = await admin_for(request, client_id)
+    store = request.app.state.store
+    manifest = plugin_manifests(store, state_root()).get(name)
+    if not manifest or manifest.access != "chosen":
+        raise HTTPException(404, f"plugin '{name}' is not given to people one by one")
+    if not store.one("SELECT 1 FROM client_memberships WHERE client_instance_id=? AND user_id=?", (client_id, user_id)):
+        raise HTTPException(404, "user is not in this client")
+    res.set_plugin_user(store, client_id, name, user_id, body.allowed, admin["id"])
+    return {"name": name, "users": sorted(res.plugin_users(store, client_id, name))}
+
+
 class ConnectionIn(BaseModel):
     secrets: dict[str, str]
 

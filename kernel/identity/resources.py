@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS resource_grants (
   PRIMARY KEY(user_id, resource_id),
   FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(resource_id) REFERENCES resources(id)
 );
+CREATE TABLE IF NOT EXISTS plugin_users (
+  client_instance_id TEXT NOT NULL, package_name TEXT NOT NULL, user_id TEXT NOT NULL,
+  granted_by TEXT NOT NULL, created_at TEXT NOT NULL,
+  PRIMARY KEY(client_instance_id, package_name, user_id)
+);
 """
 PERMISSIONS = ("read", "read_write")
 
@@ -82,6 +87,23 @@ def enable_package(store: Store, client_instance_id: str, package_name: str, ena
 def disable_package(store: Store, client_instance_id: str, package_name: str) -> None:
     """Switch a package off for a client. Its resources and data are kept but hidden from chat."""
     store.run("DELETE FROM client_packages WHERE client_instance_id=? AND package_name=?", (client_instance_id, package_name))
+
+
+def plugin_users(store: Store, client_instance_id: str, package_name: str) -> set[str]:
+    """Who may use a plugin without resources that is given to chosen people (package.yaml `access: chosen`)."""
+    rows = store.all("SELECT user_id FROM plugin_users WHERE client_instance_id=? AND package_name=?",
+                     (client_instance_id, package_name))
+    return {row["user_id"] for row in rows}
+
+
+def set_plugin_user(store: Store, client_instance_id: str, package_name: str, user_id: str, allowed: bool,
+                    granted_by: str) -> None:
+    if allowed:
+        store.run("INSERT OR IGNORE INTO plugin_users (client_instance_id,package_name,user_id,granted_by,created_at) "
+                  "VALUES (?,?,?,?,?)", (client_instance_id, package_name, user_id, granted_by, _now()))
+    else:
+        store.run("DELETE FROM plugin_users WHERE client_instance_id=? AND package_name=? AND user_id=?",
+                  (client_instance_id, package_name, user_id))
 
 
 def enabled_packages(store: Store, client_instance_id: str) -> set[str]:

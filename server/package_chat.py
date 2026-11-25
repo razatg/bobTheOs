@@ -77,7 +77,7 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
     packages, uploaded, permissions = _packages(store, user, by_package, builtin, focus, state_root)
     if user:
         _add_personal(store, user["id"], row["client_instance_id"], state_root, packages, uploaded)
-    _add_resourceless(store, row["client_instance_id"], builtin, state_root, packages, uploaded)
+    _add_resourceless(store, row["client_instance_id"], user, builtin, state_root, packages, uploaded)
     if not packages and GOOGLE in builtin:
         packages.append(_engineered(builtin[GOOGLE], ()))  # nothing to open yet: setup and help still work
     in_scope = [r for package in packages if package.needs_resources for r in by_package.get(package.name, [])]
@@ -147,24 +147,32 @@ def _add_personal(store, user_id: str, client: str, state_root: Path, packages: 
                                  "resources": {record.name: str(folder)}, "personal": True}
 
 
-def _add_resourceless(store, client: str, builtin: dict, state_root: Path, packages: list[ScopePackage],
+def _add_resourceless(store, client: str, user, builtin: dict, state_root: Path, packages: list[ScopePackage],
                       uploaded: dict[str, dict[str, object]]) -> None:
     """Plugins that need no data (package.yaml `resources: false`) are in every chat of a client that
-    switched them on. Their runs keep their files in one folder per client."""
+    switched them on, or only of the people the Admin chose (`access: chosen`; Admins always). Their runs
+    keep their files in one folder per client."""
     registry = PackageRegistry(store, state_root / "packages")
     for name in sorted(res.enabled_packages(store, client)):
         if name in BUILT_IN_CHAT or any(package.name == name for package in packages):
             continue
-        live = None if name in builtin else registry.live(name)
-        manifest = builtin[name].manifest() if name in builtin else live.manifest() if live else None
-        if not manifest or manifest.resources:
+        found = _source(name, builtin, registry)
+        if not found or found[0].resources or not _may_use(store, client, user, found[0]):
             continue
-        folder = builtin[name].folder if name in builtin else registry.package_dir(live.id)
+        manifest, folder, live = found
         packages.append(_plugin(manifest, folder, ()))
-        python = sys.executable if name in builtin else str(live.environment.get("python") or "")
-        uploaded[name] = {"home": str(folder if name in builtin else registry.home(live.id)), "python": python,
+        python = sys.executable if live is None else str(live.environment.get("python") or "")
+        uploaded[name] = {"home": str(folder if live is None else registry.home(live.id)), "python": python,
                           "resources": {name: str(state_root / "plugins" / client / name)},
-                          **({"package_dir": str(folder), "manifest": str(folder / "package.yaml")} if name in builtin else {})}
+                          **({"package_dir": str(folder), "manifest": str(folder / "package.yaml")} if live is None else {})}
+
+
+def _source(name: str, builtin: dict, registry: PackageRegistry):
+    """(manifest, package folder, live record or None for a built-in plugin), or None when it is not live."""
+    if name in builtin:
+        return builtin[name].manifest(), builtin[name].folder, None
+    live = registry.live(name)
+    return (live.manifest(), registry.package_dir(live.id), live) if live else None
 
 
 def _builtin_entry(folder: Path, items: list[res.Resource], state_root: Path) -> dict[str, object]:
@@ -189,6 +197,20 @@ def plugin_manifests(store, state_root: Path) -> dict[str, object]:
 def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], state_root: Path) -> dict[str, object]:
     return {"home": str(registry.home(live.id)), "python": str(live.environment.get("python") or ""),
             "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
+
+
+def _may_use(store, client: str, user, manifest) -> bool:
+    if manifest.access != "chosen" or (user and user["role"] == "admin"):
+        return True
+    return bool(user) and user["id"] in res.plugin_users(store, client, manifest.name)
+
+
+def chosen_plugins(store, state_root: Path, client: str) -> list[dict[str, object]]:
+    """Plugins switched on for the client that the Admin gives to chosen people, and who has each."""
+    enabled = res.enabled_packages(store, client)
+    return [{"name": name, "use_when": manifest.use_when, "users": sorted(res.plugin_users(store, client, name))}
+            for name, manifest in sorted(plugin_manifests(store, state_root).items())
+            if name in enabled and not manifest.resources and manifest.access == "chosen"]
 
 
 def resourceless_plugins(store, state_root: Path) -> set[str]:

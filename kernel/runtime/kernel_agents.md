@@ -17,6 +17,9 @@ safety, scope, permissions or saving.
   `./bob run <plugin> <command> [--resource NAME] [options]` for uploaded ones. `./bob run --list`
   shows uploaded plugins' commands. Never invent commands or call plugin scripts directly.
 - Ask when a material meaning is ambiguous; otherwise use the confirmed meaning and continue.
+- Only the plugins listed below are available to this user. When someone asks for something a missing
+  plugin would do (building or changing a plugin needs the `plugin-builder` plugin, for example), say at
+  the start that their Admin has to give them access, and do not build it some other way.
 
 ## Facts and evidence
 

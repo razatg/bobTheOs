@@ -949,6 +949,7 @@ async def admin_client_detail(client_id: str, request: Request):
     permissions=[{'user_id':g.user_id,'resource_id':g.resource_id,'permission':g.permission,'can_schedule':g.can_schedule}
                  for g in package_chat.res.client_grants(s,client_id)]
     return {'client':dict(client),
+            'plugin_access':package_chat.chosen_plugins(s,STATE_ROOT,client_id),
             'resources':resources,'users':users,'permissions':permissions,'enabled_packages':sorted(enabled)}
 
 class ClientUpdateIn(BaseModel):
@@ -1328,12 +1329,14 @@ async def my_packages(request: Request):
         grouped.setdefault(r.package_name,[]).append({'id':r.id,'name':r.name})
     any_resource={r.package_name for r in package_chat.res.list_resources(s,client) if r.is_active}
     resourceless=package_chat.resourceless_plugins(s,STATE_ROOT)
+    chosen={p['name']:p['users'] for p in package_chat.chosen_plugins(s,STATE_ROOT,client)}
     out=[]
     for name in sorted(package_chat.res.enabled_packages(s,client)):
         live=registry.live(name) if name not in builtin else None
         use_when=builtin.get(name) or (live.manifest().use_when if live else '')
         items=grouped.get(name,[])
-        state='ready' if items else 'not_live' if name not in builtin and not live else 'everyone' if name in resourceless else 'no_resource' if name not in any_resource else 'no_access'
+        given=name not in chosen or user['role']=='admin' or user['id'] in chosen[name]
+        state='ready' if items else 'not_live' if name not in builtin and not live else ('everyone' if given else 'no_access') if name in resourceless else 'no_resource' if name not in any_resource else 'no_access'
         out.append({'name':name,'use_when':' '.join(str(use_when).split()),'resources':items,'state':state})
     return out
 
