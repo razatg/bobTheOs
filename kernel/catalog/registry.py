@@ -144,11 +144,27 @@ class PackageRegistry:
         record = self.get(package_id)
         if record.status == "live":
             raise LifecycleError("a live plugin cannot be edited; upload a new version")
+        if record.status == "personal":
+            return self._save_personal(record, manifest_yaml, questions)
         name = _manifest_name(manifest_yaml, record.name)
         self.store.run("""UPDATE packages SET manifest_yaml=?,name=?,questions_json=?,status='draft',test_json='{}',
                           updated_at=? WHERE id=?""",
                        (manifest_yaml, name, json.dumps([q.strip() for q in questions if q.strip()]), _now(), package_id))
         return self.get(package_id)
+
+    def _save_personal(self, record: PackageRecord, manifest_yaml: str, questions: list[str]) -> PackageRecord:
+        """The Admin edits a personal plugin before sharing it (adding the keys and sites it may use, say): it
+        stays personal, so it can still be made available to its author's client, and its author keeps using it."""
+        try:
+            manifest = load_manifest_text(manifest_yaml)
+        except ManifestError as exc:
+            raise LifecycleError(f"package.yaml has errors: {exc}") from exc
+        if manifest.name != record.name:
+            raise LifecycleError("a personal plugin keeps its name")
+        self.store.run("UPDATE packages SET manifest_yaml=?,questions_json=?,updated_at=? WHERE id=?",
+                       (manifest_yaml, json.dumps([q.strip() for q in questions if q.strip()]), _now(), record.id))
+        (self.home(record.id) / "manifest.yaml").write_text(manifest_yaml)
+        return self.get(record.id)
 
     def test(self, package_id: str) -> PackageRecord:
         """Install declared libraries, then run every command once on the sample inputs."""

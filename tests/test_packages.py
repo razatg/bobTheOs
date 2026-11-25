@@ -642,10 +642,26 @@ class GatewayPackageTests(unittest.TestCase):
         h = self._login("admin", "a-secure-password")
         listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
         self.assertEqual((listed["funnel"]["status"], listed["funnel"]["personal"]["author"]), ("personal", "ana@example.com"))
-        shared = self.client.post(f"/api/admin/packages/{listed['funnel']['id']}/share", headers=h)
+        # Before sharing, the Admin adds the key and site it may use: it stays personal, and Ana's runs carry on
+        # without them (the plugin falls back to its files).
+        funnel_id = listed["funnel"]["id"]
+        yaml_text = listed["funnel"]["manifest_yaml"] + "secrets:\n  api_key: Funnel API key\nnetwork: [api.example.com]\n"
+        saved = self.client.put(f"/api/admin/packages/{funnel_id}", headers=h,
+                                json={"manifest_yaml": yaml_text, "questions": ["How many stages?"]})
+        self.assertEqual(saved.json()["status"], "personal", saved.text)
+        ana = self._login("ana@example.com", "ana-password-1")
+        call = self._chat(ana, "How many stages?")
+        out = io.StringIO()
+        with patch.dict(os.environ, {**call["environment"], "BOB_PACKAGE_SANDBOX": "process"}), redirect_stdout(out):
+            self.assertEqual(cli.run_package_command(argparse.Namespace(package_name="funnel", package_command="rows",
+                                                                        list=False, args=[])), 0)
+        self.assertEqual(out.getvalue().split(), ["2", "rows"])
+        h = self._login("admin", "a-secure-password")
+        shared = self.client.post(f"/api/admin/packages/{funnel_id}/share", headers=h)
         self.assertEqual(shared.json()["status"], "live", shared.text)
         offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
         self.assertTrue(offered["funnel"]["enabled"])
+        self.assertEqual(offered["funnel"]["secrets"], {"api_key": "Funnel API key"})   # its CONNECTION form
 
     def test_a_library_outside_the_list_needs_the_admin(self):
         from kernel.catalog.deps import DependencyError, allowed_libraries, ensure_environment
