@@ -281,15 +281,17 @@ def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
 
 
 @server.tool(name="bob_plugin_submit", structured_output=True)
-def bob_plugin_submit(folder: str, source: str = "") -> dict[str, object]:
+def bob_plugin_submit(folder: str, source: str = "", review: str = "") -> dict[str, object]:
     """Submit a plugin folder in the workspace (Plugin Builder). Bob checks it, installs its libraries, runs
     its test (or each command once on its sample data), and makes it a personal plugin: only this user can
     use it, with no internet or keys, until their Admin approves it for the client. On problems, nothing is
     submitted; fix them and submit again. folder: a path relative to the workspace. source: where it came
-    from when fetched, e.g. https://github.com/owner/repo@<commit>."""
+    from when fetched, e.g. https://github.com/owner/repo@<commit>. review: your summary for the Admin, in
+    Markdown, as the plugin-builder skill describes (what it does, sites, keys, what it writes, anything unusual,
+    and for an update what changed)."""
     from kernel.catalog.submit import submit_folder
 
-    return submit_folder(folder, source=source)
+    return submit_folder(folder, source=source, review=review)
 
 
 @server.tool(name="bob_schedule_list", structured_output=True)

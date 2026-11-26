@@ -708,13 +708,15 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertTrue(offered["funnel"]["enabled"])
         self.assertEqual(offered["funnel"]["secrets"], {"api_key": "Funnel API key"})   # its CONNECTION form
 
-        # Version 2 takes its files from chat (no resource) and keeps the Admin's key and site.
+        # Version 2 takes its files from chat (no resource) and keeps the Admin's key and site; it comes with
+        # Bob's review, and the Admin sees which files changed since the approved version.
         (folder / "package.yaml").write_text(
             "name: funnel\nuse_when: Funnel report questions.\nresources: false\n"
             "commands:\n  rows: python tools/rows.py --input tests/samples/report.csv\n")
         (folder / "tests" / "samples").mkdir()
         (folder / "tests" / "samples" / "report.csv").write_text("stage,users\nvisit,10\n")
-        done = submit_folder("plugins/funnel", env)
+        done = submit_folder("plugins/funnel", env, review="**What it does:** counts funnel rows.\n"
+                                                          "**Connects to:** nothing.")
         self.assertTrue(done["submitted"], done)
         v2 = next(p for p in self.client.get("/api/admin/packages", headers=h).json()
                   if p["name"] == "funnel" and p["version"] == done["version"])
@@ -722,6 +724,9 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertEqual((manifest["secrets"], manifest["network"], manifest["resources"]),
                          ({"api_key": "Funnel API key"}, ["api.example.com"], False))
         self.assertIn("Kept from live v1, set by the Admin: secrets, network", v2["notes"])
+        self.assertTrue(v2["review"].startswith("**What it does:** counts funnel rows."))
+        self.assertEqual((v2["changes"]["changed"], "tests/samples/report.csv" in v2["changes"]["added"]),
+                         (["package.yaml"], True))
         ana = self._login("ana@example.com", "ana-password-1")
         call = self._chat(ana, "How many stages?")
         out = io.StringIO()
@@ -772,6 +777,23 @@ class GatewayPackageTests(unittest.TestCase):
         listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
         self.assertEqual(listed["stats"]["setup"][0]["label"], "Approve statsmodels>=0.14 under APPROVED LIBRARIES at the bottom of this page")
         self.assertEqual(listed["stats"]["personal"]["client_id"], client_id)     # it knows which client it is for
+
+    def test_a_review_with_a_credential_in_it_is_dropped(self):
+        from kernel.catalog.submit import submit_folder
+
+        csrf, _client = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        call = self._chat(h)
+        folder = Path(call["workspace"]) / "plugins" / "notes"
+        for name, text in {"package.yaml": "name: notes\nuse_when: Notes.\nresources: false\n",
+                           "skills/notes/SKILL.md": "---\nname: notes\ndescription: Notes.\n---\nx\n"}.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(text)
+        done = submit_folder("plugins/notes", {**call["environment"], "BOB_PACKAGE_SANDBOX": "process"},
+                             review="Connects to postgresql://reader:Hunter2Secret@ep-x.neon.tech/db")
+        self.assertTrue(done["submitted"], done)
+        listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
+        self.assertEqual((listed["notes"]["review"], listed["notes"]["changes"]), ("", None))
 
     def test_a_library_outside_the_list_needs_the_admin(self):
         from kernel.catalog.deps import DependencyError, allowed_libraries, ensure_environment

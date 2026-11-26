@@ -124,6 +124,21 @@ class PackageRegistry:
              json.dumps(files), json.dumps(notes), json.dumps(questions), uploaded_by, now, now))
         return self.get(package_id)
 
+    def set_review(self, package_id: str, review: str) -> None:
+        """Bob's summary of what the plugin does and reaches, written from its code at submit, for the Admin."""
+        files = {**self.get(package_id).files, "review": review.strip()[:6000]}
+        self.store.run("UPDATE packages SET files_json=?,updated_at=? WHERE id=?", (json.dumps(files), _now(), package_id))
+
+    def changes(self, package_id: str) -> dict[str, list[str]] | None:
+        """Files added, removed or changed compared with the live copy of the same plugin (None: nothing live)."""
+        record = self.get(package_id)
+        live = self.live(record.name)
+        if not live or live.id == package_id:
+            return None
+        new, old = _digests(self.package_dir(package_id)), _digests(self.package_dir(live.id))
+        return {"added": sorted(set(new) - set(old)), "removed": sorted(set(old) - set(new)),
+                "changed": sorted(name for name in set(new) & set(old) if new[name] != old[name])}
+
     def set_source(self, package_id: str, source: str) -> None:
         """Where the plugin's folder came from (a repository and commit), shown to the Admin."""
         files = {**self.get(package_id).files, "source": " ".join(source.split())[:300]}
@@ -373,6 +388,13 @@ def _keep_admin_fields(manifest_yaml: str, live_yaml: str) -> tuple[str, list[st
     if not kept:
         return manifest_yaml, []
     return dump_manifest({**data, **{field: live[field] for field in kept}}), kept
+
+
+def _digests(folder: Path) -> dict[str, str]:
+    import hashlib
+
+    return {path.relative_to(folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(folder.rglob("*")) if path.is_file() and not path.is_symlink()}
 
 
 def _record(row) -> PackageRecord:

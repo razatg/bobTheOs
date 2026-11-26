@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 from kernel.catalog.builtin import builtin_packages
+from kernel.catalog.check import looks_secret
 from kernel.catalog.deps import allowed_libraries, unapproved_libraries
 from kernel.catalog.registry import LifecycleError, PackageRegistry
 from kernel.catalog.upload import UploadError
@@ -43,8 +44,10 @@ class SqliteStore:
         return cursor
 
 
-def submit_folder(folder: str, environment: dict[str, str] | None = None, source: str = "") -> dict[str, object]:
-    """`source`: where the folder came from when it was fetched (a GitHub repository and commit)."""
+def submit_folder(folder: str, environment: dict[str, str] | None = None, source: str = "",
+                  review: str = "") -> dict[str, object]:
+    """`source`: where the folder came from when it was fetched (a GitHub repository and commit). `review`: Bob's
+    summary for the Admin of what the plugin does and reaches."""
     env = environment if environment is not None else dict(os.environ)
     db, shared = env.get("BOB_METADATA_DB", ""), env.get("BOB_SHARED_STATE_ROOT", "")
     user, client = env.get("BOB_SCHEDULE_USER_ID", ""), env.get("BOB_CLIENT_INSTANCE_ID", "")
@@ -59,13 +62,13 @@ def submit_folder(folder: str, environment: dict[str, str] | None = None, source
     registry = PackageRegistry(store, Path(shared) / "packages", sandbox=default_sandbox())
     owner = store.one("SELECT email_or_identifier FROM users WHERE id=?", (user,))
     try:
-        return _submit(registry, path, user, client, owner[0] if owner else user, origin=source)
+        return _submit(registry, path, user, client, owner[0] if owner else user, origin=source, review=review)
     finally:
         store.db.close()
 
 
 def _submit(registry: PackageRegistry, source: Path, user: str, client: str, owner: str,
-            origin: str = "") -> dict[str, object]:
+            origin: str = "", review: str = "") -> dict[str, object]:
     with tempfile.TemporaryDirectory() as tmp:
         archive = _zip(source, Path(tmp) / "plugin.zip")
         try:
@@ -74,6 +77,8 @@ def _submit(registry: PackageRegistry, source: Path, user: str, client: str, own
             return _problems([str(exc)])
     if origin:
         registry.set_source(record.id, origin)
+    if review and not looks_secret(review):
+        registry.set_review(record.id, review)
     refused = _refusal(registry, record)
     if refused:
         registry.discard(record.id)

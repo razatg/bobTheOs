@@ -37,7 +37,7 @@
     .pkg-area .error{color:var(--red,#ff6b6b)} .pkg-area .warning{color:#f0c674}
     .pkg-area textarea{width:100%;min-height:220px;font-family:inherit;background:var(--bg,#000);color:inherit;border:1px solid var(--line)}
     .pkg-area textarea.short{min-height:110px}
-    .pkg-area pre{white-space:pre-wrap;max-height:220px;overflow:auto;border:1px solid var(--line);padding:8px;font-size:12px}
+    .pkg-area pre.pkg-review{max-height:none;font-size:13px} .pkg-area pre{white-space:pre-wrap;max-height:220px;overflow:auto;border:1px solid var(--line);padding:8px;font-size:12px}
     .pkg-area table{border-collapse:collapse;width:100%} .pkg-area td,.pkg-area th{border-bottom:1px solid var(--line);padding:6px;text-align:left;vertical-align:top}
   </style>`;
 
@@ -100,6 +100,15 @@
     renderPackage(packages.find((p) => p.id === selectedPackage));
   }
 
+  // Bob's review summary (written from the code at submit) and, for an update, the files that changed.
+  function reviewBox(p) {
+    const c = p.changes;
+    const changed = c ? `<h4>CHANGED SINCE THE APPROVED VERSION</h4>${[['Added', c.added], ['Changed', c.changed], ['Removed', c.removed]]
+      .filter(([, files]) => files.length).map(([label, files]) => `<p><strong>${label}:</strong> ${files.map(esc).join(', ')}</p>`).join('') || '<p class="admin-note">No file changes.</p>'}` : '';
+    const review = p.review ? `<h4>REVIEW · WRITTEN BY BOB FROM THE CODE</h4><pre class="pkg-review">${esc(p.review)}</pre><p class="admin-note">Check anything that surprises you against the files, or ask the builder.</p>` : '';
+    return review + changed;
+  }
+
   function renderPackage(p) {
     const target = $('#pkg-detail');
     if (!p) { target.innerHTML = ''; return; }
@@ -112,7 +121,7 @@
     const setup = p.setup || [];
     const setupBox = builtIn || !setup.length ? '' : `<h4>SETUP NEEDED · ${setup.filter((x) => x.done).length} of ${setup.length} done</h4><ul>${setup.map((x) => `<li>${x.done ? '☑' : '☐'} ${esc(x.label)}${x.hint ? `<br><span class="admin-note">${esc(x.hint)}</span>` : ''}</li>`).join('')}</ul>`;
     target.innerHTML = `
-      <section><h3>${esc(p.name)} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${builtIn ? ' <span class="pill">built-in</span>' : ''}</h3>${p.source ? `<p class="admin-note">From ${esc(p.source)}</p>` : ''}${setupBox}${list(p.notes)}
+      <section><h3>${esc(p.name)} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${builtIn ? ' <span class="pill">built-in</span>' : ''}</h3>${p.source ? `<p class="admin-note">From ${esc(p.source)}</p>` : ''}${reviewBox(p)}${setupBox}${list(p.notes)}
         <h4>WHAT IT IS FOR</h4><p>${esc(s?.use_when || 'The manifest has errors; fix it below.')}</p>
         <h4>CHECKS</h4>${findings}
         ${builtIn ? '' : `<h4>FILES</h4><div class="pkg-row" style="align-items:start"><div><strong>Kept</strong>${list(p.files.kept)}</div><div><strong>Ignored</strong>${list(p.files.ignored)}</div><div><strong>Data offered as inputs</strong>${list(p.files.inputs)}</div></div>`}

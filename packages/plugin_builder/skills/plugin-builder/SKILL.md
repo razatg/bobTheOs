@@ -75,14 +75,32 @@ the method), the scripts under `tools/`, a `package.yaml`, a tiny sample under `
 `test` that runs on it. Scripts take their files as options (`--plan`, `--report`) and read keys from
 settings as above.
 
-## 5. Submit
+## 5. Write the review for the Admin
+
+The Admin approves the plugin without reading every file, so give them an honest summary from the code
+(not from its README's claims). Plain Markdown, short, each point naming the files it comes from:
+
+```markdown
+**What it does:** one or two sentences.
+**Connects to:** each host or service it calls, and how (HTTPS API, database driver) · files
+**Keys and settings it reads:** each name, and what it is · files
+**Writes or changes anything outside its output?** No / yes: what (a database, an API that changes things, files elsewhere) · files
+**Unusual:** shell commands, eval/exec, downloads at run time, encoded code, very large files. Or "nothing unusual".
+**Changes I made:** none / each change, one line why.
+```
+
+For an **update**, start with **What changed:** what the new commit changes in behaviour, sites, keys or
+writes, compared with what was approved (read both folders). Never paste a key, password or URL with a
+password into the review.
+
+## 6. Submit
 
 Run its test yourself first (`./bob run` cannot run it before submitting; run `python ...` in the folder).
-Then call `bob_plugin_submit` with the folder (`plugins/<name>`) and, if it came from GitHub, `source`
-(`https://github.com/OWNER/REPO@SHA`). It checks the folder, installs libraries, and runs its test with no
+Then call `bob_plugin_submit` with the folder (`plugins/<name>`), the `review`, and, if it came from GitHub,
+`source` (`https://github.com/OWNER/REPO@SHA`). It checks the folder, installs libraries, and runs its test with no
 keys and no network. Fix problems and submit again; involve the person only if you need something.
 
-## 6. Tell them what happens next
+## 7. Tell them what happens next
 
 In plain words:
 - It now waits for their Admin: Admin → Plugins → the plugin shows a **SETUP NEEDED** list.

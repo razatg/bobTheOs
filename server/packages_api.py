@@ -130,6 +130,8 @@ def package_payload(reg: PackageRegistry, record: PackageRecord) -> dict[str, ob
         "can_test": not has_errors(findings) and record.status not in ("live", "personal"),
         "sample_inputs": sample_inputs, "personal": _personal(reg, record),
         "source": record.files.get("source", ""), "setup": setup_needed(reg, record),
+        "review": record.files.get("review", ""),
+        "changes": reg.changes(record.id) if record.status != "live" else None,
     }
 
 
