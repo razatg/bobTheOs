@@ -42,7 +42,7 @@ class AgentRunnerTests(unittest.TestCase):
             'bob_schedule_list', 'bob_schedule_create', 'bob_schedule_update',
             'bob_schedule_pause', 'bob_schedule_resume', 'bob_schedule_run_now',
             'bob_schedule_delete',
-        ])
+        ])   # no scope given: every tool
         self.assertEqual(args[0], '-i')
         self.assertIn('BOB_STATE_ROOT=/safe/state', args)
         self.assertIn('BOB_SELECTED_CUSTOMER_ID=123', args)
@@ -56,16 +56,18 @@ class AgentRunnerTests(unittest.TestCase):
         schedule = ['bob_schedule_list', 'bob_schedule_create', 'bob_schedule_update', 'bob_schedule_pause',
                     'bob_schedule_resume', 'bob_schedule_run_now', 'bob_schedule_delete']
         only_irf = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'irf'}))['mcp_servers.bob.enabled_tools']
-        self.assertEqual(only_irf, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_run', *schedule])
+        self.assertEqual(only_irf, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_run'])
         both = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'google-ads,irf'}))['mcp_servers.bob.enabled_tools']
-        self.assertEqual(both, [*google, *schedule])
+        self.assertEqual(both, google)
         builder = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'plugin-builder'}))['mcp_servers.bob.enabled_tools']
-        self.assertEqual(builder, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_submit', 'bob_plugin_run', *schedule])
+        self.assertEqual(builder, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_submit', 'bob_plugin_run'])
+        scheduler = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'scheduler'}))['mcp_servers.bob.enabled_tools']
+        self.assertEqual(scheduler, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_run', *schedule])   # only with Scheduler
 
     def test_claude_hides_the_tools_of_plugins_out_of_scope(self):
         from types import SimpleNamespace
         from server.claude_runner import claude_command
-        policy = SimpleNamespace(environment={'BOB_SCOPE_PACKAGES': 'irf'}, model='', credentials={}, schedule_action=None)
+        policy = SimpleNamespace(environment={'BOB_SCOPE_PACKAGES': 'irf'}, model='', credentials={})
         args, _env = claude_command(AgentRunner, None, 'hi', '/tmp', policy)
         hidden = args[args.index('--disallowedTools') + 1:]
         self.assertIn('mcp__bob__bob_analyze', hidden)
@@ -79,12 +81,6 @@ class AgentRunnerTests(unittest.TestCase):
         compact = compact_codex_event(event)
         self.assertEqual(compact['item']['tool'], 'bob_schedule_create')
         self.assertNotIn('arguments', compact['item'])
-
-    def test_explicit_schedule_command_exposes_only_its_required_tools(self):
-        values = dict(bob_mcp_config({'BOB_STATE_ROOT':'/safe/state'}, 'sch-run'))
-        self.assertEqual(values['mcp_servers.bob.enabled_tools'], [
-            'bob_schedule_list', 'bob_schedule_run_now',
-        ])
 
     def test_exact_failed_bob_auth_marker_becomes_typed_event(self):
         event = {'type':'item.completed','item':{'type':'command_execution','status':'failed',

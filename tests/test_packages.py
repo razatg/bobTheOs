@@ -437,7 +437,7 @@ class ResourceAccessTests(unittest.TestCase):
         with self.assertRaises(res.AccessError):
             res.get_resource(self.store, "c2", self.resource.id)
 
-    def test_settings_goals_external_ids_and_scheduling(self):
+    def test_settings_goals_external_ids_and_scheduler_access(self):
         account = res.create_resource(self.store, "c1", "google-ads", "Demand", "admin", external_id="1112223333",
                                       settings={"currency": "INR"})
         self.assertEqual((account.external_id, account.settings), ("1112223333", {"currency": "INR"}))
@@ -446,11 +446,14 @@ class ResourceAccessTests(unittest.TestCase):
         res.create_resource(self.store, "c2", "google-ads", "Demand", "admin", external_id="1112223333")
         updated = res.update_resource(self.store, account, goals={"objective": "grow"}, is_active=False)
         self.assertEqual((updated.goals, updated.is_active, updated.settings), ({"objective": "grow"}, False, {"currency": "INR"}))
-        res.grant(self.store, self.resource, "ana", "read", "admin", can_schedule=True)
-        self.assertTrue(res.can_schedule(self.store, "ana", "member", self.resource))
         res.grant(self.store, self.resource, "ana", "read_write", "admin")
-        self.assertTrue(res.can_schedule(self.store, "ana", "member", self.resource))
-        self.assertFalse(res.can_schedule(self.store, "ana", "member", updated))
+        # Scheduling is the Scheduler plugin's: switched on for the client, then Admins and ticked users.
+        self.assertFalse(res.may_schedule(self.store, "ana", "admin", "c1"))
+        res.enable_package(self.store, "c1", res.SCHEDULER, "admin")
+        self.assertEqual((res.may_schedule(self.store, "x", "admin", "c1"), res.may_schedule(self.store, "ana", "member", "c1")),
+                         (True, False))
+        res.set_plugin_user(self.store, "c1", res.SCHEDULER, "ana", True, "admin")
+        self.assertTrue(res.may_schedule(self.store, "ana", "member", "c1"))
         self.assertEqual([g.permission for g in res.client_grants(self.store, "c1")], ["read_write"])
         res.revoke_all(self.store, "c1", "ana")
         self.assertEqual(res.client_grants(self.store, "c1"), [])

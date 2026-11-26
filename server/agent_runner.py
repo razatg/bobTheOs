@@ -118,7 +118,7 @@ def tools_in_scope(scope_packages: str | None) -> list[str]:
     return [tool for tool, package in BOB_TOOLS.items() if package is None or package in names]
 
 
-def bob_mcp_server(environment, schedule_action: str | None = None):
+def bob_mcp_server(environment):
     """Bob's secret-minimal local STDIO MCP child: (command, args, cwd, enabled tool names)."""
     safe_keys = (
         'BOB_AGENT_MODEL',
@@ -132,7 +132,6 @@ def bob_mcp_server(environment, schedule_action: str | None = None):
         'BOB_ACCOUNT_PERMISSION',
         'BOB_SELECTED_CUSTOMER_ID',
         'BOB_EXPLORATION_DIR',
-        'BOB_SCHEDULE_RESOURCE_ID',
         'BOB_SCHEDULE_USER_ID',
         'BOB_SCHEDULE_CONVERSATION_ID',
         'BOB_HOST_JOB_ID',
@@ -147,18 +146,11 @@ def bob_mcp_server(environment, schedule_action: str | None = None):
     child_args.extend(f'{key}={environment[key]}' for key in safe_keys if environment.get(key))
     child_args.extend([python, '-m', 'lib.bob.mcp.server'])
     tools = tools_in_scope(environment.get(SCOPE_PACKAGES_KEY))
-    if schedule_action:
-        tools = {
-            'sch': ['bob_schedule_create'],
-            'sch-run': ['bob_schedule_list', 'bob_schedule_run_now'],
-            'sch-pause': ['bob_schedule_list', 'bob_schedule_pause'],
-            'sch-resume': ['bob_schedule_list', 'bob_schedule_resume'],
-        }[schedule_action]
     return '/usr/bin/env', child_args, str(Path(__file__).resolve().parents[1]), tools
 
-def bob_mcp_config(environment, schedule_action: str | None = None):
+def bob_mcp_config(environment):
     """Return Codex overrides for Bob's MCP child."""
-    command, child_args, cwd, tools = bob_mcp_server(environment, schedule_action)
+    command, child_args, cwd, tools = bob_mcp_server(environment)
     return [
         ('mcp_servers.bob.command', command),
         ('mcp_servers.bob.args', child_args),
@@ -282,7 +274,6 @@ class ExecutionPolicy:
     max_output_bytes: int = 2_000_000
     environment: dict[str, str] | None = None
     job_id: str | None = None
-    schedule_action: str | None = None
     # Secrets for the harness process only (e.g. the Claude token); never logged or persisted.
     credentials: dict[str, str] | None = None
 
@@ -440,7 +431,7 @@ class AgentRunner:
             value = environment.get(key)
             if value:
                 args += ['-c', f'shell_environment_policy.set.{key}={json.dumps(str(value))}']
-        for key, value in bob_mcp_config(environment, getattr(policy, "schedule_action", None)):
+        for key, value in bob_mcp_config(environment):
             args += ['-c', f'{key}={json.dumps(value)}']
         if not session_id: args += ['--cd', str(workspace)]
         args += ['--json', '--skip-git-repo-check']

@@ -29,7 +29,7 @@ class LiveGrantTests(unittest.TestCase):
           INSERT INTO client_packages VALUES ('c1', 'google-ads', 'test', 'now');
           INSERT INTO resources (id,client_instance_id,package_name,name,external_id,is_active,created_by,created_at)
             VALUES ('acct', 'c1', 'google-ads', 'Demand', '1234567890', 1, 'test', 'now');
-          INSERT INTO resource_grants VALUES ('ana', 'acct', 'read_write', 0, 'test', 'now');
+          INSERT INTO resource_grants VALUES ('ana', 'acct', 'read_write', 'test', 'now');
         """)
         db.commit()
         db.close()

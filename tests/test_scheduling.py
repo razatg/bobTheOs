@@ -7,14 +7,16 @@ from pathlib import Path
 
 from server.models import Store
 from server.schedule_tools import ScheduleToolContext, ScheduleTools
+from kernel.identity import resources as res
 from server.scheduling import (
     ScheduleRepository,
     Scheduler,
+    display_schedule,
+    next_occurrence,
     next_weekly_occurrence,
+    parse_days,
 )
 
-
-from tests.google_fixtures import add_google_account, connect_google, grant
 
 class ScheduleTimeTests(unittest.TestCase):
     def test_first_occurrence_uses_local_timezone_and_skips_a_passed_time(self):
@@ -24,6 +26,26 @@ class ScheduleTimeTests(unittest.TestCase):
         after = datetime(2026, 10, 13, 22, 31, tzinfo=timezone.utc)
         following = next_weekly_occurrence(2, '04:00', 'Asia/Kolkata', after)
         self.assertEqual(following, datetime(2026, 10, 20, 22, 30, tzinfo=timezone.utc))
+
+    def test_several_days_run_on_the_nearest_one(self):
+        # Wednesday 14 October 2026, 10:00 in Kolkata: Monday-and-Friday next runs Friday, then Monday.
+        wednesday = datetime(2026, 10, 14, 4, 30, tzinfo=timezone.utc)
+        first = next_occurrence((0, 4), '09:00', 'Asia/Kolkata', wednesday)
+        self.assertEqual(first, datetime(2026, 10, 16, 3, 30, tzinfo=timezone.utc))
+        self.assertEqual(next_occurrence((0, 4), '09:00', 'Asia/Kolkata', first),
+                         datetime(2026, 10, 19, 3, 30, tzinfo=timezone.utc))
+
+    def test_days_are_read_from_plain_words(self):
+        self.assertEqual(parse_days('Monday and Friday'), (0, 4))
+        self.assertEqual(parse_days('Mon, Wed & Fri'), (0, 2, 4))
+        self.assertEqual(parse_days('every Tuesdays'), (1,))
+        self.assertEqual(parse_days('weekdays'), (0, 1, 2, 3, 4))
+        self.assertEqual(parse_days('daily'), tuple(range(7)))
+        self.assertIsNone(parse_days('sometime next week'))
+        self.assertEqual(display_schedule('0,4', '09:00', 'Asia/Kolkata'),
+                         'Every Monday and Friday at 9:00 AM · Asia/Kolkata')
+        self.assertEqual(display_schedule('0,1,2,3,4', '18:30', 'UTC'), 'Every weekday at 6:30 PM · UTC')
+        self.assertEqual(display_schedule('2', '16:00', 'UTC', recurring=False), 'Once, next Wednesday at 4:00 PM · UTC')
 
     def test_nonexistent_dst_time_is_normalized_forward(self):
         reference = datetime(2026, 3, 1, 12, 0, tzinfo=timezone.utc)
@@ -43,13 +65,12 @@ class SchedulePersistenceTests(unittest.TestCase):
           ('client','client','Client','client','active',timestamp))
         self.store.run('''INSERT INTO client_memberships VALUES (?,?,?,?,?,?)''',
                        ('owner','client','member','approved','owner',timestamp))
-        add_google_account(self.store,'client','account','1112223333','Demand')
-        grant(self.store,'owner','account','read',1)
+        res.enable_package(self.store, 'client', res.SCHEDULER, 'admin')
+        res.set_plugin_user(self.store, 'client', res.SCHEDULER, 'owner', True, 'admin')
         self.store.run('''INSERT INTO conversations
           (id,user_id,client_instance_id,resource_id,agent_backend,workspace_id,title,created_at,last_activity_at)
           VALUES (?,?,?,?,?,?,?,?,?)''',
-          ('conversation','owner','client','account','codex','conversation','Chat',timestamp,timestamp))
-        connect_google(self.store,'owner','client',connection_id='connection')
+          ('conversation','owner','client',None,'codex','conversation','Chat',timestamp,timestamp))
         self.repo = ScheduleRepository(self.store)
 
     def tearDown(self):
@@ -58,16 +79,15 @@ class SchedulePersistenceTests(unittest.TestCase):
 
     def create_task(self):
         return self.repo.create(
-            client_instance_id='client', resource_id='account', owner_user_id='owner',
+            client_instance_id='client', owner_user_id='owner',
             conversation_id='conversation', prompt='Which text ads need changes?',
-            day_of_week=2, local_time='04:00', timezone_name='Asia/Kolkata',
+            days=(2,), local_time='04:00', timezone_name='Asia/Kolkata',
         )
 
     def schedule_tools(self, host_job_id='host-job'):
         return ScheduleTools(ScheduleToolContext(
             metadata_db=self.store.path,
             client_id='client',
-            resource_id='account',
             user_id='owner',
             conversation_id='conversation',
             host_job_id=host_job_id,
@@ -77,12 +97,12 @@ class SchedulePersistenceTests(unittest.TestCase):
         tools = self.schedule_tools()
         try:
             created = tools.create(
-                'Which text ads need changes based on performance?', 'Monday', '3 am'
+                'Which text ads need changes based on performance?', 'Monday and Friday', '3 am'
             )
             self.assertTrue(created['ok'])
             self.assertEqual(created['task']['prompt'],
                              'Which text ads need changes based on performance?')
-            self.assertIn('Every Monday at 3:00 AM', created['task']['schedule'])
+            self.assertIn('Every Monday and Friday at 3:00 AM', created['task']['schedule'])
             paused = tools.pause()
             self.assertEqual(paused['action'], 'paused')
             moved = tools.update('Friday', '18:30')
@@ -100,9 +120,9 @@ class SchedulePersistenceTests(unittest.TestCase):
     def test_typed_tools_refuse_to_guess_when_multiple_jobs_exist(self):
         self.create_task()
         self.repo.create(
-            client_instance_id='client', resource_id='account', owner_user_id='owner',
+            client_instance_id='client', owner_user_id='owner',
             conversation_id='conversation', prompt='What happened last week?',
-            day_of_week=1, local_time='04:00', timezone_name='Asia/Kolkata',
+            days=(1,), local_time='04:00', timezone_name='Asia/Kolkata',
         )
         tools = self.schedule_tools()
         try:
@@ -126,15 +146,39 @@ class SchedulePersistenceTests(unittest.TestCase):
         self.assertEqual(run['request_job_id'], 'chat-job')
         self.assertEqual(self.repo.get(task['id'])['next_run_at'], deadline)
 
-    def test_typed_tools_enforce_scheduling_permission(self):
-        self.store.run('UPDATE resource_grants SET can_schedule=0 WHERE user_id=?', ('owner',))
+    def test_typed_tools_need_the_scheduler_tick_or_plugin(self):
+        res.set_plugin_user(self.store, 'client', res.SCHEDULER, 'owner', False, 'admin')
         tools = self.schedule_tools()
         try:
             result = tools.create('What happened last week?', 'Tuesday', '04:00')
             self.assertFalse(result['ok'])
             self.assertEqual(result['error']['code'], 'SCHEDULING_PERMISSION_REQUIRED')
+            res.set_plugin_user(self.store, 'client', res.SCHEDULER, 'owner', True, 'admin')
+            res.disable_package(self.store, 'client', res.SCHEDULER)
+            self.assertFalse(tools.create('What happened last week?', 'Tuesday', '04:00')['ok'])
+            res.enable_package(self.store, 'client', res.SCHEDULER, 'admin')
+            self.assertFalse(tools.create('What happened last week?', 'sometime', '04:00')['ok'])
+            self.assertTrue(tools.create('What happened last week?', 'Tuesday', '04:00')['ok'])
         finally:
             tools.close()
+
+    def test_a_one_off_job_is_done_after_its_run(self):
+        tools = self.schedule_tools()
+        try:
+            created = tools.create('Send the month-end summary', 'Friday', '17:00', 'once')
+        finally:
+            tools.close()
+        self.assertTrue(created['task']['schedule'].startswith('Once, next Friday'))
+        task_id = created['task']['task_id']
+        self.store.run('UPDATE scheduled_tasks SET next_run_at=? WHERE id=?', ('2026-10-06T22:30:00+00:00', task_id))
+
+        async def dispatch(_task, _run):
+            return None
+
+        claimed = Scheduler(self.store, dispatch).claim_next_due(datetime(2026, 10, 6, 23, 0, tzinfo=timezone.utc))
+        self.assertIsNone(self.repo.get(task_id)['next_run_at'])
+        self.repo.finish(claimed[1]['id'], 'completed', 'Sent.')
+        self.assertEqual(self.repo.get(task_id)['status'], 'done')
 
     def test_claim_is_atomic_and_advances_the_recurring_occurrence(self):
         task = self.create_task()

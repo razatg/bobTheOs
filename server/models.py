@@ -12,7 +12,11 @@ class Store:
         self.path = str(path); Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript((Path(__file__).with_name('schema.sql')).read_text())
+        schema = (Path(__file__).with_name('schema.sql')).read_text()
+        if 'resource_id' in {row['name'] for row in self.db.execute('PRAGMA table_info(scheduled_tasks)')}:
+            # Scheduling was tied to one Google Ads account; the Scheduler plugin's jobs are not. Old jobs go.
+            self.db.executescript('DROP TABLE IF EXISTS scheduled_runs; DROP TABLE IF EXISTS scheduled_tasks;')
+        self.db.executescript(schema)
         from kernel.catalog.registry import SCHEMA as PACKAGE_SCHEMA
         from kernel.identity.connections import SCHEMA as CONNECTION_SCHEMA
         from kernel.identity.resources import SCHEMA as RESOURCE_SCHEMA

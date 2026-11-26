@@ -1,4 +1,5 @@
-"""Durable, event-driven weekly scheduling for the hosted Bob gateway."""
+"""Durable, event-driven scheduling for Bob (the built-in Scheduler plugin): a prompt that runs on chosen
+weekdays at a local time, every week or once."""
 from __future__ import annotations
 
 import asyncio
@@ -10,7 +11,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .models import new_id, now
 
 DAY_NAMES = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')
-DAY_LOOKUP = {name.casefold(): index for index, name in enumerate(DAY_NAMES)}
+DAY_GROUPS = {'daily': range(7), 'day': range(7), 'everyday': range(7), 'weekdays': range(5),
+              'weekday': range(5), 'weekends': (5, 6), 'weekend': (5, 6)}
 TERMINAL_RUN_STATUSES = {'completed', 'failed', 'needs_attention', 'skipped', 'interrupted'}
 
 
@@ -58,16 +60,62 @@ def next_weekly_occurrence(day_of_week: int, local_time: str, timezone_name: str
     return candidate.astimezone(timezone.utc)
 
 
-def display_schedule(day_of_week: int, local_time: str, timezone_name: str) -> str:
+def parse_days(value: str) -> tuple[int, ...] | None:
+    """'Monday and Friday', 'Mon, Wed', 'Tuesdays', 'weekdays', 'daily' -> sorted weekday numbers (Monday 0),
+    or None when a part is not a day."""
+    days: set[int] = set()
+    text = re.sub(r'\s+', ' ', str(value or '').casefold().replace('&', ',')).strip()
+    for word in re.split(r'\s*(?:,|/|\+|\band\b|\bor\b)\s*', text):
+        word = word.removeprefix('every ').strip()
+        if not word:
+            continue
+        found = DAY_GROUPS.get(word) or _day(word)
+        if found is None:
+            return None
+        days.update(found)
+    return tuple(sorted(days)) or None
+
+
+def _day(word: str) -> tuple[int] | None:
+    for key in (word, word.removesuffix('s')):
+        matches = [index for index, name in enumerate(DAY_NAMES) if len(key) >= 3 and name.casefold().startswith(key)]
+        if len(matches) == 1:
+            return (matches[0],)
+    return None
+
+
+def stored_days(value: str) -> tuple[int, ...]:
+    return tuple(int(day) for day in str(value).split(',') if day.strip())
+
+
+def next_occurrence(days: tuple[int, ...], local_time: str, timezone_name: str,
+                    after: datetime | None = None) -> datetime:
+    """The first time on any of ``days`` strictly after ``after``, in UTC."""
+    if not days:
+        raise ValueError('at least one day is needed')
+    return min(next_weekly_occurrence(day, local_time, timezone_name, after) for day in days)
+
+
+def days_label(days: tuple[int, ...]) -> str:
+    if len(days) == 7:
+        return 'day'
+    if days == (0, 1, 2, 3, 4):
+        return 'weekday'
+    names = [DAY_NAMES[day] for day in days]
+    return names[0] if len(names) == 1 else ', '.join(names[:-1]) + f' and {names[-1]}'
+
+
+def display_schedule(days: str | tuple[int, ...], local_time: str, timezone_name: str, recurring: bool = True) -> str:
+    days = stored_days(days) if isinstance(days, str) else days
     hour, minute = (int(part) for part in local_time.split(':'))
     suffix = 'AM' if hour < 12 else 'PM'
-    display_hour = hour % 12 or 12
-    return f'Every {DAY_NAMES[day_of_week]} at {display_hour}:{minute:02d} {suffix} · {timezone_name}'
+    clock = f'{hour % 12 or 12}:{minute:02d} {suffix}'
+    if not recurring:
+        return f'Once, next {days_label(days)} at {clock} · {timezone_name}'
+    return f'Every {days_label(days)} at {clock} · {timezone_name}'
 
 
 def task_title(prompt: str) -> str:
-    if 'text ad' in prompt.casefold():
-        return 'Text ad performance review'
     cleaned = re.sub(r'[?.!]+$', '', prompt).strip()
     return cleaned[:72] + ('…' if len(cleaned) > 72 else '')
 
@@ -76,19 +124,18 @@ class ScheduleRepository:
     def __init__(self, store):
         self.store = store
 
-    def create(self, *, client_instance_id: str, resource_id: str, owner_user_id: str,
-               conversation_id: str, prompt: str, day_of_week: int, local_time: str,
-               timezone_name: str) -> dict:
+    def create(self, *, client_instance_id: str, owner_user_id: str, conversation_id: str, prompt: str,
+               days: tuple[int, ...], local_time: str, timezone_name: str, recurring: bool = True) -> dict:
         task_id, timestamp = new_id(), now()
-        next_run = next_weekly_occurrence(day_of_week, local_time, timezone_name).isoformat()
+        next_run = next_occurrence(days, local_time, timezone_name).isoformat()
         title = task_title(prompt)
-        description = f'Runs “{prompt}” and saves the result in Chat and Artifacts.'
+        description = f'Runs “{prompt}” and saves the result in its Chat thread.'
         self.store.run('''INSERT INTO scheduled_tasks
-          (id,client_instance_id,resource_id,owner_user_id,conversation_id,title,description,prompt,
-           day_of_week,local_time,timezone,recurring,status,next_run_at,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,1,'active',?,?,?)''',
-          (task_id,client_instance_id,resource_id,owner_user_id,conversation_id,title,description,
-           prompt,day_of_week,local_time,timezone_name,next_run,timestamp,timestamp))
+          (id,client_instance_id,owner_user_id,conversation_id,title,description,prompt,
+           days,local_time,timezone,recurring,status,next_run_at,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?)''',
+          (task_id,client_instance_id,owner_user_id,conversation_id,title,description,
+           prompt,','.join(map(str, days)),local_time,timezone_name,int(recurring),next_run,timestamp,timestamp))
         return dict(self.store.one('SELECT * FROM scheduled_tasks WHERE id=?', (task_id,)))
 
     def latest_for_conversation(self, conversation_id: str) -> dict | None:
@@ -103,18 +150,17 @@ class ScheduleRepository:
 
     def resume(self, task_id: str) -> dict:
         task = self.get(task_id)
-        next_run = next_weekly_occurrence(
-            task['day_of_week'], task['local_time'], task['timezone']).isoformat()
+        next_run = next_occurrence(stored_days(task['days']), task['local_time'], task['timezone']).isoformat()
         self.store.run("UPDATE scheduled_tasks SET status='active',next_run_at=?,delete_confirmation_at=NULL,updated_at=? WHERE id=?",
                        (next_run, now(), task_id))
         return self.get(task_id)
 
-    def update(self, task_id: str, day_of_week: int, local_time: str) -> dict:
+    def update(self, task_id: str, days: tuple[int, ...], local_time: str) -> dict:
         task = self.get(task_id)
-        next_run = next_weekly_occurrence(day_of_week, local_time, task['timezone']).isoformat()
-        self.store.run('''UPDATE scheduled_tasks SET day_of_week=?,local_time=?,next_run_at=?,
+        next_run = next_occurrence(days, local_time, task['timezone']).isoformat()
+        self.store.run('''UPDATE scheduled_tasks SET days=?,local_time=?,next_run_at=?,
           delete_confirmation_at=NULL,updated_at=? WHERE id=?''',
-          (day_of_week,local_time,next_run,now(),task_id))
+          (','.join(map(str, days)),local_time,next_run,now(),task_id))
         return self.get(task_id)
 
     def request_delete(self, task_id: str) -> dict:
@@ -136,7 +182,7 @@ class ScheduleRepository:
     def create_manual_run(self, task_id: str, request_job_id: str | None = None) -> dict:
         task = self.get(task_id)
         timestamp, run_id = now(), new_id()
-        return_status = task['status'] if task['status'] in {'active', 'paused'} else 'active'
+        return_status = task['status'] if task['status'] in {'active', 'paused', 'done'} else 'active'
         self.store.run('''INSERT INTO scheduled_runs
           (id,task_id,request_job_id,trigger_type,scheduled_for,claimed_at,status,return_status,created_at)
           VALUES (?,?,?,?,?,?,'claimed',?,?)''',
@@ -211,7 +257,7 @@ class Scheduler:
         for task in self.store.all("SELECT id FROM scheduled_tasks WHERE status='running'"):
             run = self.store.one('''SELECT return_status FROM scheduled_runs
               WHERE task_id=? AND status='interrupted' ORDER BY created_at DESC LIMIT 1''', (task['id'],))
-            return_status = run['return_status'] if run and run['return_status'] in {'active','paused'} else 'active'
+            return_status = run['return_status'] if run and run['return_status'] in {'active','paused','done'} else 'active'
             self.store.run('UPDATE scheduled_tasks SET status=?,updated_at=? WHERE id=?',
                            (return_status,timestamp,task['id']))
 
@@ -243,7 +289,7 @@ class Scheduler:
         except Exception:
             ScheduleRepository(self.store).finish(
                 run['id'], 'failed',
-                'The scheduler could not start this run. Nothing was changed in Google Ads.',
+                'The scheduler could not start this run, so nothing was done.',
                 failure_category='dispatch_failure',
             )
             self.wake()
@@ -262,25 +308,26 @@ class Scheduler:
             task = dict(row)
             run_id = new_id()
             scheduled_for = datetime.fromisoformat(task['next_run_at']).astimezone(timezone.utc)
-            upcoming = next_weekly_occurrence(
-                task['day_of_week'], task['local_time'], task['timezone'], scheduled_for,
+            upcoming = next_occurrence(
+                stored_days(task['days']), task['local_time'], task['timezone'], scheduled_for,
             ).isoformat() if task['recurring'] else None
+            after = 'active' if task['recurring'] else 'done'   # a one-off task is done after its run
             if timestamp - scheduled_for > self.grace_period:
                 db.execute('''INSERT INTO scheduled_runs
                   (id,task_id,trigger_type,scheduled_for,claimed_at,completed_at,status,summary,
                    failure_category,return_status,created_at)
-                  VALUES (?,?,?,?,?,?,'skipped',?,'missed_grace_period','active',?)''',
+                  VALUES (?,?,?,?,?,?,'skipped',?,'missed_grace_period',?,?)''',
                   (run_id,task['id'],'scheduled',task['next_run_at'],timestamp.isoformat(),
                    timestamp.isoformat(),'Missed while the service was unavailable; advanced to the next run.',
-                   timestamp.isoformat()))
-                db.execute("UPDATE scheduled_tasks SET status='active',last_run_at=?,next_run_at=?,updated_at=? WHERE id=?",
-                           (task['next_run_at'],upcoming,timestamp.isoformat(),task['id']))
+                   after,timestamp.isoformat()))
+                db.execute("UPDATE scheduled_tasks SET status=?,last_run_at=?,next_run_at=?,updated_at=? WHERE id=?",
+                           (after,task['next_run_at'],upcoming,timestamp.isoformat(),task['id']))
                 db.commit()
                 return None
             db.execute('''INSERT INTO scheduled_runs
               (id,task_id,trigger_type,scheduled_for,claimed_at,status,return_status,created_at)
-              VALUES (?,?,?,?,?,'claimed','active',?)''',
-              (run_id, task['id'], 'scheduled', task['next_run_at'], timestamp.isoformat(), timestamp.isoformat()))
+              VALUES (?,?,?,?,?,'claimed',?,?)''',
+              (run_id, task['id'], 'scheduled', task['next_run_at'], timestamp.isoformat(), after, timestamp.isoformat()))
             db.execute('''UPDATE scheduled_tasks SET status='running',last_run_at=?,next_run_at=?,updated_at=?
               WHERE id=?''', (task['next_run_at'], upcoming, timestamp.isoformat(), task['id']))
             db.commit()

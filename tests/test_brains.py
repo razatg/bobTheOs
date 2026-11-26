@@ -71,14 +71,10 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(any(arg.startswith("PYTHONPATH=") for arg in mcp["args"]))
         self.assertNotIn(TOKEN, " ".join(mcp["args"]))
 
-    def test_schedule_turns_hide_other_bob_tools_and_desktop_skips_the_sandbox(self):
+    def test_desktop_skips_the_sandbox(self):
         with patch.dict(os.environ, {"BOB_RUNTIME": "desktop"}):
-            args, _ = claude_command(AgentRunner(), None, "/sch weekly", "/tmp/ws", self.policy(schedule_action="sch"))
-        hidden = args[args.index("--disallowedTools") + 1:]
-        self.assertIn("mcp__bob__bob_analyze", hidden)
-        self.assertNotIn("mcp__bob__bob_schedule_create", hidden)
+            args, _ = claude_command(AgentRunner(), None, "hi", "/tmp/ws", self.policy())
         self.assertNotIn("sandbox", json.loads(args[args.index("--settings") + 1]))
-        self.assertNotIn("--resume", args)
 
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3

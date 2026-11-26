@@ -47,7 +47,6 @@ class SettingsIn(BaseModel):
 class GrantIn(BaseModel):
     user_id: str
     permission: str = "read"
-    can_schedule: bool | None = None
 
 
 def state_root() -> Path:
@@ -584,7 +583,7 @@ async def grant_resource(client_id: str, resource_id: str, body: GrantIn, reques
     store = request.app.state.store
     resource = _resource(store, client_id, resource_id)
     try:
-        res.grant(store, resource, body.user_id, body.permission, admin["id"], can_schedule=body.can_schedule)
+        res.grant(store, resource, body.user_id, body.permission, admin["id"])
     except res.AccessError as exc:
         raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:

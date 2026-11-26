@@ -78,27 +78,26 @@ CREATE TABLE IF NOT EXISTS runtime_settings (
   updated_at TEXT NOT NULL
 );
 
+-- The Scheduler plugin's jobs: a prompt its owner runs on chosen weekdays at a local time.
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
   id TEXT PRIMARY KEY,
   client_instance_id TEXT NOT NULL,
-  resource_id TEXT NOT NULL,
   owner_user_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL,
   title TEXT NOT NULL,
   description TEXT NOT NULL,
   prompt TEXT NOT NULL,
-  day_of_week INTEGER NOT NULL CHECK(day_of_week BETWEEN 0 AND 6),
+  days TEXT NOT NULL,              -- weekdays, Monday 0, comma separated: "0,4"
   local_time TEXT NOT NULL,
   timezone TEXT NOT NULL,
-  recurring INTEGER NOT NULL DEFAULT 1,
-  status TEXT NOT NULL DEFAULT 'active',
+  recurring INTEGER NOT NULL DEFAULT 1,   -- 0: runs once, then is done
+  status TEXT NOT NULL DEFAULT 'active',   -- active | running | paused | done | needs_attention | deleted
   next_run_at TEXT,
   last_run_at TEXT,
   delete_confirmation_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   FOREIGN KEY(client_instance_id) REFERENCES client_instances(id),
-  FOREIGN KEY(resource_id) REFERENCES resources(id),
   FOREIGN KEY(owner_user_id) REFERENCES users(id),
   FOREIGN KEY(conversation_id) REFERENCES conversations(id)
 );

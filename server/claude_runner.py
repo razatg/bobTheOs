@@ -39,8 +39,7 @@ def claude_command(runner, session_id: str | None, prompt: str, workspace, polic
     if policy.model:
         environment["BOB_AGENT_MODEL"] = policy.model
     environment.update(policy.credentials or {})
-    command, child_args, _cwd, tools = bob_mcp_server({**(policy.environment or {}), **environment},
-                                                       getattr(policy, "schedule_action", None))
+    command, child_args, _cwd, tools = bob_mcp_server({**(policy.environment or {}), **environment})
     hidden = [f"mcp__bob__{name}" for name in ALL_BOB_TOOLS if name not in tools]
     args = [claude_executable(), "-p", prompt, "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {"bob": {"command": command, "args": child_args}}}),

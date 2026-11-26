@@ -20,7 +20,6 @@ GOOGLE_ADS_ENTRY_POINTS = {
     "lib/bob/cli.py": "registers the package's ./bob commands",
     "lib/bob/mcp/server.py": "MCP analysis tools over Google Ads datasets (moves with the package later)",
     "server/app.py": "mounts the package's web routes and asks it for runtime config and sign-in state",
-    "server/schedule_tools.py": "scheduled runs need the owner's Google Ads sign-in until another package schedules",
 }
 GOOGLE_TERMS = re.compile(r"garf|google|customer_id|in_app_conversions|installs|campaign", re.IGNORECASE)
 KERNEL_TERM_EXCEPTIONS = {

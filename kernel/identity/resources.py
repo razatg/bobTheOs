@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS client_packages (
 );
 CREATE TABLE IF NOT EXISTS resource_grants (
   user_id TEXT NOT NULL, resource_id TEXT NOT NULL, permission TEXT NOT NULL DEFAULT 'read',
-  can_schedule INTEGER NOT NULL DEFAULT 0, granted_by TEXT NOT NULL, created_at TEXT NOT NULL,
+  granted_by TEXT NOT NULL, created_at TEXT NOT NULL,
   PRIMARY KEY(user_id, resource_id),
   FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(resource_id) REFERENCES resources(id)
 );
@@ -75,7 +75,6 @@ class Grant:
     user_id: str
     resource_id: str
     permission: str
-    can_schedule: bool
 
 
 def enable_package(store: Store, client_instance_id: str, package_name: str, enabled_by: str) -> None:
@@ -176,21 +175,18 @@ def list_resources(store: Store, client_instance_id: str, package_name: str | No
     return [_resource(row) for row in rows]
 
 
-def grant(store: Store, resource: Resource, user_id: str, permission: str, granted_by: str, *,
-          can_schedule: bool | None = None) -> None:
-    """Set a user's access. `can_schedule=None` keeps the current scheduling permission."""
+def grant(store: Store, resource: Resource, user_id: str, permission: str, granted_by: str) -> None:
+    """Set a user's access."""
     if permission not in PERMISSIONS:
         raise ValueError("permission must be read or read_write")
     member = store.one("SELECT 1 FROM client_memberships WHERE user_id=? AND client_instance_id=? AND status='approved'",
                        (user_id, resource.client_instance_id))
     if not member:
         raise AccessError("the user is not a member of this client")
-    current = store.one("SELECT can_schedule FROM resource_grants WHERE user_id=? AND resource_id=?", (user_id, resource.id))
-    schedule = int(can_schedule) if can_schedule is not None else int(current["can_schedule"]) if current else 0
-    store.run("""INSERT INTO resource_grants (user_id,resource_id,permission,can_schedule,granted_by,created_at)
-                 VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,resource_id) DO UPDATE SET permission=excluded.permission,
-                 can_schedule=excluded.can_schedule, granted_by=excluded.granted_by""",
-              (user_id, resource.id, permission, schedule, granted_by, _now()))
+    store.run("""INSERT INTO resource_grants (user_id,resource_id,permission,granted_by,created_at)
+                 VALUES (?,?,?,?,?) ON CONFLICT(user_id,resource_id) DO UPDATE SET permission=excluded.permission,
+                 granted_by=excluded.granted_by""",
+              (user_id, resource.id, permission, granted_by, _now()))
 
 
 def revoke(store: Store, resource: Resource, user_id: str) -> None:
@@ -210,7 +206,7 @@ def grants_for(store: Store, resource: Resource) -> dict[str, str]:
 def client_grants(store: Store, client_instance_id: str) -> list[Grant]:
     rows = store.all("""SELECT g.* FROM resource_grants g JOIN resources r ON r.id=g.resource_id
                         WHERE r.client_instance_id=?""", (client_instance_id,))
-    return [Grant(row["user_id"], row["resource_id"], row["permission"], bool(row["can_schedule"])) for row in rows]
+    return [Grant(row["user_id"], row["resource_id"], row["permission"]) for row in rows]
 
 
 def permitted_resources(store: Store, user_id: str, role: str, client_instance_id: str, *,
@@ -243,13 +239,15 @@ def resource_permission(store: Store, user_id: str, role: str, resource: Resourc
     return row["permission"]
 
 
-def can_schedule(store: Store, user_id: str, role: str, resource: Resource) -> bool:
-    if not resource.is_active:
+SCHEDULER = "scheduler"   # the built-in plugin that runs a user's prompts on a schedule (packages/scheduler)
+
+
+def may_schedule(store: Store, user_id: str, role: str, client_instance_id: str) -> bool:
+    """Scheduler is switched on for the client, and the user is an Admin or ticked for it on Users & Access."""
+    if not store.one("SELECT 1 FROM client_packages WHERE client_instance_id=? AND package_name=?",
+                     (client_instance_id, SCHEDULER)):
         return False
-    if role == "admin":
-        return True
-    row = store.one("SELECT can_schedule FROM resource_grants WHERE user_id=? AND resource_id=?", (user_id, resource.id))
-    return bool(row and row["can_schedule"])
+    return role == "admin" or user_id in plugin_users(store, client_instance_id, SCHEDULER)
 
 
 def current_permission(db_path: str | Path, user_id: str, client_instance_id: str, package_name: str,

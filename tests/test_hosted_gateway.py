@@ -28,7 +28,6 @@ class FakeRunner:
             'user_prompt': user_prompt,
             'workspace': str(workspace),
             'environment': dict(policy.environment or {}),
-            'schedule_action': getattr(policy, 'schedule_action', None),
         })
         await emit({'type':'thread.started','thread_id':session_id or 'thread-one'})
         await emit({'type':'command','message':'fake bob command'})
@@ -109,42 +108,36 @@ class CustomAnalysisRunner(FakeRunner):
         return (session_id or 'analysis-thread', 'Two ad groups need review.')
 
 class SchedulingRunner(FakeRunner):
+    """Plays Bob with the Scheduler skill: reads the message and calls the matching schedule tool."""
     async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
         from lib.bob.mcp.server import (
             bob_schedule_create, bob_schedule_pause, bob_schedule_resume, bob_schedule_run_now,
         )
         user_prompt = prompt.split('User message:\n', 1)[1] if 'User message:\n' in prompt else prompt
-        self.calls.append({'prompt':prompt,'user_prompt':user_prompt,
-                           'environment':dict(policy.environment or {}),
-                           'schedule_action':getattr(policy, 'schedule_action', None)})
+        self.calls.append({'prompt':prompt,'user_prompt':user_prompt,'environment':dict(policy.environment or {})})
         await emit({'type':'thread.started','thread_id':session_id or 'schedule-thread'})
-        tool = None
+        words = user_prompt.casefold()
+        if 'scheduled ·' in words:
+            return (session_id or 'schedule-thread', 'Paused 2 ads with CTR under 0.5%. Nothing else changed.')
         with patch.dict(os.environ, policy.environment or {}, clear=False):
-            if policy.schedule_action == 'sch':
-                tool = 'bob_schedule_create'
-                result = bob_schedule_create(
-                    'Which text ads need changes based on performance?', 'Monday', '03:00'
-                )
-            elif policy.schedule_action == 'sch-pause':
-                tool = 'bob_schedule_pause'; result = bob_schedule_pause()
-            elif policy.schedule_action == 'sch-resume':
-                tool = 'bob_schedule_resume'; result = bob_schedule_resume()
-            elif policy.schedule_action == 'sch-run':
-                tool = 'bob_schedule_run_now'; result = bob_schedule_run_now()
+            if words.startswith('every day'):
+                tool, result = 'bob_schedule_create', bob_schedule_create('Summarise yesterday', 'daily', '9 am')
+            elif words.startswith('every'):
+                tool, result = 'bob_schedule_create', bob_schedule_create(
+                    'Which ads have CTR under 0.5%? Pause them.', 'Monday and Friday', '3 am')
+            elif words.startswith('pause'):
+                tool, result = 'bob_schedule_pause', bob_schedule_pause(self.task_id)
+            elif words.startswith('resume'):
+                tool, result = 'bob_schedule_resume', bob_schedule_resume(self.task_id)
             else:
-                return (session_id or 'schedule-thread',
-                        'Hey mate, the following ads need review. Nothing was changed in Google Ads.')
+                tool, result = 'bob_schedule_run_now', bob_schedule_run_now(self.task_id)
         await emit({'type':'item.completed','item':{
             'type':'mcp_tool_call','server':'bob','tool':tool,'status':'completed','arguments':{},
         }})
-        if result.get('ok'):
-            task = result.get('task') or {}
-            final = result.get('message') or f"{result.get('action','Updated').replace('_',' ').title()} {task.get('title','the scheduled job')}."
-            if result.get('first_run'):
-                final += f" First run: {result['first_run']} · {task['timezone']}."
-        else:
-            final = result['error']['message']
-        return (session_id or 'schedule-thread', final)
+        if not result.get('ok'):
+            return (session_id or 'schedule-thread', result['error']['message'])
+        self.task_id = getattr(self, 'task_id', '') or result['task']['task_id']
+        return (session_id or 'schedule-thread', f"{result['action']}: {result['task']['schedule']}")
 
 class GatewayTests(unittest.TestCase):
     def test_answers_are_agent_verified_without_a_gateway_gate_or_retry(self):
@@ -806,10 +799,9 @@ class GatewayTests(unittest.TestCase):
         uid=s.one('SELECT id FROM users WHERE email_or_identifier=?',('member',))['id']
         admin_login=self.client.post('/auth/login',json={'identifier':'admin','password':'a-secure-password'})
         admin_csrf=admin_login.json()['csrf']
-        grant=self.client.post(f'/api/admin/clients/{client_id}/resources/{account_id}/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':uid,'permission':'read_write','can_schedule':True})
+        grant=self.client.post(f'/api/admin/clients/{client_id}/resources/{account_id}/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':uid,'permission':'read_write'})
         self.assertEqual(grant.status_code,200,grant.text)
         self.assertEqual(s.one('SELECT permission FROM resource_grants WHERE user_id=? AND resource_id=?',(uid,account_id))['permission'],'read_write')
-        self.assertEqual(s.one('SELECT can_schedule FROM resource_grants WHERE user_id=? AND resource_id=?',(uid,account_id))['can_schedule'],1)
         rejected=self.client.post(f'/api/admin/clients/{client_id}/resources/{account_id}/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':uid,'permission':'mutate'})
         self.assertEqual(rejected.status_code,400)
         revoke=self.client.delete(f'/api/admin/clients/{client_id}/resources/{account_id}/grants/{uid}',headers={'X-CSRF-Token':admin_csrf})
@@ -1108,12 +1100,12 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('data-tab="jtbd"', html)
         self.assertIn('id="jtbd"', html)
         self.assertIn('/api/jtbd', js)
-        self.assertIn('CAN SCHEDULE', js)
+        self.assertIn('Can schedule', js)
         self.assertIn('Scheduling timezone', html)
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=60', html)
+        self.assertIn('/static/app.js?v=61', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1167,10 +1159,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=60')
+        bundle=self.client.get('/static/app.js?v=61')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=60',shell.text)
+        self.assertIn('/static/app.js?v=61',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 
@@ -1574,123 +1566,90 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('outside this Bob workspace', second.json()['immediate_response'])
         self.assertEqual(len(self.app.state.runner.calls), 1)
 
-    def test_user_creates_and_pauses_schedule_in_chat_and_every_client_user_sees_jtbd(self):
+    def _send(self, conversation, csrf, content):
+        import time
+        sent=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},
+                              json={'content':content})
+        self.assertEqual(sent.status_code,200,sent.text)
+        for _ in range(100):
+            if self.client.get(f"/api/jobs/{sent.json()['job_id']}").json()['status'] in ('completed','failed'):
+                break
+            time.sleep(.02)
+        return self.client.get(f'/api/conversations/{conversation}').json()['messages'][-1]['content']
+
+    def test_scheduler_plugin_schedules_any_prompt_for_ticked_users(self):
+        import time
         self.app.state.runner=SchedulingRunner()
         admin_csrf=self.bootstrap(); s=self.app.state.store
-        configured=self.configure_google(admin_csrf,{
-            'developer_token':'dev-token','mcc_id':'123-456-7890',
-            'oauth_client_json':{'web':{'client_id':'client-id','client_secret':'client-secret'}}})
-        self.assertEqual(configured.status_code,200,configured.text)
-        client_id=s.one('SELECT id FROM client_instances')['id']; stamp='2026-10-11T00:00:00+00:00'
+        client_id=s.one('SELECT id FROM client_instances')['id']
         s.run('UPDATE client_instances SET scheduling_timezone=? WHERE id=?',('America/New_York',client_id))
-        add_google_account(s,client_id,'scheduled-account','1112223333','Demo Demand',active=1)
         invite=self.client.post('/api/admin/invites',headers={'X-CSRF-Token':admin_csrf},json={}).json()['code']
         member=self.client.post('/auth/invite/redeem',json={
             'code':invite,'identifier':'scheduler@example.com','password':'another-secure-password'})
-        self.assertEqual(member.status_code,200,member.text); member_csrf=member.json()['csrf']
+        self.assertEqual(member.status_code,200,member.text)
         member_id=s.one('SELECT id FROM users WHERE email_or_identifier=?',('scheduler@example.com',))['id']
-        s.run('UPDATE resource_grants SET can_schedule=1 WHERE user_id=? AND resource_id=?',
-              (member_id,'scheduled-account'))
-        refresh_ref=self.app.state.secrets.put('refresh-token')
-        s.run('INSERT INTO google_ads_connections VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(
-            'scheduled-connection',member_id,client_id,None,None,refresh_ref,'scope','connected',stamp,None,stamp,stamp))
+        # Not ticked yet: Scheduler is not in the chat, and its tools refuse.
+        member_csrf=member.json()['csrf']
         conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':member_csrf}).json()['id']
-        created=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':member_csrf},json={
-            'content':'/sch Which text ads need changes based on performance? every Monday at 3 am'})
-        self.assertEqual(created.status_code,200,created.text)
-        self.assertIsNotNone(created.json()['job_id'])
-        import time
-        for _ in range(50):
-            if self.client.get(f"/api/jobs/{created.json()['job_id']}").json()['status'] == 'completed':
-                break
-            time.sleep(.02)
-        tasks=self.client.get('/api/jtbd').json()
-        self.assertEqual(len(tasks),1)
-        self.assertEqual(tasks[0]['title'],'Text ad performance review')
-        self.assertEqual(tasks[0]['prompt'],'Which text ads need changes based on performance?')
-        self.assertEqual(tasks[0]['status'],'active')
-        self.assertEqual(tasks[0]['timezone'],'America/New_York')
-        self.assertEqual(tasks[0]['runs'],[])
-        paused=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':member_csrf},json={
-            'content':'/sch-pause this task'})
-        self.assertEqual(paused.status_code,200,paused.text)
-        for _ in range(50):
-            if self.client.get(f"/api/jobs/{paused.json()['job_id']}").json()['status'] == 'completed':
-                break
-            time.sleep(.02)
+        refused=self._send(conversation,member_csrf,'Every Monday and Friday at 3 am, pause ads with CTR under 0.5%')
+        self.assertIn('Your Admin needs to give you Scheduler',refused)
+        self.assertNotIn('scheduler',self.app.state.runner.calls[-1]['environment'].get('BOB_SCOPE_PACKAGES',''))
+        # The Admin switches Scheduler on and ticks the member (Users & Access).
+        admin_csrf=self.client.post('/auth/login',json={'identifier':'admin','password':'a-secure-password'}).json()['csrf']
+        base=f'/api/admin/clients/{client_id}'
+        h={'X-CSRF-Token':admin_csrf}
+        self.assertEqual(self.client.put(f'{base}/packages/scheduler/enabled',headers=h,json={'enabled':True}).status_code,200)
+        ticked=self.client.put(f'{base}/packages/scheduler/users/{member_id}',headers=h,json={'allowed':True})
+        self.assertEqual(ticked.status_code,200,ticked.text)
+        self.assertIn('scheduler',[p['name'] for p in self.client.get(base,headers=h).json()['plugin_access']])
+        member_csrf=self.client.post('/auth/login',json={'identifier':'scheduler@example.com',
+                                                         'password':'another-secure-password'}).json()['csrf']
+        made=self._send(conversation,member_csrf,'Every Monday and Friday at 3 am, pause ads with CTR under 0.5%')
+        self.assertEqual(made,'created: Every Monday and Friday at 3:00 AM · America/New_York')
+        self.assertIn('scheduler',self.app.state.runner.calls[-1]['environment']['BOB_SCOPE_PACKAGES'])
+        self.assertTrue((Path(self.app.state.runner.calls[-1]['environment'].get('BOB_PACKAGES_FILE','x')).parent.parent
+                         /'workspace'/'.agents'/'skills'/'scheduler'/'SKILL.md').exists())
+        self._send(conversation,member_csrf,'pause it')
         self.assertEqual(self.client.get('/api/jtbd').json()[0]['status'],'paused')
-        run_now=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':member_csrf},json={
-            'content':'/sch-run this task'})
-        self.assertEqual(run_now.status_code,200,run_now.text)
+        # Run now: the prompt runs in the job's own thread, as its owner, with the prompt as approval.
+        self._send(conversation,member_csrf,'run it now')
         for _ in range(100):
             scheduled_run=s.one('SELECT * FROM scheduled_runs ORDER BY created_at DESC LIMIT 1')
             if scheduled_run and scheduled_run['status']=='completed':
                 break
             time.sleep(.02)
-        scheduled_run=s.one('SELECT * FROM scheduled_runs ORDER BY created_at DESC LIMIT 1')
         self.assertEqual(scheduled_run['status'],'completed')
-        self.assertTrue(scheduled_run['artifact_path'])
-        from server import app as app_module
-        client_for_run=s.one('SELECT client_instance_id FROM scheduled_tasks WHERE id=?',(scheduled_run['task_id'],))['client_instance_id']
-        self.assertTrue((app_module.wiki_root(client_for_run)/Path(scheduled_run['artifact_path']).relative_to('wiki')).exists())
-        # B5: the scheduled job runs in its own thread; the chat that made it gets a pointer.
-        thread=s.one('SELECT c.* FROM conversations c JOIN scheduled_tasks t ON t.conversation_id=c.id WHERE t.id=?',(scheduled_run['task_id'],))
-        self.assertEqual((thread['kind'],thread['title']),('scheduled','Scheduled · Text ad performance review'))
-        messages=self.client.get(f"/api/conversations/{thread['id']}").json()['messages']
-        self.assertTrue(any(message['content'].startswith('SCHEDULED ·') for message in messages))
-        self.assertIn('[[artifact:',messages[-1]['content'])
-        origin=self.client.get(f'/api/conversations/{conversation}').json()['messages']
-        self.assertIn('now runs in its own thread',origin[-1]['content'])
-        self.assertEqual(self.client.get('/api/jtbd').json()[0]['status'],'paused')
-        s.run('UPDATE resource_grants SET can_schedule=0 WHERE user_id=? AND resource_id=?',
-              (member_id,'scheduled-account'))
-        refused=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':member_csrf},json={
-            'content':'/sch-resume this task'})
-        for _ in range(50):
-            if self.client.get(f"/api/jobs/{refused.json()['job_id']}").json()['status'] == 'completed':
-                break
-            time.sleep(.02)
-        refused_messages=self.client.get(f'/api/conversations/{conversation}').json()['messages']
-        self.assertIn('scheduling permission',refused_messages[-1]['content'])
-        viewer=self.client.post('/auth/invite/redeem',json={
-            'code':invite,'identifier':'viewer@example.com','password':'viewer-secure-password'})
-        self.assertEqual(viewer.status_code,200,viewer.text)
-        visible=self.client.get('/api/jtbd').json()
-        self.assertEqual(len(visible),1)
-        self.assertTrue(visible[0]['runs'][0]['artifact_path'])
-        viewer_id=s.one('SELECT id FROM users WHERE email_or_identifier=?',('viewer@example.com',))['id']
-        s.run('DELETE FROM resource_grants WHERE user_id=? AND resource_id=?',(viewer_id,'scheduled-account'))
-        redacted=self.client.get('/api/jtbd').json()
-        self.assertEqual(len(redacted),1)
-        self.assertIsNone(redacted[0]['runs'][0]['artifact_path'])
-        self.assertIn('Account access required',redacted[0]['runs'][0]['summary'])
-
-    def test_only_explicit_sch_command_enters_schedule_only_mode(self):
-        csrf=self.bootstrap()
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
-        response=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},json={
-            'content':'/sch Can you schedule this sometime next week?'})
-        self.assertEqual(response.status_code,200,response.text)
-        self.assertIsNotNone(response.json()['job_id'])
-        import time; time.sleep(.05)
-        self.assertEqual(len(self.app.state.runner.calls),1)
-        self.assertEqual(self.app.state.runner.calls[0]['environment'].get('BOB_GOOGLE_ADS_RUNTIME_CONFIG'), None)
-        self.assertEqual(self.app.state.store.all('SELECT * FROM scheduled_tasks'),[])
-        from server.app import scope_wrapped_prompt
-        wrapped=scope_wrapped_prompt('/sch missing schedule details',schedule_action='sch')
-        self.assertIn("This is the explicit /sch command",wrapped)
-        self.assertIn("Do not fetch data",wrapped)
-        self.assertIn('Never create, update, pause, resume, or delete a native Codex',wrapped)
-
-    def test_unprefixed_schedule_words_remain_normal_chat(self):
-        csrf=self.bootstrap()
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
-        response=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},json={
-            'content':'Which text ads need changes? Schedule this for Tuesday at 3 AM.'})
-        self.assertEqual(response.status_code,200,response.text)
-        import time; time.sleep(.05)
-        self.assertEqual(len(self.app.state.runner.calls),1)
-        self.assertIsNone(self.app.state.runner.calls[0]['schedule_action'])
-        self.assertEqual(self.app.state.store.all('SELECT * FROM scheduled_tasks'),[])
+        self.assertEqual(scheduled_run['summary'],'Paused 2 ads with CTR under 0.5%. Nothing else changed.')
+        run_prompt=self.app.state.runner.calls[-1]['prompt']
+        self.assertIn('SCHEDULED ·',run_prompt)
+        self.assertIn('approval for the changes it explicitly asks for',run_prompt)
+        thread=s.one('SELECT c.* FROM conversations c JOIN scheduled_tasks t ON t.conversation_id=c.id WHERE t.id=?',
+                     (scheduled_run['task_id'],))
+        self.assertEqual(thread['kind'],'scheduled')
+        self.assertIn('now runs in its own thread',self.client.get(f'/api/conversations/{conversation}').json()['messages'][-1]['content'])
+        # A second job, active: paused jobs list last.
+        self._send(conversation,member_csrf,'every day at 9 am, summarise yesterday')
+        jobs=self.client.get('/api/jtbd').json()
+        self.assertEqual([(j['schedule'].split(' at')[0],j['status']) for j in jobs],
+                         [('Every day','active'),('Every Monday and Friday','paused')])
+        self.assertEqual(jobs[1]['conversation_id'],thread['id'])
+        # Another member sees the jobs but not what they found.
+        self.client.post('/auth/invite/redeem',json={'code':invite,'identifier':'viewer@example.com',
+                                                      'password':'viewer-secure-password'})
+        seen=self.client.get('/api/jtbd').json()
+        self.assertEqual(len(seen),2)
+        self.assertIsNone(seen[1]['conversation_id'])
+        self.assertIn('Only its owner and Admins',seen[1]['runs'][0]['summary'])
+        # Untick the owner: their jobs no longer run.
+        h={'X-CSRF-Token':self.client.post('/auth/login',json={'identifier':'admin','password':'a-secure-password'}).json()['csrf']}
+        self.client.put(f'{base}/packages/scheduler/users/{member_id}',headers=h,json={'allowed':False})
+        task=s.one("SELECT * FROM scheduled_tasks WHERE status='active'")
+        run=dict(s.one("SELECT * FROM scheduled_runs LIMIT 1")) | {'id':'r2','scheduled_for':task['next_run_at']}
+        s.run('''INSERT INTO scheduled_runs (id,task_id,trigger_type,scheduled_for,claimed_at,status,return_status,created_at)
+          VALUES ('r2',?,'scheduled',?,?,'claimed','active',?)''',(task['id'],task['next_run_at'],task['next_run_at'],task['next_run_at']))
+        from server.app import dispatch_scheduled_task
+        import asyncio
+        asyncio.run(dispatch_scheduled_task(self.app,dict(task),run))
+        self.assertEqual(s.one("SELECT status,failure_category FROM scheduled_runs WHERE id='r2'")[1],'scheduler_access')
 
 if __name__=='__main__': unittest.main()

@@ -301,15 +301,16 @@ def bob_schedule_list() -> dict[str, object]:
 
 
 @server.tool(name="bob_schedule_create", structured_output=True)
-def bob_schedule_create(prompt: str, day_of_week: str, local_time: str) -> dict[str, object]:
-    """Create one weekly Bob JTBD job using a full weekday and local wall-clock time."""
-    return with_schedule_tools(lambda tools: tools.create(prompt, day_of_week, local_time))
+def bob_schedule_create(prompt: str, days: str, local_time: str, repeat: str = "weekly") -> dict[str, object]:
+    """Schedule a prompt (Scheduler plugin). `days`: weekdays such as "Monday and Friday", "weekdays" or "daily";
+    `local_time`: such as "9 am" or "18:30"; `repeat`: "weekly" (every week) or "once" (the next of those days)."""
+    return with_schedule_tools(lambda tools: tools.create(prompt, days, local_time, repeat))
 
 
 @server.tool(name="bob_schedule_update", structured_output=True)
-def bob_schedule_update(day_of_week: str, local_time: str, task_id: str = "") -> dict[str, object]:
-    """Move one scheduled job to a new weekly weekday and local time."""
-    return with_schedule_tools(lambda tools: tools.update(day_of_week, local_time, task_id))
+def bob_schedule_update(days: str, local_time: str, task_id: str = "") -> dict[str, object]:
+    """Move one scheduled job to new days ("Monday and Friday", "weekdays", "daily") and a local time."""
+    return with_schedule_tools(lambda tools: tools.update(days, local_time, task_id))
 
 
 @server.tool(name="bob_schedule_pause", structured_output=True)

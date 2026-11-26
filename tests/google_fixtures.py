@@ -22,11 +22,11 @@ def add_google_account(store, client_id, resource_id, customer_id, name, *, acti
     return resource_id
 
 
-def grant(store, user_id, resource_id, permission="read", can_schedule=0):
-    store.run("""INSERT INTO resource_grants (user_id,resource_id,permission,can_schedule,granted_by,created_at)
-                 VALUES (?,?,?,?,?,?) ON CONFLICT(user_id,resource_id) DO UPDATE SET
-                 permission=excluded.permission, can_schedule=excluded.can_schedule""",
-              (user_id, resource_id, permission, can_schedule, "test", STAMP))
+def grant(store, user_id, resource_id, permission="read"):
+    store.run("""INSERT INTO resource_grants (user_id,resource_id,permission,granted_by,created_at)
+                 VALUES (?,?,?,?,?) ON CONFLICT(user_id,resource_id) DO UPDATE SET
+                 permission=excluded.permission""",
+              (user_id, resource_id, permission, "test", STAMP))
 
 
 def connect_google(store, user_id, client_id, refresh_ref="secret:refresh", status="connected", connection_id=None):
