@@ -56,6 +56,9 @@ def claude_command(runner, session_id: str | None, prompt: str, workspace, polic
     return args, environment
 
 
+GITHUB_HOSTS = ("github.com", "api.github.com", "codeload.github.com")
+
+
 def claude_settings(policy) -> dict[str, object]:
     """Never read Bob's secret store; on hosted Linux, also run Bash inside Claude Code's bubblewrap sandbox."""
     secret_root = str(Path(os.getenv("BOB_SECRET_ROOT", "data/secrets")).expanduser().resolve())
@@ -63,7 +66,9 @@ def claude_settings(policy) -> dict[str, object]:
     if os.getenv("BOB_RUNTIME", "hosted").strip().lower() == "hosted":
         # Docker Desktop's VM forbids nested namespaces (as for Codex); there Docker is the boundary.
         settings["sandbox"] = {"enabled": True, "enableWeakerNestedSandbox": True, "allowUnsandboxedCommands": False,
-                               "failIfUnavailable": True, "filesystem": {"denyRead": [secret_root]}}
+                               "failIfUnavailable": True, "filesystem": {"denyRead": [secret_root]},
+                               # Plugin Builder fetches public repositories it is given (curl to GitHub).
+                               "network": {"allowedDomains": list(GITHUB_HOSTS)}}
     return settings
 
 

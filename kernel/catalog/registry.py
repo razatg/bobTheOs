@@ -124,6 +124,11 @@ class PackageRegistry:
              json.dumps(files), json.dumps(notes), json.dumps(questions), uploaded_by, now, now))
         return self.get(package_id)
 
+    def set_source(self, package_id: str, source: str) -> None:
+        """Where the plugin's folder came from (a repository and commit), shown to the Admin."""
+        files = {**self.get(package_id).files, "source": " ".join(source.split())[:300]}
+        self.store.run("UPDATE packages SET files_json=?,updated_at=? WHERE id=?", (json.dumps(files), _now(), package_id))
+
     def get(self, package_id: str) -> PackageRecord:
         row = self.store.one("SELECT * FROM packages WHERE id=?", (package_id,))
         if not row:

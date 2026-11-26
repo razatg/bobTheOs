@@ -635,15 +635,19 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertIn("go failed", failed["problems"][0])
         self.assertFalse(self.app.state.store.one("SELECT 1 FROM packages WHERE name='broken'"))   # nothing left behind
         self.assertFalse(submit_folder("../../etc", env)["submitted"])
-        done = submit_folder("plugins/funnel", env)
+        done = submit_folder("plugins/funnel", env, source="https://github.com/example/funnel@abc123")
         self.assertTrue(done["submitted"], done)
         self.assertEqual(done["questions"], ["How many stages?"])
+        self.assertEqual(self.app.state.store.one("SELECT files_json FROM packages WHERE name='funnel'")[0].count(
+            "https://github.com/example/funnel@abc123"), 1)
 
         # Ana's next chat has it, personal: on its sample data, no internet or keys; Bo's does not.
         call = self._chat(ana, "How many stages?")
         agents = (Path(call["workspace"]) / "AGENTS.md").read_text()
         self.assertIn("### Plugin `funnel`", agents)
         self.assertIn("Personal: this user built it", agents)
+        self.assertIn("run `./bob run funnel python ...`", agents)            # code runs through Bob
+        self.assertIn("ignore those steps", agents)                          # its laptop setup does not apply
         entry = json.loads(Path(call["environment"]["BOB_PACKAGES_FILE"]).read_text())["funnel"]
         self.assertTrue(entry["personal"])
         out = io.StringIO()

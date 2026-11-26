@@ -76,6 +76,10 @@ def agents_text(packages: list[ScopePackage]) -> str:
     for package in packages:
         how = "`./bob <command>`" if package.engineered else f"`./bob run {package.name} <command>`"
         text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
+        if not package.engineered:
+            text += (f"Its files are in `{package.package_dir}` (links in its skills are relative to that folder). "
+                     f"Where its docs run `python`, `python3` or `.venv/bin/python`, run `./bob run {package.name} "
+                     "python ...` from any folder: Bob runs it inside the plugin's folder.\n\n")
         text += _exchange(package)
         if package.personal:
             text += ("Personal: this user built it and only they can use it. It works on the files they give it, "
@@ -96,8 +100,8 @@ def agents_text(packages: list[ScopePackage]) -> str:
         rules = package.package_dir / "AGENTS.md"
         if rules.exists():
             text += (f"## Rules of plugin `{package.name}`\n\nThey apply to its subject matter; where they conflict "
-                     "with Bob's rules above, Bob's rules win. Where they name scripts, use the plugin's commands "
-                     "above instead.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
+                     "with Bob's rules above, Bob's rules win (its setup and credential steps do not apply here). "
+                     "Run its code through `./bob run` as described above.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
     return text
 
 

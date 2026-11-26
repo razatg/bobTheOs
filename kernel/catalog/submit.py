@@ -42,33 +42,37 @@ class SqliteStore:
         return cursor
 
 
-def submit_folder(folder: str, environment: dict[str, str] | None = None) -> dict[str, object]:
+def submit_folder(folder: str, environment: dict[str, str] | None = None, source: str = "") -> dict[str, object]:
+    """`source`: where the folder came from when it was fetched (a GitHub repository and commit)."""
     env = environment if environment is not None else dict(os.environ)
     db, shared = env.get("BOB_METADATA_DB", ""), env.get("BOB_SHARED_STATE_ROOT", "")
     user, client = env.get("BOB_SCHEDULE_USER_ID", ""), env.get("BOB_CLIENT_INSTANCE_ID", "")
     if not (db and shared and user and client):
         return _problems(["plugins can be submitted only from a hosted conversation"])
-    source = _workspace_folder(folder, env)
-    if not source:
+    path = _workspace_folder(folder, env)
+    if not path:
         return _problems([f"{folder} is not a folder in this conversation's workspace"])
-    if not (source / "package.yaml").is_file():
+    if not (path / "package.yaml").is_file():
         return _problems(["the folder needs a package.yaml"])
     store = SqliteStore(db)
     registry = PackageRegistry(store, Path(shared) / "packages", sandbox=default_sandbox())
     owner = store.one("SELECT email_or_identifier FROM users WHERE id=?", (user,))
     try:
-        return _submit(registry, source, user, client, owner[0] if owner else user)
+        return _submit(registry, path, user, client, owner[0] if owner else user, origin=source)
     finally:
         store.db.close()
 
 
-def _submit(registry: PackageRegistry, source: Path, user: str, client: str, owner: str) -> dict[str, object]:
+def _submit(registry: PackageRegistry, source: Path, user: str, client: str, owner: str,
+            origin: str = "") -> dict[str, object]:
     with tempfile.TemporaryDirectory() as tmp:
         archive = _zip(source, Path(tmp) / "plugin.zip")
         try:
             record = registry.upload(archive, source.name, uploaded_by=user, owner=owner)
         except (UploadError, LifecycleError, ValueError) as exc:
             return _problems([str(exc)])
+    if origin:
+        registry.set_source(record.id, origin)
     if record.name in {package.manifest().name for package in builtin_packages(APP_PACKAGES)}:
         registry.discard(record.id)
         return _problems([f"'{record.name}' is the name of a plugin that ships with Bob; choose another name"])

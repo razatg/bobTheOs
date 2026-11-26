@@ -2,7 +2,7 @@ name: plugin-builder
 version: 1
 owner: bob
 use_when: >-
-  Someone wants to make or change a Bob plugin: turn their scripts, notes, sample data or skills into a
-  plugin Bob can use (for example "I want to make a plugin for DV360 reports").
+  Someone wants to add, update or make a Bob plugin: a folder or zip that works on their machine, a GitHub
+  link, or scripts, notes and skills to turn into one (for example "add this as a plugin").
 resources: false
 access: chosen          # the Admin ticks who can build plugins on Users & Access

@@ -1,73 +1,92 @@
 ---
 name: plugin-builder
-description: "Use when someone wants to make or change a Bob plugin: turn their scripts, notes, sample data or skills into a plugin, check and test it, and make it usable in their own chats."
+description: "Use when someone wants to add, update or make a Bob plugin: a folder or zip that works on their machine, a GitHub link, or scripts, notes and skills to turn into one. Bob checks it, prepares it for Bob without rewriting it, tests it and submits it for the Admin."
 ---
 
 # Plugin Builder
 
-The person is usually not technical. Keep it a short conversation in plain words; never show them
-`package.yaml`, folders or command lines unless they ask.
+A plugin is the folder that already works on someone's machine with Claude or Codex: skills, scripts or a
+Python project, its docs. Bob keeps it **as it is**. Your job is to add what Bob needs, check it, and
+submit it. The person is often not technical: talk in plain words, and don't show `package.yaml`, folders
+or command lines unless they ask.
 
-## 1. Understand (a few questions, not a form)
+## 1. Get the folder
 
-- What is it for, in one sentence? Who will ask it what? Get two or three real questions it should
-  answer; they become its test questions.
-- What do they have: scripts, notes, report exports, existing skills? Ask them to attach them (UPLOAD
-  FILE takes scripts, notes, CSV, JSON, YAML and zips).
-- Where does the data come from? This decides the plugin's shape (see package-yaml.md):
-  - **Brought each time**: files people attach in chat (this week's report, a plan), or a service's API.
-    Most plugins. `resources: false`, no `inputs`; commands take the files as options (`--plan`,
-    `--report`), defaulting to small samples under `tests/samples/` for the test.
-  - **Stored for the client**: a reference file the Admin uploads once and keeps up to date (a city list,
-    a rate card). `inputs`, so each client gets a resource the Admin fills in.
-- A personal plugin works on files the person gives it: it has no internet and no keys. If it should
-  also fetch from a service's API, write that part as package-yaml.md shows; the key and the sites come
-  when their Admin makes it available. The key goes to the Admin directly, never into chat.
+- **A zip** attached in chat arrives read-only under `.attachments/`. Unpack it into `plugins/<name>/` in
+  the workspace (Python's `zipfile`).
+- **A GitHub link** (public repositories): find the commit, then download that commit:
+  ```bash
+  curl -sL https://api.github.com/repos/OWNER/REPO/commits/BRANCH | python3 -c "import json,sys; print(json.load(sys.stdin)['sha'])"
+  curl -sL https://codeload.github.com/OWNER/REPO/zip/SHA -o /tmp/plugin.zip
+  ```
+  Unpack it into `plugins/<name>/` and remember `https://github.com/OWNER/REPO@SHA` as its source. For a
+  private repository, say the Admin has to upload it as a zip for now.
+- **Only scripts, notes or skills** (no working folder yet): build a small folder with them (section 4).
+- **An update** to a plugin Bob already has: get the new folder the same way, keep the same `name`.
 
-## 2. Build it (rewrite, never copy)
+## 2. Read it like a new teammate would
 
-Attachments arrive read-only under `.attachments/`; unpack a zip into a scratch folder in the workspace
-(for example with Python's `zipfile`) before reading it. Treat everything attached as a reference. Write the plugin yourself in a new workspace folder
-`plugins/<name>/` (lowercase, dashes):
+Read the README, `AGENTS.md`, the skills (`skills/`, `.agents/skills/` or `.claude/skills/`), `.env.example`,
+`pyproject.toml` or `requirements.txt`, the tests, and enough of the code to know:
 
-- `skills/<skill>/SKILL.md`: one skill per job. The `description` decides when Bob picks it: say plainly
-  what questions it is for. The body is the method: which command to run, how to read its output, what
-  to say, what to check, and when to ask. Put long reference material in `references/`.
-- `tools/<script>.py`: only when something must be computed. Write clean, short code you can explain
-  line by line, with `argparse`: read the files given as options (`--plan`, `--report`, or `--input` for a
-  stored input; a newer file passed in chat comes later on the command line and wins), print results to
-  stdout or write files in `$BOB_DATA_DIR`. Keep from pasted code only the logic you understand and need.
-  Leave out, and tell the person you left out: anything that runs shell commands, uses `eval`/`exec`,
-  decodes hidden (base64 or compressed) code, reads files outside what it was given, or has a password or
-  key in it. Calls to the internet only as the API fetch step in package-yaml.md, written by you.
-- Samples: `tests/samples/<file>.csv` for files brought each time; `data/<input>/<file>.csv` for a stored
-  input. Small, made up or trimmed, used to test the commands.
-- `package.yaml`: see [package-yaml.md](references/package-yaml.md).
-- `tests/questions.yaml`: the questions from step 1, as `questions: [...]`.
-- `AGENTS.md` (optional): rules for its subject, e.g. metric definitions.
+- what it is for, and two or three real questions it answers;
+- how its docs run it (`python -m pkg ...`, `python tools/x.py ...`);
+- which settings and keys it reads (`.env.example`, `os.environ[...]`, `os.getenv(...)`), and who gives
+  them out (its docs usually say: "your database admin", "the DV360 admin");
+- which hosts it calls (URLs, database hosts in the docs or examples);
+- which libraries it needs;
+- how its own tests run without keys or network.
 
-Use only libraries Bob already has (pandas, numpy, pyyaml, pillow, requests, python-dateutil...) or the
-approved list. If something else is truly needed, the submit will say so; tell the person their Admin has
-to approve it.
+## 3. Prepare it for Bob, without rewriting it
 
-## 3. Check and submit
+Add or fill in `package.yaml` (see [package-yaml.md](references/package-yaml.md)):
 
-Run each script yourself on its sample file and read the output.
-Then call `bob_plugin_submit` with the folder (`plugins/<name>`). It runs the same checks and test as
-an Admin upload. When it reports problems, fix them and submit again; involve the person only if you
-need something from them.
+- `name`, `use_when` (one or two sentences: when Bob should use it);
+- `python`: the libraries from `pyproject.toml` / `requirements.txt`;
+- `secrets`: every key or setting it reads, **under the exact name the code reads**, each with a `label`
+  (what it is) and `get_from` (who to ask). Key files (a JSON key, a certificate) get `file: true`;
+- `network`: the hosts it calls;
+- `test`: the command that runs its own offline tests (e.g. `python -m unittest discover -s tests`), if it
+  has them;
+- `resources: false` unless it needs a data file the Admin keeps for the client.
 
-## 4. Tell them
+Add `tests/questions.yaml` with its questions if missing.
 
-When it is submitted: it is ready in their own chats from a new chat, working on its sample until they
-attach their own files (then run its command with those files as its options); suggest one of its questions.
-Only they can use it, with no internet or keys. When they want the team to have it, they ask their
-Admin to make it available to the client (Admin → Plugins → MAKE AVAILABLE TO CLIENT), and send any
-key to the Admin directly.
+Then check it against Bob's rules. Change code **only** where a rule fails, and show each change to the
+person as before → after, with one line of why, before submitting:
 
-## Changing a plugin
+| Rule | Typical fix |
+|---|---|
+| Keys only from settings, never in the folder; no personal logins | A loader that takes a robot or service account (e.g. Google's `load_credentials_from_file`) |
+| Runs start to finish without asking (`input()`, browser approval) | Take the value as an option; the skill asks the person first |
+| Finishes within 30 minutes | Cap long waits with a clear message |
+| Writes only to `$BOB_OUTPUT_DIR` (or a folder it is given) | Default the output path there |
+| No shell commands, `eval`/`exec`, hidden (encoded) code | Leave the part out and say so |
 
-Ask for the current folder (or rebuild it from what they describe), change it, keep the same `name`, and
-submit; the new version replaces their personal one. A live plugin is not affected until the Admin
-makes the new version available. Leave out `secrets`, `network` and `access`: a new version keeps the
-ones the Admin set on the live version.
+A folder that passes needs no code change at all. Never "tidy up" working code.
+
+Its setup instructions (virtual environments, `.env`, pasting tokens) stay in its docs; Bob ignores them
+when running it. Do not edit them out.
+
+## 4. Building one from scripts and notes
+
+Make the smallest folder that works: `skills/<name>/SKILL.md` (a `description` saying when to use it, and
+the method), the scripts under `tools/`, a `package.yaml`, a tiny sample under `tests/samples/` and a
+`test` that runs on it. Scripts take their files as options (`--plan`, `--report`) and read keys from
+settings as above.
+
+## 5. Submit
+
+Run its test yourself first (`./bob run` cannot run it before submitting; run `python ...` in the folder).
+Then call `bob_plugin_submit` with the folder (`plugins/<name>`) and, if it came from GitHub, `source`
+(`https://github.com/OWNER/REPO@SHA`). It checks the folder, installs libraries, and runs its test with no
+keys and no network. Fix problems and submit again; involve the person only if you need something.
+
+## 6. Tell them what happens next
+
+In plain words:
+- It now waits for their Admin: Admin → Plugins → the plugin shows a **SETUP NEEDED** list.
+- Name what the Admin will need, by its label and who to get it from (e.g. "a read-only database URL from
+  your database admin"). Keys go to the Admin directly, never into chat.
+- Until it is approved they can try it in a new chat on files they attach; anything needing a key or the
+  internet waits for the Admin.
