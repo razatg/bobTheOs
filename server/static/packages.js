@@ -91,8 +91,9 @@
 
   async function refresh() {
     const packages = await call('/api/admin/packages');
-    // One row per plugin: what to review is the newest copy (an update waiting, or the live one).
-    const rows = [...new Map(packages.map((p) => [p.name, p])).values()];
+    // One row per plugin: what to review is the newest copy (an update waiting, or the live one). The list
+    // comes newest first for each name.
+    const rows = packages.filter((p, i) => packages.findIndex((q) => q.name === p.name) === i);
     const waiting = (p) => p.status !== 'live' && packages.some((q) => q.name === p.name && q.status === 'live');
     const todo = (p) => (p.setup || []).filter((x) => !x.done).length;
     $('#pkg-list').innerHTML = rows.map((p) => `<button data-pkg="${esc(p.id)}">${esc(p.name)} <span class="pill ${esc(p.status)}">${esc(waiting(p) ? 'update waiting' : p.status)}</span>${p.origin === 'built-in' ? ' <span class="pill">built-in</span>' : ''}${todo(p) ? ` <span class="pill warning">${todo(p)} to do</span>` : ''}</button>`).join('');

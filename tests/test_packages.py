@@ -727,6 +727,8 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertTrue(v2["review"].startswith("**What it does:** counts funnel rows."))
         self.assertEqual((v2["changes"]["changed"], "tests/samples/report.csv" in v2["changes"]["added"]),
                          (["package.yaml"], True))
+        # Ana has no data for the live v1, so her chats have the waiting v2 (on its sample, no keys). Someone with
+        # the live plugin in their chat keeps it, with its keys, until the update is approved.
         ana = self._login("ana@example.com", "ana-password-1")
         call = self._chat(ana, "How many stages?")
         out = io.StringIO()
@@ -738,6 +740,17 @@ class GatewayPackageTests(unittest.TestCase):
                 self.assertEqual(cli.run_package_command(argparse.Namespace(
                     package_name="funnel", package_command="rows", list=False, args=extra)), 0)
         self.assertEqual(out.getvalue().split(), ["1", "rows", "3", "rows"])   # its sample, then the chat file
+        from server import app as server_app
+        from server.package_chat import _add_personal
+        from kernel.runtime.workspace import ScopePackage
+        live = ScopePackage("funnel", "Funnel report questions.", Path("live"), False, ())
+        packages, uploaded = [live], {}
+        _add_personal(self.app.state.store, users["ana@example.com"], client_id, server_app.STATE_ROOT,
+                      packages, uploaded)
+        self.assertEqual((packages, uploaded), ([live], {}))
+        h = self._login("admin", "a-secure-password")
+        copies = self.client.get("/api/admin/packages", headers=h).json()
+        self.assertEqual([p["version"] for p in copies if p["name"] == "funnel"], [done["version"], 1])   # newest first
 
         # Approving the update replaces the live plugin: one plugin per name.
         h = self._login("admin", "a-secure-password")

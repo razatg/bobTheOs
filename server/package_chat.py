@@ -75,9 +75,9 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
     builtin = {b.manifest().name: b for b in builtin_packages(app_root / "packages")}
     focus = row.get("resource_id")
     packages, uploaded, permissions = _packages(store, user, by_package, builtin, focus, state_root)
+    _add_resourceless(store, row["client_instance_id"], user, builtin, state_root, packages, uploaded)
     if user:
         _add_personal(store, user["id"], row["client_instance_id"], state_root, packages, uploaded)
-    _add_resourceless(store, row["client_instance_id"], user, builtin, state_root, packages, uploaded)
     if not packages and GOOGLE in builtin:
         packages.append(_engineered(builtin[GOOGLE], ()))  # nothing to open yet: setup and help still work
     in_scope = [r for package in packages if package.needs_resources for r in by_package.get(package.name, [])]
@@ -132,11 +132,13 @@ def _plugin(manifest, package_dir: Path, scoped: tuple[ScopeResource, ...]) -> S
 def _add_personal(store, user_id: str, client: str, state_root: Path, packages: list[ScopePackage],
                   uploaded: dict[str, dict[str, object]]) -> None:
     """The user's own plugins (built with Plugin Builder, not yet shared): only in their chats, with no
-    resources, no network and no secrets. A personal version of a live plugin replaces it for its author."""
+    resources, no network and no secrets. An update to a plugin already in this chat waits for the Admin: until
+    it is approved its author keeps the live one, with its keys and sites."""
     registry = PackageRegistry(store, state_root / "packages")
     for record in registry.personal(user_id, client):
+        if any(package.name == record.name for package in packages):
+            continue
         manifest = record.manifest()
-        packages[:] = [package for package in packages if package.name != record.name]
         packages.append(replace(_plugin(manifest, registry.package_dir(record.id), ()), needs_resources=False,
                                 personal=True))
         folder = state_root / "plugins" / client / "personal" / user_id / record.name
