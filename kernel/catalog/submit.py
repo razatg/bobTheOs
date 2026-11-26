@@ -74,13 +74,10 @@ def _submit(registry: PackageRegistry, source: Path, user: str, client: str, own
             return _problems([str(exc)])
     if origin:
         registry.set_source(record.id, origin)
-    if record.name in {package.manifest().name for package in builtin_packages(APP_PACKAGES)}:
+    refused = _refusal(registry, record)
+    if refused:
         registry.discard(record.id)
-        return _problems([f"'{record.name}' is the name of a plugin that ships with Bob; choose another name"])
-    errors = [finding.message for finding in registry.findings(record) if finding.level == "error"]
-    if errors:
-        registry.discard(record.id)
-        return _problems(errors)
+        return _problems(refused)
     waiting = unapproved_libraries(record.manifest().python, allowed_libraries(registry.approved_libraries()))
     if waiting:
         return _awaiting_libraries(registry, record, user, client, waiting)
@@ -99,6 +96,13 @@ def _submit(registry: PackageRegistry, source: Path, user: str, client: str, own
             "note": ("It is ready in this user's own chats (start a new chat to use it). Only they can use it, with no "
                      "internet or keys, until their Admin makes it available to the client. Tell them that plainly, "
                      "suggest one of its questions to try, and do not mention folders or versions.")}
+
+
+def _refusal(registry: PackageRegistry, record) -> list[str]:
+    """Problems that stop a submission before its test: a built-in's name, or errors in the checks."""
+    if record.name in {package.manifest().name for package in builtin_packages(APP_PACKAGES)}:
+        return [f"'{record.name}' is the name of a plugin that ships with Bob; choose another name"]
+    return [finding.message for finding in registry.findings(record) if finding.level == "error"]
 
 
 def _awaiting_libraries(registry: PackageRegistry, record, user: str, client: str, waiting: list[str]
