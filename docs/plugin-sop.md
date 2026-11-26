@@ -23,8 +23,8 @@ and the script fetches the report and recommends CPM changes.
 
 In Bob, three things are different:
 - **Many people use it,** so it can't use *your* login.
-- **It runs in a locked room.** It sees only its own files and the files it's given, and reaches only the
-  websites it's allowed.
+- **It runs in a locked room.** It sees only its own files and the files it's given, and has no internet
+  unless its label lists the websites it talks to.
 - **Bob needs a label,** so it knows what the plugin is for and what it needs.
 
 Getting it ready means a short list of changes, and usually no change to how it works.
@@ -132,7 +132,8 @@ Give this list to Claude if you prepare the folder on your laptop.
    (`$BOB_OUTPUT_DIR`), never into its own folder.
 4. **No keys in the folder, ever.** It reads keys from settings named on its label: `NAME` for a plain key, or
    `NAME_FILE` for a key file. Use robot accounts, never a personal login.
-5. **List the websites it talks to.** Everything else is blocked.
+5. **List the websites it talks to.** A plugin that lists none has no internet. (Today a plugin that lists
+   any gets the internet in general; the list is what the Admin reviews.)
 6. **Finish within 30 minutes.**
 7. **List the add-ons** (Python libraries) it uses. Unusual ones need the Admin's OK.
 8. **Include a tiny sample and 2–3 test questions,** so Bob can test it without real data or keys.
