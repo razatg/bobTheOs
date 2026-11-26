@@ -118,11 +118,11 @@
         ${builtIn ? '' : `<h4>FILES</h4><div class="pkg-row" style="align-items:start"><div><strong>Kept</strong>${list(p.files.kept)}</div><div><strong>Ignored</strong>${list(p.files.ignored)}</div><div><strong>Data offered as inputs</strong>${list(p.files.inputs)}</div></div>`}
         <h4>COMMANDS</h4>${s ? list(Object.entries(s.commands).map(([k, v]) => `${k}: ${v}`)) : ''}
         <h4>LIBRARIES</h4><p>${esc(libraries || 'None')}</p>
-        ${builtIn ? '' : `<h4>TEST INPUTS</h4><table><tr><th>Input</th><th>Description</th><th>Test file</th><th>Replace</th></tr>${inputs}</table>`}
+        ${builtIn || !inputs ? '' : `<h4>TEST INPUTS</h4><table><tr><th>Input</th><th>Description</th><th>Test file</th><th>Replace</th></tr>${inputs}</table>`}
         <h4>PACKAGE.YAML</h4><textarea id="pkg-manifest" ${editable ? '' : 'readonly'}>${esc(p.manifest_yaml)}</textarea>
         <h4>TEST QUESTIONS (one per line; ask them in chat once live)</h4><textarea id="pkg-questions" class="short" ${editable ? '' : 'readonly'}>${esc(p.questions.join('\n'))}</textarea>
         <div class="pkg-row">${editable ? '<button id="pkg-save">SAVE</button>' : ''}
-          ${p.can_test ? '<button id="pkg-test">RUN TEST</button>' : ''}
+          ${builtIn || p.status === 'live' ? '' : p.can_test ? '<button id="pkg-test">RUN TEST</button>' : '<button disabled title="Fix the errors under CHECKS first">RUN TEST</button><span class="admin-note">Fix the errors under CHECKS, then SAVE, to run it.</span>'}
           ${p.status === 'tested' && !p.personal ? '<button id="pkg-publish">GO LIVE</button>' : ''}
           ${p.personal && ['personal', 'tested'].includes(p.status) ? '<button id="pkg-share">APPROVE FOR CLIENT</button>' : ''}
           ${builtIn ? '' : '<button id="pkg-delete" class="danger">DELETE PLUGIN</button>'}</div>

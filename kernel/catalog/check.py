@@ -13,8 +13,11 @@ from kernel.catalog.manifest import PackageManifest, command_placeholders
 
 SHELL_CHARACTERS = set(";|&`$<>")
 TEXT_SUFFIXES = {".md", ".py", ".yaml", ".yml", ".json", ".txt", ".toml", ".cfg", ".ini", ".sh", ""}
+# scheme://user:password@host, with a real-looking password (not a <placeholder>)
+CREDENTIAL_URL = re.compile(r"\b[a-z][a-z0-9+.\-]*://[^\s/:@'\"<>]+:[^\s/@'\"<>]{6,}@", re.IGNORECASE)
 SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    CREDENTIAL_URL,
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\b1//0[0-9A-Za-z_\-]{20,}"),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),
