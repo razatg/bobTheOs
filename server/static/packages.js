@@ -138,7 +138,11 @@
       return;
     }
     const base = `/api/admin/packages/${p.id}`;
-    $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved.', () => call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } })));
+    // Saving runs its check straight away when the label has no errors, so the next step is approving it.
+    $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved. Its check result is below.', async () => {
+      const saved = await call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } });
+      if (saved.can_test) { status('Saved. Installing libraries and running its check…'); await call(`${base}/test`, { method: 'POST' }); }
+    }));
     $('#pkg-test') && ($('#pkg-test').onclick = () => { status('Installing libraries and running every command on the test inputs…'); act('Test finished.', () => call(`${base}/test`, { method: 'POST' })); });
     $('#pkg-share') && ($('#pkg-share').onclick = () => act('Approved: it is switched on for that client. Enter any keys on the client\'s PLUGINS tab.', () => call(`${base}/share`, { method: 'POST' })));
     $('#pkg-delete') && ($('#pkg-delete').onclick = async () => {
@@ -169,7 +173,7 @@
         <h3>${esc(p.name)} <span class="pill">${esc(p.origin)}</span></h3>
         ${p.status === 'live' ? `<label><input type="checkbox" data-enable="${esc(p.name)}" ${p.enabled ? 'checked' : ''}> USE FOR THIS CLIENT</label>` : `<span class="pill ${esc(p.status)}">${esc(p.status)}</span>`}</div>
         <p class="admin-note">${esc(p.use_when)}</p>
-        <div data-client-setup="${esc(p.name)}">${p.status !== 'live' ? `<p class="warning">Not live yet. Open PLUGINS → ${esc(p.name)}, ${p.status === 'tested' ? 'click GO LIVE' : 'fix any errors and run the test, then click GO LIVE'}; then switch it on here.</p>` : p.enabled ? '' : '<p class="admin-note">Switched off. Switch it on to set it up for this client.</p>'}</div></section>`).join('')
+        <div data-client-setup="${esc(p.name)}">${p.status !== 'live' ? `<p class="warning">Not approved yet. Open PLUGINS → ${esc(p.name)} and work through SETUP NEEDED: its check must pass, then approve it there. It is then switched on here, and you enter its keys on this tab.</p>` : p.enabled ? '' : '<p class="admin-note">Switched off. Switch it on to set it up for this client.</p>'}</div></section>`).join('')
       : '<p class="admin-note">No live plugins yet. Upload or put one live on the PLUGINS screen.</p>');
     const again = () => renderClientPackages(container, clientId);
     container.querySelectorAll('[data-enable]').forEach((box) => {
