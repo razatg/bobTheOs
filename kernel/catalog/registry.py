@@ -139,6 +139,25 @@ class PackageRegistry:
         return {"added": sorted(set(new) - set(old)), "removed": sorted(set(old) - set(new)),
                 "changed": sorted(name for name in set(new) & set(old) if new[name] != old[name])}
 
+    def export(self, package_id: str) -> bytes:
+        """The plugin as a zip, as Bob runs it: its folder with the current package.yaml, and its sample data
+        under data/<input>/. Never keys: those are entered per client and kept apart."""
+        import io
+        import zipfile
+
+        record = self.get(package_id)
+        folder, sample = self.package_dir(package_id), self.sample_resource(package_id).inputs
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as bundle:
+            for path in sorted(folder.rglob("*")):
+                if path.is_file() and not path.is_symlink() and path.name != "package.yaml":
+                    bundle.write(path, f"{record.name}/{path.relative_to(folder).as_posix()}")
+            bundle.writestr(f"{record.name}/package.yaml", record.manifest_yaml)
+            for path in sorted(sample.rglob("*")) if sample.is_dir() else []:
+                if path.is_file() and not path.is_symlink():
+                    bundle.write(path, f"{record.name}/data/{path.relative_to(sample).as_posix()}")
+        return buffer.getvalue()
+
     def set_source(self, package_id: str, source: str) -> None:
         """Where the plugin's folder came from (a repository and commit), shown to the Admin."""
         files = {**self.get(package_id).files, "source": " ".join(source.split())[:300]}

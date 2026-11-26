@@ -37,7 +37,7 @@
     .pkg-area .error{color:var(--red,#ff6b6b)} .pkg-area .warning{color:#f0c674}
     .pkg-area textarea{width:100%;min-height:220px;font-family:inherit;background:var(--bg,#000);color:inherit;border:1px solid var(--line)}
     .pkg-area textarea.short{min-height:110px}
-    .pkg-area pre.pkg-review{max-height:none;font-size:13px} .pkg-area pre{white-space:pre-wrap;max-height:220px;overflow:auto;border:1px solid var(--line);padding:8px;font-size:12px}
+    .pkg-area .pkg-export{border:1px solid var(--line);padding:6px 12px;color:inherit;text-decoration:none} .pkg-area pre.pkg-review{max-height:none;font-size:13px} .pkg-area pre{white-space:pre-wrap;max-height:220px;overflow:auto;border:1px solid var(--line);padding:8px;font-size:12px}
     .pkg-area table{border-collapse:collapse;width:100%} .pkg-area td,.pkg-area th{border-bottom:1px solid var(--line);padding:6px;text-align:left;vertical-align:top}
   </style>`;
 
@@ -134,6 +134,7 @@
           ${builtIn || p.status === 'live' ? '' : p.can_test ? '<button id="pkg-test">RUN TEST</button>' : '<button disabled title="Fix the errors under CHECKS first">RUN TEST</button><span class="admin-note">Fix the errors under CHECKS, then SAVE, to run it.</span>'}
           ${p.status === 'tested' && !p.personal ? '<button id="pkg-publish">GO LIVE</button>' : ''}
           ${p.personal && ['personal', 'tested'].includes(p.status) ? '<button id="pkg-share">APPROVE FOR CLIENT</button>' : ''}
+          ${builtIn ? '' : `<a class="pkg-export" href="/api/admin/packages/${esc(p.id)}/export" download="${esc(p.name)}.zip">EXPORT ZIP</a>`}
           ${builtIn ? '' : '<button id="pkg-delete" class="danger">DELETE PLUGIN</button>'}</div>
         ${p.personal ? `<p class="admin-note">From ${esc(p.personal.author)} for ${esc(p.personal.client)}: ${esc(p.personal.summary)}. ${p.status === 'personal' ? 'Until you approve it, only they can use it, with no internet or keys. ' : ''}Approving it makes it live, replaces any earlier copy and switches it on for that client.</p>` : ''}
         ${builtIn ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>

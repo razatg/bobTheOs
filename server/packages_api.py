@@ -10,7 +10,7 @@ import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
@@ -347,6 +347,19 @@ async def delete_package(package_id: str, request: Request):
         shutil.rmtree(folder, ignore_errors=True)
     registry(request).delete_name(name)
     return {"deleted": name, **gone}
+
+
+@router.get("/api/admin/packages/{package_id}/export")
+async def export_package(package_id: str, request: Request):
+    """Download a plugin as a zip: its folder, current package.yaml and sample data, never its keys."""
+    await admin_only(request)
+    if package_id.startswith("builtin:"):
+        raise HTTPException(400, "plugins that ship with Bob are in Bob's code; they are not exported here")
+    reg = registry(request)
+    record = _lifecycle(lambda: reg.get(package_id))
+    data = await run_in_threadpool(reg.export, package_id)
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{record.name}.zip"'})
 
 
 def _deletable(request: Request, package_id: str) -> str:

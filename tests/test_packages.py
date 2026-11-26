@@ -748,6 +748,13 @@ class GatewayPackageTests(unittest.TestCase):
         self.client.put(f"{base}/packages/funnel/connection", headers=h, json={"secrets": {"api_key": "k-1"}})
 
         # Deleting it removes it everywhere, after showing what goes.
+        exported = self.client.get(f"/api/admin/packages/{v2['id']}/export", headers=h)
+        self.assertEqual(exported.headers["content-type"], "application/zip")
+        with zipfile.ZipFile(io.BytesIO(exported.content)) as bundle:
+            names = set(bundle.namelist())
+            self.assertIn("funnel/tools/rows.py", names)
+            self.assertIn("secrets:", bundle.read("funnel/package.yaml").decode())   # the label as Bob runs it
+            self.assertNotIn("k-1", "".join(bundle.read(n).decode(errors="ignore") for n in names))   # never keys
         ref = json.loads(self.app.state.store.one("SELECT secrets_json FROM connections WHERE package_name='funnel'")[0])["api_key"]
         preview = self.client.get(f"/api/admin/packages/{v2['id']}/delete", headers=h).json()
         self.assertEqual((preview["copies"], preview["connected_clients"]), (1, 1))
