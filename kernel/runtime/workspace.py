@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from kernel.catalog.draft import read_frontmatter
+from kernel.catalog.upload import skills_root
 from kernel.handoff import HANDOFF_TYPES
 
 KERNEL_RULES = Path(__file__).with_name("kernel_agents.md")
@@ -124,7 +125,7 @@ def skill_index(skills_root: Path) -> str:
 
 
 def _copy_skills(workspace: Path, packages: list[ScopePackage], kernel_skills: Path) -> None:
-    sources = [(kernel_skills, frozenset())] + [(p.package_dir / "skills", p.skip_skills) for p in packages]
+    sources = [(kernel_skills, frozenset())] + [(skills_root(p.package_dir), p.skip_skills) for p in packages]
     for relative in HARNESS_SKILL_DIRS:
         target = workspace / relative
         _remove(target)

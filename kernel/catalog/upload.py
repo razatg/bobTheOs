@@ -1,4 +1,10 @@
-"""Unpack an uploaded package zip into the contract layout, ignoring what a package does not need."""
+"""Unpack an uploaded plugin zip as it is, leaving out what never belongs in one.
+
+A plugin is the folder that works on its author's machine: everything is kept except local leftovers
+(virtual environments, caches, version control, editor and OS files) and local settings files (`.env`:
+in Bob the Admin enters settings, and `.env.example` names them). Files under `data/<input>/` are offered
+as sample inputs, as before.
+"""
 
 from __future__ import annotations
 
@@ -11,9 +17,11 @@ from pathlib import Path, PurePosixPath
 MAX_ENTRIES = 100_000          # everything in the zip, including folders we ignore
 MAX_FILES = 2_000              # files we keep or offer as inputs
 MAX_TOTAL_BYTES = 300 * 1024 * 1024
-IGNORED_SEGMENTS = {"__MACOSX", ".venv", "venv", "__pycache__", ".git", "node_modules", ".pytest_cache"}
-KEPT_TOP_FILES = {"package.yaml", "AGENTS.md", "README.md"}
-KEPT_DIRS = {"skills", "tools", "tests", "knowledge"}
+IGNORED_SEGMENTS = {"__MACOSX", ".venv", "venv", "env", "__pycache__", ".git", "node_modules", ".pytest_cache",
+                    ".mypy_cache", ".ruff_cache", ".tox", ".idea", ".vscode", "dist", "build", ".ipynb_checkpoints"}
+SKILL_ROOTS = ("skills", ".agents/skills", ".claude/skills")
+KEPT_DIRS = {"skills", "tools", "tests", "knowledge"}   # folders that never hold sample data
+LOCAL_SETTINGS = "local settings files (.env): your Admin enters settings in Bob"
 DATA_SUFFIXES = {".csv", ".tsv", ".json", ".xlsx", ".xls", ".parquet", ".txt"}
 OUTPUT_DATA_DIRS = {"processed", "output", "outputs", "cache", "tmp"}
 
@@ -77,23 +85,33 @@ def classify(path: PurePosixPath) -> tuple[str, PurePosixPath]:
     """Return ("keep" | "input" | "ignore", destination path) for one archive file."""
     parts = path.parts
     name = parts[-1]
-    if _always_ignored(parts):
+    if _always_ignored(parts) or _local_settings(name) or parts[0] == "wiki":
         return "ignore", path
-    if len(parts) == 1:
-        return ("keep", path) if name in KEPT_TOP_FILES else ("ignore", path)
-    if parts[0] == ".agents" and len(parts) > 2 and parts[1] == "skills":
-        return "keep", PurePosixPath("skills", *parts[2:])
-    if parts[0] in KEPT_DIRS:
-        return "keep", path
     if parts[0] == "data" and len(parts) > 2 and parts[1].lower() not in OUTPUT_DATA_DIRS:
         if PurePosixPath(name).suffix.lower() in DATA_SUFFIXES:
             return "input", PurePosixPath(*parts[1:])
-    return "ignore", path
+        return "ignore", path
+    if parts[0] == "data":
+        return "ignore", path
+    return "keep", path
+
+
+def skills_root(package_dir: Path) -> Path:
+    """Where a plugin keeps its skills: `skills/`, or `.agents/skills/` / `.claude/skills/` as coding agents do."""
+    for root in SKILL_ROOTS:
+        if (package_dir / root).is_dir():
+            return package_dir / root
+    return package_dir / SKILL_ROOTS[0]
+
+
+def _local_settings(name: str) -> bool:
+    return name == ".env" or (name.startswith(".env.") and name != ".env.example")
 
 
 def _always_ignored(parts: tuple[str, ...]) -> bool:
     name = parts[-1]
-    return any(part in IGNORED_SEGMENTS for part in parts) or name == ".DS_Store" or name.startswith(("._", ".tmp"))
+    return (any(part in IGNORED_SEGMENTS or part.endswith(".egg-info") for part in parts) or name == ".DS_Store"
+            or name.startswith(("._", ".tmp")) or name.endswith((".pyc", ".pyo")))
 
 
 def _safe_entries(bundle: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
@@ -127,7 +145,7 @@ def _common_root(entries: list[zipfile.ZipInfo]) -> tuple[str, ...]:
     if len(roots) != 1:
         return ()
     root = next(iter(roots))
-    if root in KEPT_DIRS or root in {".agents", "data", "wiki"}:
+    if root in KEPT_DIRS or root in {".agents", ".claude", "data", "wiki"}:
         return ()
     nested = all(
         len(PurePosixPath(info.filename).parts) > 1
@@ -143,6 +161,9 @@ def _collapse(paths: list[str]) -> list[str]:
     for path in paths:
         if path == MACOS_METADATA:
             collapsed.add(path)
+            continue
+        if _local_settings(PurePosixPath(path).name):
+            collapsed.add(LOCAL_SETTINGS)
             continue
         parts = PurePosixPath(path).parts
         marker = next((i for i, part in enumerate(parts) if part in IGNORED_SEGMENTS), None)

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from kernel.catalog.draft import read_frontmatter
+from kernel.catalog.upload import skills_root
 from kernel.catalog.manifest import PackageManifest, command_placeholders
 
 SHELL_CHARACTERS = set(";|&`$<>")
@@ -22,7 +23,6 @@ SECRET_PATTERNS = (
                r"(['\"][A-Za-z0-9_\-/+.]{12,}['\"]|(?=[A-Za-z0-9_\-/+.]*[0-9])(?=[A-Za-z0-9_\-/+.]*[a-z])[A-Za-z0-9_\-/+.]{16,})",
                re.IGNORECASE),
 )
-SCRIPT_MENTION = re.compile(r"\btools/[\w\-]+\.py\b")
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,6 @@ def check_package(package_dir: Path, manifest: PackageManifest, *, uploaded: boo
     findings += _check_commands(package_dir, manifest, None if uploaded else cli_commands)
     findings += _check_skills(package_dir)
     findings += _check_unused_inputs(manifest)
-    findings += _check_mentions(package_dir, manifest)
     findings += _check_secrets(package_dir)
     findings += _check_reach(manifest)
     return findings
@@ -111,9 +110,9 @@ def _check_commands(package_dir: Path, manifest: PackageManifest, cli_commands: 
 
 
 def _check_skills(package_dir: Path) -> list[Finding]:
-    skills = sorted((package_dir / "skills").glob("*/SKILL.md"))
+    skills = sorted(skills_root(package_dir).glob("*/SKILL.md"))
     if not skills:
-        return [Finding("error", "A package needs at least one skill: skills/<name>/SKILL.md")]
+        return [Finding("error", "A plugin needs at least one skill: skills/<name>/SKILL.md (or .agents/skills/)")]
     findings = []
     for skill in skills:
         if not read_frontmatter(skill).get("description"):
@@ -127,17 +126,6 @@ def _check_unused_inputs(manifest: PackageManifest) -> list[Finding]:
             if p.startswith("inputs.")}
     return [Finding("warning", f"Input '{name}' is not used by any command") for name in
             sorted(manifest.input_names - used)]
-
-
-def _check_mentions(package_dir: Path, manifest: PackageManifest) -> list[Finding]:
-    declared = {command_script(t) for t in manifest.commands.values()}
-    documents = [package_dir / "AGENTS.md", *sorted((package_dir / "skills").glob("*/SKILL.md"))]
-    mentioned: set[str] = set()
-    for document in documents:
-        if document.exists():
-            mentioned.update(SCRIPT_MENTION.findall(document.read_text(errors="replace")))
-    return [Finding("warning", f"The instructions mention {script}, which is not a command; Bob will not run it")
-            for script in sorted(mentioned - declared)]
 
 
 def _check_secrets(package_dir: Path) -> list[Finding]:

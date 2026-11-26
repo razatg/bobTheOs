@@ -57,9 +57,11 @@ class RunExtras:
     secrets_file: Path | None = None  # read-only: this plugin's secrets for this client
     result_dir: Path | None = None    # writable: result.json for Bob's memory
     network: bool = False             # the manifest declares hosts it calls
+    variables: tuple[tuple[str, str], ...] = ()   # the plugin's keys and settings under the names its code reads
+    secret_dir: Path | None = None    # read-only: key files those variables point at
 
     def environment(self) -> dict[str, str]:
-        env = {}
+        env = dict(self.variables)
         if self.staged:
             env["BOB_INPUT_DIR"] = str(self.staged)
         if self.secrets_file:
@@ -83,8 +85,7 @@ def build_argv(manifest: PackageManifest, command: str, resource: ResourcePaths,
                extra_args: list[str]) -> list[str]:
     template = manifest.commands.get(command)
     if template is None:
-        known = ", ".join(sorted(manifest.commands)) or "none"
-        raise RunError(f"'{command}' is not a command of plugin {manifest.name} (commands: {known})")
+        return _as_written(manifest, command, python, extra_args)
 
     def fill(match) -> str:
         key = match.group(1)
@@ -95,6 +96,18 @@ def build_argv(manifest: PackageManifest, command: str, resource: ResourcePaths,
     parts = shlex.split(template)
     filled = [PLACEHOLDER_PATTERN.sub(fill, part) for part in parts]
     return [python, *filled[1:], *extra_args]
+
+
+def _as_written(manifest: PackageManifest, program: str, python: str, extra_args: list[str]) -> list[str]:
+    """A command as the plugin's own docs write it: `python ...` (the plugin's Python, wherever the docs say
+    python, python3 or .venv/bin/python) or one of the programs it declares (`binaries`)."""
+    if Path(program).name in PYTHON_NAMES:
+        return [python, *extra_args]
+    if program in manifest.binaries and shutil.which(program):
+        return [shutil.which(program), *extra_args]
+    known = ", ".join(sorted(manifest.commands)) or "none"
+    raise RunError(f"'{program}' is not a command of plugin {manifest.name} (commands: {known}); run its scripts "
+                   f"as `python ...`" + (f" or with {', '.join(manifest.binaries)}" if manifest.binaries else ""))
 
 
 def run_command(manifest: PackageManifest, package_dir: Path, resource: ResourcePaths, command: str,
@@ -120,6 +133,7 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
     return result
 
 
+PYTHON_NAMES = {"python", "python3"}
 MEMORY_LIMIT = 8 * 1024 ** 3        # address space; video tools need room
 FILE_LIMIT = 2 * 1024 ** 3          # largest file a run may write
 OPEN_FILES = 1024
@@ -159,6 +173,7 @@ def _minimal_env(resource: ResourcePaths, python: str) -> dict[str, str]:
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONNOUSERSITE": "1",
         "BOB_DATA_DIR": str(resource.data),
+        "BOB_OUTPUT_DIR": str(resource.data),
     }
 
 
@@ -177,7 +192,7 @@ def _bwrap(argv: list[str], package_dir: Path, resource: ResourcePaths, python: 
         args += ["--ro-bind", str(path), str(path)]
     args += ["--ro-bind", str(resource.inputs.resolve()), str(resource.inputs.resolve()),
              "--bind", str(resource.data.resolve()), str(resource.data.resolve())]
-    for path in (extras.staged, extras.secrets_file):
+    for path in (extras.staged, extras.secrets_file, extras.secret_dir):
         if path:
             args += ["--ro-bind", str(path.resolve()), str(path.resolve())]
     if extras.result_dir:

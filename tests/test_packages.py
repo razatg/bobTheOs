@@ -21,7 +21,7 @@ from kernel.catalog.check import check_package, has_errors
 from kernel.catalog.draft import draft_package
 from kernel.catalog.manifest import ManifestError, load_manifest_text, parse_manifest
 from kernel.catalog.registry import SCHEMA as PACKAGE_SCHEMA, LifecycleError, PackageRegistry
-from kernel.catalog.upload import MACOS_METADATA, UploadError, classify, clean_archive
+from kernel.catalog.upload import LOCAL_SETTINGS, MACOS_METADATA, UploadError, classify, clean_archive, skills_root
 from kernel.identity import resources as res
 from kernel.runtime.run import ResourcePaths, RunError, build_argv, run_command
 from kernel.memory import wiki
@@ -88,6 +88,9 @@ def sales_files(prefix: str = "sales/") -> dict[str, str]:
         f"{prefix}data/processed/old.csv": "stale\n",
         f"{prefix}wiki/Index.md": "# old wiki\n",
         f"{prefix}.venv/bin/python": "binary",
+        f"{prefix}.env": "SALES_DB=postgres://real",
+        f"{prefix}.env.example": "SALES_DB=\n",
+        f"{prefix}sales/report.py": "print('a package module')\n",
         f"{prefix}.DS_Store": "x",
         f"__MACOSX/{prefix}._README.md": "x",
     }
@@ -133,14 +136,16 @@ class UploadTests(unittest.TestCase):
 
     def test_keeps_contract_files_offers_raw_data_and_ignores_the_rest(self):
         result = clean_archive(make_zip(self.root / "s.zip", sales_files()), self.root / "pkg", self.root / "in")
-        self.assertEqual(result.kept, ("AGENTS.md", "README.md", "skills/sales-review/SKILL.md",
-                                       "tools/save_notes.py", "tools/summarise.py"))
+        # The folder as it works on its author's machine, skills where coding agents keep them.
+        self.assertEqual(result.kept, (".agents/skills/sales-review/SKILL.md", ".env.example", "AGENTS.md", "README.md",
+                                       "sales/report.py", "tools/save_notes.py", "tools/summarise.py"))
+        self.assertIn(LOCAL_SETTINGS, result.ignored)                 # .env never kept
         self.assertEqual(result.offered_inputs, ("raw/sales.csv",))
         self.assertIn(".venv/", result.ignored)
         self.assertIn("wiki/", result.ignored)
         self.assertIn("data/processed/", result.ignored)
         self.assertIn(MACOS_METADATA, result.ignored)
-        self.assertTrue((self.root / "pkg" / "skills" / "sales-review" / "SKILL.md").exists())
+        self.assertEqual(skills_root(self.root / "pkg"), self.root / "pkg" / ".agents" / "skills")
         self.assertFalse((self.root / "pkg" / "wiki").exists())
 
     def test_rejects_unsafe_paths_and_links_in_kept_files(self):
@@ -163,7 +168,9 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(classify(PurePosixPath("data/raw/a.csv"))[0], "input")
         self.assertEqual(classify(PurePosixPath("data/outputs/a.csv"))[0], "ignore")
         self.assertEqual(classify(PurePosixPath("data/raw/notes.md"))[0], "ignore")
-        self.assertEqual(classify(PurePosixPath("random.py"))[0], "ignore")
+        self.assertEqual(classify(PurePosixPath("random.py"))[0], "keep")
+        self.assertEqual(classify(PurePosixPath(".env.local"))[0], "ignore")
+        self.assertEqual(classify(PurePosixPath("pkg.egg-info/PKG-INFO"))[0], "ignore")
         self.assertEqual(classify(PurePosixPath("tests/questions.yaml"))[0], "keep")
 
 
@@ -192,11 +199,9 @@ class DraftAndCheckTests(unittest.TestCase):
         draft = draft_package(self.pkg, list(self.result.offered_inputs), "s", "ana")
         self.assertEqual(draft.manifest["python"], ["pandas", "pyyaml", "tabulate"])
 
-    def test_clean_package_passes_with_a_warning_for_unmentioned_scripts(self):
+    def test_clean_package_passes(self):
         findings = check_package(self.pkg, parse_manifest(self.draft.manifest), uploaded=True)
         self.assertFalse(has_errors(findings))
-        self.assertIn("The instructions mention tools/save_notes.py, which is not a command; Bob will not run it",
-                      [f.message for f in findings])
 
     def test_uploaded_packages_cannot_write_or_bring_connections(self):
         manifest = parse_manifest({**self.draft.manifest, "writes": "bids", "connection": "google-ads-oauth"})
@@ -221,7 +226,7 @@ class DraftAndCheckTests(unittest.TestCase):
         self.assertEqual(engineered, ["Command 'g' runs ./bob nope, which does not exist"])
 
     def test_skill_description_and_secrets(self):
-        (self.pkg / "skills" / "sales-review" / "SKILL.md").write_text("no frontmatter\n")
+        (self.pkg / ".agents" / "skills" / "sales-review" / "SKILL.md").write_text("no frontmatter\n")
         (self.pkg / "tools" / "config.py").write_text("refresh_token = '1//0abcdefghijklmnopqrstuvwxyz'\n")
         messages = [f.message for f in check_package(self.pkg, parse_manifest(self.draft.manifest), uploaded=True)
                     if f.level == "error"]
@@ -253,7 +258,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(parse_manifest({"name": "notes", "use_when": "x"}).commands, {})
         with self.assertRaises(ManifestError) as caught:
             parse_manifest({"name": "ok", "use_when": "x", "inputs": [{"name": "a"}, {"name": "a"}]})
-        self.assertIn("cannot have inputs or python libraries", str(caught.exception))
+        self.assertIn("cannot have inputs", str(caught.exception))
         self.assertIn("inputs are listed twice: a", str(caught.exception))
 
 
@@ -283,6 +288,24 @@ class LifecycleTests(unittest.TestCase):
             self.registry.save_manifest(record.id, live.manifest_yaml, [])
         second = self.registry.upload(self.archive, "sales", "admin", "admin")
         self.assertEqual(second.version, 2)
+
+    def test_a_folder_that_works_on_a_laptop_is_checked_with_its_own_tests(self):
+        files = {
+            "irf/package.yaml": "name: irf-analyst\nuse_when: IRF questions.\nresources: false\n"
+                                "secrets:\n  IRF_READER_DSN: {label: Read-only database URL, get_from: your database admin}\n"
+                                "test: python -m unittest discover -s tests\n",
+            "irf/.agents/skills/irf/SKILL.md": "---\nname: irf\ndescription: IRF questions.\n---\nRun python -m irfcli.\n",
+            "irf/irfcli/__init__.py": "",
+            "irf/irfcli/__main__.py": "import os\nprint('rows', os.environ.get('IRF_READER_DSN', 'none'))\n",
+            "irf/tests/test_cli.py": "import unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n"
+                                     "        import irfcli\n",
+            "irf/.env": "IRF_READER_DSN=postgres://real-secret\n"}
+        record = self.registry.upload(make_zip(self.root / "irf.zip", files), "irf", "ana", "ana")
+        self.assertFalse((self.registry.package_dir(record.id) / ".env").exists())
+        tested = self.registry.test(record.id)
+        self.assertEqual(tested.status, "tested", tested.test)
+        self.assertEqual(tested.test["results"][0]["command"], "python -m unittest discover -s tests")
+        self.assertIn("Ran 1 test", tested.test["results"][0]["error"])
 
     def test_failing_command_stays_draft_and_untested_cannot_go_live(self):
         record = self.registry.upload(self.archive, "sales", "admin", "admin")

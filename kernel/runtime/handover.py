@@ -57,10 +57,11 @@ def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
     roots = _conversation_roots(env)
     handed: list[dict] = []
     new_args = [_stage_option(item, staged, roots, handed, manifest) for item in args]
-    secrets = None if personal else _secrets_file(manifest, env, run_id)
+    values = {} if personal else _secret_values(manifest, env)
+    secrets, secret_dir, variables = _hand_secrets(manifest, values, env, run_id)
     extras = RunExtras(staged=staged if staged.exists() else None, secrets_file=secrets, result_dir=result_dir,
-                       network=bool(manifest.network) and not personal)
-    cleanup = [path for path in (staged, secrets) if path]
+                       network=bool(manifest.network) and not personal, variables=variables, secret_dir=secret_dir)
+    cleanup = [path for path in (staged, secrets, secret_dir) if path]
     return Handover(new_args, extras, handed, cleanup)
 
 
@@ -142,9 +143,10 @@ def _stage_handoff(path: Path, target: Path) -> dict:
     return doc
 
 
-def _secrets_file(manifest: PackageManifest, env: dict[str, str], run_id: str) -> Path | None:
+def _secret_values(manifest: PackageManifest, env: dict[str, str]) -> dict[str, str]:
+    """This client's values for the plugin's keys and settings, as the Admin entered them; all are needed."""
     if not manifest.secrets:
-        return None
+        return {}
     connections = env.get(ENV_CONNECTIONS, "")
     try:
         values = json.loads(Path(connections).read_text()).get(manifest.name) if connections else None
@@ -152,8 +154,29 @@ def _secrets_file(manifest: PackageManifest, env: dict[str, str], run_id: str) -
         values = None
     if not isinstance(values, dict) or not all(values.get(name) for name in manifest.secrets):
         missing = ", ".join(label for name, label in manifest.secrets.items() if not (values or {}).get(name))
-        raise HandoverError(f"{manifest.name} is not connected for this client (missing: {missing}); ask the Admin")
-    path = Path(connections).parent / f"{manifest.name}-{run_id}.json"
-    path.write_text(json.dumps({name: values[name] for name in manifest.secrets}))
-    path.chmod(0o600)
-    return path
+        raise HandoverError(f"{manifest.name} is not connected for this client (missing: {missing}); ask the Admin "
+                            "to enter it on the plugin's CONNECTION form")
+    return {name: str(values[name]) for name in manifest.secrets}
+
+
+def _hand_secrets(manifest: PackageManifest, values: dict[str, str], env: dict[str, str], run_id: str
+                  ) -> tuple[Path | None, Path | None, tuple[tuple[str, str], ...]]:
+    """Give the run its keys: as variables under the names its code reads (a key file's variable holds the path
+    of a file only this run can read), and all of them in BOB_SECRETS_FILE as JSON."""
+    if not values:
+        return None, None, ()
+    folder = Path(env[ENV_CONNECTIONS]).parent
+    secrets = folder / f"{manifest.name}-{run_id}.json"
+    secrets.write_text(json.dumps(values))
+    secrets.chmod(0o600)
+    files = [name for name in values if name in manifest.secret_files]
+    secret_dir = folder / f"{manifest.name}-{run_id}" if files else None
+    variables = {name: value for name, value in values.items() if name not in files}
+    if secret_dir:
+        secret_dir.mkdir(mode=0o700)
+        for name in files:
+            path = secret_dir / name
+            path.write_text(values[name])
+            path.chmod(0o600)
+            variables[name] = str(path)
+    return secrets, secret_dir, tuple(sorted(variables.items()))

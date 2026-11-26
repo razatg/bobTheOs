@@ -13,11 +13,15 @@ from kernel.handoff import HANDOFF_TYPES
 
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 COMMAND_NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
+# A key or setting is passed to the plugin's runs under this name, as the code reads it (os.environ[NAME]).
+SECRET_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+RESERVED_NAMES = {"PATH", "HOME", "LANG", "PWD", "SHELL", "USER", "TMPDIR"}
+RESERVED_PREFIXES = ("BOB_", "LD_", "PYTHON", "DYLD_")
 PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 ALLOWED_TOP_LEVEL = {
     "name", "version", "owner", "use_when", "writes", "python", "inputs", "commands",
     "connection", "proposals", "requires", "produces", "knowledge",
-    "accepts", "network", "binaries", "secrets", "timeout", "resources", "access",
+    "accepts", "network", "binaries", "secrets", "timeout", "resources", "access", "test",
 }
 HOST_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 DEFAULT_TIMEOUT, LONGEST_TIMEOUT = 300, 1800
@@ -66,10 +70,23 @@ class PackageManifest:
     network: tuple[str, ...] = ()        # hosts it calls; without any, its runs have no network
     binaries: tuple[str, ...] = ()       # programs it needs on the machine (ffmpeg, ...)
     secrets: dict[str, str] = field(default_factory=dict)   # name -> what the Admin enters, per client
+    secret_help: dict[str, str] = field(default_factory=dict)  # name -> where the Admin gets it
+    secret_files: tuple[str, ...] = ()   # names passed as a file path (key files such as service-account JSON)
+    test: str = ""                       # the plugin's own check, e.g. python -m unittest discover -s tests
     timeout: int = DEFAULT_TIMEOUT       # seconds a command may run
     resources: bool = True               # False: needs no client data; everyone in the client may use it once
                                          # it is switched on, and its work lands with what it was made for
     access: str = "everyone"             # with resources: false, "chosen": only people the Admin ticks
+
+    def _secret(self, name: str) -> str | dict[str, object]:
+        if name not in self.secret_help and name not in self.secret_files:
+            return self.secrets[name]
+        spec: dict[str, object] = {"label": self.secrets[name]}
+        if name in self.secret_help:
+            spec["get_from"] = self.secret_help[name]
+        if name in self.secret_files:
+            spec["file"] = True
+        return spec
 
     @property
     def input_names(self) -> set[str]:
@@ -86,21 +103,16 @@ class PackageManifest:
             "inputs": [{"name": i.name, "description": i.description} for i in self.inputs],
             "commands": dict(self.commands),
         }
-        if self.connection:
-            data["connection"] = self.connection
-        if self.proposals:
-            data["proposals"] = list(self.proposals)
-        if self.requires:
-            data["requires"] = list(self.requires)
-        if self.produces:
-            data["produces"] = list(self.produces)
-        if self.knowledge:
-            data["knowledge"] = [{"file": k.file, "kind": k.kind, "title": k.title} for k in self.knowledge]
-        for key in ("accepts", "network", "binaries"):
+        for key in ("connection", "test"):
+            if getattr(self, key):
+                data[key] = getattr(self, key)
+        for key in ("proposals", "requires", "produces", "accepts", "network", "binaries"):
             if getattr(self, key):
                 data[key] = list(getattr(self, key))
+        if self.knowledge:
+            data["knowledge"] = [{"file": k.file, "kind": k.kind, "title": k.title} for k in self.knowledge]
         if self.secrets:
-            data["secrets"] = dict(self.secrets)
+            data["secrets"] = {name: self._secret(name) for name in self.secrets}
         if self.timeout != DEFAULT_TIMEOUT:
             data["timeout"] = self.timeout
         if not self.resources:
@@ -139,7 +151,7 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     use_when = _text(raw, "use_when", problems)
     writes = str(raw.get("writes") or "none").strip()
     inputs = _inputs(raw.get("inputs"), problems)
-    commands = _commands(raw.get("commands"), problems, bool(inputs or raw.get("python")))
+    commands = _commands(raw.get("commands"), problems, bool(inputs))
     _check_placeholders(commands, {i.name for i in inputs}, problems)
     python = _names(raw.get("python"), "python", problems)
     proposals = _names(raw.get("proposals"), "proposals", problems)
@@ -180,19 +192,54 @@ def _sandbox(raw: Mapping[str, Any], problems: list[str]) -> dict[str, Any]:
     if bad_hosts:
         problems.append(f"network must list host names such as api.example.com: {', '.join(bad_hosts)}")
     binaries = _names(raw.get("binaries"), "binaries", problems)
-    secrets = raw.get("secrets") or {}
-    if not isinstance(secrets, Mapping) or not all(isinstance(k, str) and COMMAND_NAME_PATTERN.match(k.replace("_", "-"))
-                                                   and isinstance(v, str) for k, v in secrets.items()):
-        problems.append("secrets must map a name (like api_key) to what the Admin enters")
-        secrets = {}
+    secrets, help_text, files = _secrets(raw.get("secrets"), problems)
+    test = raw.get("test") or ""
+    if not isinstance(test, str):
+        problems.append("test must be the command that checks the plugin, e.g. python -m unittest discover -s tests")
+        test = ""
     timeout = raw.get("timeout", DEFAULT_TIMEOUT)
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= LONGEST_TIMEOUT:
         problems.append(f"timeout must be a number of seconds from 1 to {LONGEST_TIMEOUT}")
         timeout = DEFAULT_TIMEOUT
     wiki = _resources(raw, problems)
     access = _access(raw, wiki, problems)
-    return {"network": network, "binaries": binaries, "secrets": {str(k): str(v).strip() for k, v in secrets.items()},
-            "timeout": timeout, "resources": wiki, "access": access}
+    return {"network": network, "binaries": binaries, "secrets": secrets, "secret_help": help_text,
+            "secret_files": files, "test": " ".join(test.split()), "timeout": timeout, "resources": wiki, "access": access}
+
+
+def _secrets(value: object, problems: list[str]) -> tuple[dict[str, str], dict[str, str], tuple[str, ...]]:
+    """Keys and settings the Admin enters per client, each under the name the code reads: `NAME: label`, or
+    `NAME: {label, get_from, file}` (`get_from`: who to ask; `file`: the code wants a path to a key file)."""
+    value = value or {}
+    if not isinstance(value, Mapping):
+        problems.append("secrets must map each setting name to what the Admin enters")
+        return {}, {}, ()
+    labels: dict[str, str] = {}
+    help_text: dict[str, str] = {}
+    files: list[str] = []
+    for name, spec in value.items():
+        spec = _secret_spec(name, spec, problems)
+        if spec is None:
+            continue
+        labels[name] = " ".join(str(spec["label"]).split())
+        if str(spec.get("get_from") or "").strip():
+            help_text[name] = " ".join(str(spec["get_from"]).split())
+        if spec.get("file") is True or name.upper().endswith("_FILE"):
+            files.append(name)
+    return labels, help_text, tuple(files)
+
+
+def _secret_spec(name: object, spec: object, problems: list[str]) -> Mapping[str, Any] | None:
+    if not isinstance(name, str) or not SECRET_NAME_PATTERN.match(name) or name.upper() in RESERVED_NAMES \
+            or name.upper().startswith(RESERVED_PREFIXES):
+        problems.append(f"secret name '{name}' must be letters, digits and _ (as the code reads it), "
+                        "and not one of Bob's own settings")
+        return None
+    spec = {"label": spec} if isinstance(spec, str) else spec
+    if not isinstance(spec, Mapping) or not str(spec.get("label") or "").strip():
+        problems.append(f"secret '{name}' needs a label: what the Admin enters")
+        return None
+    return spec
 
 
 def _access(raw: Mapping[str, Any], resources: bool, problems: list[str]) -> str:
@@ -287,7 +334,7 @@ def _commands(value: object, problems: list[str], needs_commands: bool = False) 
     """Optional: a plugin made only of skills has none (and then no inputs or libraries, which only commands use)."""
     if value in (None, "", {}):
         if needs_commands:
-            problems.append("a plugin with no commands cannot have inputs or python libraries (nothing would use them)")
+            problems.append("a plugin with no commands cannot have inputs (nothing would use them)")
         return {}
     if not isinstance(value, Mapping):
         problems.append("commands must map each name to the script it runs")

@@ -122,10 +122,10 @@ class HandoverTests(unittest.TestCase):
         wiki.remove(self.state / "wiki")
         self.tmp.cleanup()
 
-    def run_bob(self, *args):
+    def run_bob(self, *args, command="make"):
         out, err = io.StringIO(), io.StringIO()
         with patch.dict(os.environ, self.env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.run_package_command(argparse.Namespace(package_name="maker", package_command="make",
+            code = cli.run_package_command(argparse.Namespace(package_name="maker", package_command=command,
                                                               list=False, args=list(args)))
         return code, out.getvalue(), err.getvalue()
 
@@ -181,6 +181,28 @@ class HandoverTests(unittest.TestCase):
         self.assertIn("wiki/client/creatives/", out)          # made for the brand in general
         code, out, err = self.run_bob("--for", "Demand")
         self.assertIn("wiki/4445556666/creatives/", out)      # made for the account it names
+
+    def test_a_command_as_the_docs_write_it_gets_keys_under_the_codes_own_names(self):
+        home = Path(json.loads(Path(self.env["BOB_PACKAGES_FILE"]).read_text())["maker"]["home"])
+        (home / "manifest.yaml").write_text(MAKER.replace(
+            "secrets: {api_key: Provider key}",
+            "secrets:\n  API_TOKEN: {label: Provider token, get_from: the provider's admin}\n"
+            "  SERVICE_KEY_FILE: Service account JSON"))
+        (home / "package" / "show.py").write_text(
+            "import os, sys\nfrom pathlib import Path\n"
+            "print(sys.argv[1], os.environ['API_TOKEN'][-2:], Path(os.environ['SERVICE_KEY_FILE']).read_text(),\n"
+            "      os.environ['BOB_OUTPUT_DIR'] == os.environ['BOB_DATA_DIR'])\n")
+        Path(self.env[handover.ENV_CONNECTIONS]).write_text(json.dumps(
+            {"maker": {"API_TOKEN": "tok-99", "SERVICE_KEY_FILE": '{"type": "service_account"}'}}))
+        code, out, err = self.run_bob("show.py", "hello", command=".venv/bin/python")   # as a laptop README says
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.split(), ["hello", "99", '{"type":', '"service_account"}', "True"])
+        leftovers = [p.name for p in Path(self.env[handover.ENV_CONNECTIONS]).parent.iterdir() if p.name != "connections.json"]
+        self.assertEqual(leftovers, [])                                   # key files removed after the run
+        code, _out, err = self.run_bob("-c", "print(1)", command="bash")
+        self.assertEqual(code, 2)
+        self.assertIn("'bash' is not a command of plugin maker", err)
+
 
 if __name__ == "__main__":
     unittest.main()

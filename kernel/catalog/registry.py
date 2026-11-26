@@ -7,6 +7,7 @@ Packages are stored as folders on the state volume; their records live in the me
 from __future__ import annotations
 
 import json
+import shlex
 import sqlite3
 import shutil
 import stat
@@ -171,7 +172,8 @@ class PackageRegistry:
         return self.get(record.id)
 
     def test(self, package_id: str) -> PackageRecord:
-        """Install declared libraries, then run every command once on the sample inputs."""
+        """Install declared libraries, then run the plugin's own test (`test:`), or else every command once on
+        the sample inputs. Either way with no keys and no network."""
         record = self.get(package_id)
         if record.status == "live":
             raise LifecycleError("this plugin is already live")
@@ -186,7 +188,12 @@ class PackageRegistry:
             raise LifecycleError(str(exc)) from exc
         _make_read_only(self.package_dir(package_id))
         sample = self.sample_resource(package_id)
-        results = [self._run_sample(manifest, package_id, sample, name, environment.python) for name in manifest.commands]
+        if manifest.test:
+            words = shlex.split(manifest.test)
+            results = [self._run_sample(manifest, package_id, sample, words[0], environment.python, words[1:])]
+        else:
+            results = [self._run_sample(manifest, package_id, sample, name, environment.python)
+                       for name in manifest.commands]
         passed = all(result["exit_code"] == 0 for result in results)
         test = {"passed": passed, "results": results, "at": _now()}
         env = {"python": environment.python, "installed": environment.installed}
@@ -241,13 +248,14 @@ class PackageRegistry:
         return self.get(package_id)
 
     def _run_sample(self, manifest: PackageManifest, package_id: str, sample: ResourcePaths, command: str,
-                    python: str) -> dict[str, object]:
+                    python: str, extra: list[str] | None = None) -> dict[str, object]:
+        label = " ".join([command, *(extra or [])])
         try:
-            result: RunResult = run_command(manifest, self.package_dir(package_id), sample, command,
+            result: RunResult = run_command(manifest, self.package_dir(package_id), sample, command, extra,
                                             python=python, sandbox=self.sandbox)
         except Exception as exc:  # report every failure to the admin rather than stopping the test
-            return {"command": command, "exit_code": 1, "output": "", "error": str(exc)}
-        return {"command": command, "exit_code": result.exit_code, "output": result.stdout[-4000:],
+            return {"command": label, "exit_code": 1, "output": "", "error": str(exc)}
+        return {"command": label, "exit_code": result.exit_code, "output": result.stdout[-4000:],
                 "error": result.stderr[-4000:], "seconds": result.seconds}
 
     def _place_sample_inputs(self, package_id: str, offered: tuple[str, ...], manifest: dict[str, object]) -> None:

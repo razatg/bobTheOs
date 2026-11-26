@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from kernel.catalog.upload import OUTPUT_DATA_DIRS
+from kernel.catalog.upload import OUTPUT_DATA_DIRS, skills_root
 
 IMPORT_TO_PIP = {
     "yaml": "pyyaml", "PIL": "pillow", "sklearn": "scikit-learn", "bs4": "beautifulsoup4",
@@ -71,7 +71,7 @@ def read_frontmatter(path: Path) -> dict[str, str]:
 
 
 def _use_when(package_dir: Path) -> str:
-    for skill in sorted((package_dir / "skills").glob("*/SKILL.md")):
+    for skill in sorted(skills_root(package_dir).glob("*/SKILL.md")):
         description = read_frontmatter(skill).get("description", "")
         if description:
             return description
@@ -225,7 +225,7 @@ def _python_dependencies(package_dir: Path, local: set[str]) -> list[str]:
 
 def _questions(package_dir: Path) -> list[str]:
     questions: list[str] = []
-    for document in [package_dir / "README.md", *sorted((package_dir / "skills").glob("*/SKILL.md"))]:
+    for document in [package_dir / "README.md", *sorted(skills_root(package_dir).glob("*/SKILL.md"))]:
         if not document.exists():
             continue
         for block in re.findall(r"```text\n(.*?)```", document.read_text(errors="replace"), flags=re.S):
