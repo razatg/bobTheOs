@@ -1,6 +1,6 @@
 # Image generation
 
-Run `./bob run creative-studio create-image` with the images to work from, a confirmed brief and a run id.
+Use Bob's `bob_plugin_run` tool (plugin `creative-studio`, command `create-image`) with the images to work from, a confirmed brief and a run id.
 Write each brief to `.bob/creative-briefs/<run-id>-<stage>.json` (the conversation's private state, not
 `wiki/`).
 

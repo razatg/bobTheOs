@@ -73,6 +73,9 @@ def run_package_command(args: argparse.Namespace) -> int:
     try:
         package, resource_name, extra, target = _resolve(args, packages)
         manifest = load_manifest_text(_manifest_path(package).read_text())
+        if manifest.secrets and not package.get("personal") and not os.environ.get(handover.ENV_CONNECTIONS):
+            raise RunError(f"{manifest.name} needs the keys its Admin entered, which only Bob's tools can hand over: "
+                           f"run it with the bob_plugin_run tool (plugin {manifest.name}), not ./bob run in the shell")
         resource = ResourcePaths(Path(package["resources"][resource_name]))
         handed = handover.prepare(manifest, resource, extra, personal=bool(package.get("personal")))
     except (OSError, ManifestError, RunError, handover.HandoverError) as exc:

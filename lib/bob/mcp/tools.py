@@ -8,6 +8,7 @@ BOB_TOOLS = {
     'bob_resolve_dates': None,
     'bob_memory_save': None,
     'bob_plugin_submit': 'plugin-builder',
+    'bob_plugin_run': None,     # any uploaded plugin in the conversation (kernel.runtime.cli)
     'bob_data_catalog': 'google-ads',
     'bob_prepare_data': 'google-ads',
     'bob_analyze': 'google-ads',

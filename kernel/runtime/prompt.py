@@ -14,7 +14,7 @@ def sources_note(packages: list[ScopePackage]) -> str:
     lines = ["Plugins and resources in this conversation (pick by the question; the user need not name one):"]
     for package in packages:
         names = ", ".join(f"{r.name} ({r.permission}{', focus' if r.focus else ''})" for r in package.resources)
-        how = "./bob <command>" if package.engineered else f"./bob run {package.name} <command>"
+        how = "./bob <command>" if package.engineered else f"bob_plugin_run tool, plugin {package.name}"
         lines.append(f"- {package.name} [{how}]: {package.use_when.strip()} Resources: {names}.")
     lines.append("When a question spans plugins, use each that applies, keep their numbers separate and compare "
                  "only at a grain both share; say when sources cannot be joined.")
@@ -28,7 +28,7 @@ def conversation_prompt(prompt: str, packages: list[ScopePackage], *, continuity
         "You are Bob for this client's workspace only. Answer questions about the resources below and their "
         f"data. If the user asks for unrelated general knowledge, reply with {off_scope_sentinel} followed by one "
         "short sentence refusing as out of scope.\n\n"
-        "Follow AGENTS.md. Use the plugins' skills and run uploaded plugins' scripts only through ./bob run. "
+        "Follow AGENTS.md. Use the plugins' skills and run uploaded plugins only with the bob_plugin_run tool. "
         "Every number you report must come from a command you ran. Uploaded plugins can only read data.\n\n"
         + sources_note(packages) + continuity + media_instruction
         + "Return user-facing Markdown directly.\n\n"

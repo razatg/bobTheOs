@@ -74,12 +74,12 @@ def agents_text(packages: list[ScopePackage]) -> str:
     if not packages:
         text += "No plugin resources are available to this user yet. Say so and suggest asking the Admin.\n"
     for package in packages:
-        how = "`./bob <command>`" if package.engineered else f"`./bob run {package.name} <command>`"
+        how = "`./bob <command>`" if package.engineered else f"the `bob_plugin_run` tool, plugin `{package.name}`"
         text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
         if not package.engineered:
             text += (f"Its files are in `{package.package_dir}` (links in its skills are relative to that folder). "
-                     f"Where its docs run `python`, `python3` or `.venv/bin/python`, run `./bob run {package.name} "
-                     "python ...` from any folder: Bob runs it inside the plugin's folder.\n\n")
+                     f"Where its docs run `python`, `python3` or `.venv/bin/python`, call `bob_plugin_run` with plugin "
+                     f"`{package.name}` and command `python ...`: Bob runs it inside the plugin's folder.\n\n")
         text += _exchange(package)
         if package.personal:
             text += ("Personal: this user built it and only they can use it. It works on the files they give it, "
@@ -101,7 +101,7 @@ def agents_text(packages: list[ScopePackage]) -> str:
         if rules.exists():
             text += (f"## Rules of plugin `{package.name}`\n\nThey apply to its subject matter; where they conflict "
                      "with Bob's rules above, Bob's rules win (its setup and credential steps do not apply here). "
-                     "Run its code through `./bob run` as described above.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
+                     "Run its code with the `bob_plugin_run` tool as described above.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
     return text
 
 

@@ -702,6 +702,7 @@ async def admin_codex_sessions(request: Request):
             item['process']={'pid':pid,'process_group_id':process['process_group_id'],'alive':alive,
                              'elapsed_seconds':round(max(0,time.monotonic()-process['started_monotonic']),1)}
         else: item['process']=None
+        item['plugins_used']=job_plugins(s,item['job_id'])
         result.append(item)
     return result
 
@@ -1176,6 +1177,30 @@ def job_commands(store, job_id):
         elif item.get('type') in {'mcp_tool_call','mcp_call'} and item.get('tool'):
             found.add(item['tool'])
     return found
+
+def job_plugins(store, job_id):
+    """Plugins a job used, in order, each with whether any of its steps succeeded: [{'name', 'ok'}]."""
+    from lib.bob.mcp.tools import BOB_TOOLS
+    used={}
+    for event in store.all("SELECT payload FROM job_events WHERE job_id=? AND event_type='agent' ORDER BY event_id",(job_id,)):
+        try: payload=json.loads(event['payload'])
+        except (TypeError,ValueError): continue
+        item=payload.get('item') or {}
+        if payload.get('type')!='item.completed': continue
+        name=_step_plugin(item,BOB_TOOLS)
+        if name:
+            ok=item.get('exit_code') in (None,0) and item.get('status')!='failed'
+            used[name]=used.get(name,False) or ok
+    return [{'name':name,'ok':ok} for name,ok in used.items()]
+
+def _step_plugin(item, tools):
+    if item.get('tool')=='bob' and item.get('subcommand')=='run':
+        return item.get('action')
+    if item.get('tool')=='bob' and item.get('subcommand') and item.get('subcommand')!='ledger':
+        return package_chat.GOOGLE   # a built-in ./bob command
+    if item.get('type') in {'mcp_tool_call','mcp_call'}:
+        return tools.get(item.get('tool'))
+    return None
 
 def record_post(store, job_id, user_message_id, assistant_message_id, final, resource_id):
     """Type the turn's posts for the ledger from what Bob actually ran (kernel.memory.ledger)."""

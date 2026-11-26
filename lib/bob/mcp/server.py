@@ -252,6 +252,34 @@ def bob_memory_save(kind: str, title: str, body: str, period: str = "", resource
                                  tool_plugins=BOB_TOOLS)
 
 
+@server.tool(name="bob_plugin_run", structured_output=True)
+def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
+    """Run an uploaded plugin: always use this, not ./bob run in the shell, so it gets the keys its Admin
+    entered (you never see them), its libraries and its network. command: what follows `./bob run <plugin>`,
+    i.e. a command from its listing, or its code as its docs write it (e.g. `python -m growthos compare --top
+    10`), plus `--resource NAME` / `--for NAME` when needed. Files in this conversation named as options are
+    handed to it. Returns its output and exit code; a result it saves goes to the wiki."""
+    import argparse
+    import contextlib
+    import io
+    import os
+    import shlex
+    from pathlib import Path
+
+    from kernel.runtime import cli
+
+    words = shlex.split(command or "")
+    if not plugin or not words:
+        raise ToolError("give the plugin's name and the command to run")
+    exploration = os.environ.get("BOB_EXPLORATION_DIR", "")
+    workspace = Path(exploration).parent if exploration else Path.cwd()
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.chdir(workspace), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.run_package_command(argparse.Namespace(package_name=plugin, package_command=words[0],
+                                                          list=False, args=words[1:]))
+    return {"exit_code": code, "output": out.getvalue()[-20000:], "error": err.getvalue()[-8000:]}
+
+
 @server.tool(name="bob_plugin_submit", structured_output=True)
 def bob_plugin_submit(folder: str, source: str = "") -> dict[str, object]:
     """Submit a plugin folder in the workspace (Plugin Builder). Bob checks it, installs its libraries, runs

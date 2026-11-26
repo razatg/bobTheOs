@@ -170,12 +170,12 @@ def bob_mcp_config(environment, schedule_action: str | None = None):
         # and publish consent at their own boundary.
         ('mcp_servers.bob.default_tools_approval_mode', 'approve'),
         ('mcp_servers.bob.startup_timeout_sec', 10),
-        ('mcp_servers.bob.tool_timeout_sec', 70),
+        ('mcp_servers.bob.tool_timeout_sec', 1900),   # plugin runs may take up to 30 minutes
     ]
 
 TOOL_ACTIVITY = {
     'bob_resolve_dates': 'waiting on a date lookup', 'bob_data_catalog': 'reading the data catalogue',
-    'bob_plugin_submit': 'checking and testing the plugin',
+    'bob_plugin_submit': 'checking and testing the plugin', 'bob_plugin_run': 'running a plugin',
     'bob_prepare_data': 'preparing data', 'bob_analyze': 'running an analysis',
     'bob_materialize_exploration': 'setting up an exploration', 'bob_verify_exploration': 'checking an exploration',
     'bob_publish_result': 'saving a result', 'bob_record_decision': 'recording a decision',
@@ -184,6 +184,8 @@ TOOL_ACTIVITY = {
 
 def activity_label(item):
     """Plain words for what one in-flight step is doing, from its compact event."""
+    if item.get('tool')=='bob' and item.get('subcommand'):
+        return 'running ./bob '+' '.join(filter(None,(item['subcommand'],item.get('action'))))
     if item.get('type') in {'mcp_tool_call','mcp_call'}:
         tool=str(item.get('tool') or '')
         return TOOL_ACTIVITY.get(tool) or (f'waiting on the {tool} tool' if tool else 'waiting on a tool')
@@ -210,6 +212,15 @@ def bob_command_fields(command, match):
         if resource:
             fields['resource'] = bounded_text(next(group for group in resource.groups() if group), 120)
     return fields
+
+
+def plugin_run_fields(tool, arguments):
+    """A bob_plugin_run call is recorded as the `./bob run` it performs (labels, method and sources)."""
+    if tool != 'bob_plugin_run' or not isinstance(arguments, dict):
+        return {}
+    command = f"./bob run {arguments.get('plugin') or ''} {arguments.get('command') or ''}"
+    match = re.search(r'(?:^|\s)(?:\./)?bob\s+([a-z0-9][a-z0-9-]*)(?:\s+([a-z][a-z0-9-]*))?', command, re.I)
+    return bob_command_fields(command, match) if match else {}
 
 
 def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
@@ -248,6 +259,7 @@ def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
             elif item_type in {'mcp_tool_call', 'mcp_call'}:
                 compact['item']['server'] = bounded_text(item.get('server') or item.get('server_name'), 64)
                 compact['item']['tool'] = bounded_text(item.get('tool') or item.get('tool_name') or item.get('name'), 128)
+                compact['item'].update(plugin_run_fields(compact['item']['tool'], item.get('arguments')))
             label = activity_label(compact['item'])
             if label:
                 compact['item']['label'] = label  # plain words the web app shows while the step runs
