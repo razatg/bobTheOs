@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-from kernel.catalog.check import SECRET_PATTERNS, Finding, check_package, has_errors
+from kernel.catalog.check import Finding, check_package, has_errors, looks_secret
 from kernel.catalog.deps import DependencyError, Installer, allowed_libraries, ensure_environment
 from kernel.catalog.draft import draft_inputs, draft_package
 from kernel.catalog.manifest import ManifestError, PackageManifest, dump_manifest, load_manifest_text
@@ -154,7 +154,7 @@ class PackageRegistry:
         record = self.get(package_id)
         if record.status == "live":
             raise LifecycleError("a live plugin cannot be edited; upload a new version")
-        if any(pattern.search(manifest_yaml) for pattern in SECRET_PATTERNS):
+        if looks_secret(manifest_yaml):
             raise LifecycleError("Not saved: this looks like a password, key or a URL with a password in it. "
                                  "package.yaml only names a setting; paste its value on the client's CONNECTION form.")
         if record.status == "personal":

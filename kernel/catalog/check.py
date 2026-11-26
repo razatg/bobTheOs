@@ -14,10 +14,13 @@ from kernel.catalog.manifest import PackageManifest, command_placeholders
 SHELL_CHARACTERS = set(";|&`$<>")
 TEXT_SUFFIXES = {".md", ".py", ".yaml", ".yml", ".json", ".txt", ".toml", ".cfg", ".ini", ".sh", ""}
 # scheme://user:password@host, with a real-looking password (not a <placeholder>)
-CREDENTIAL_URL = re.compile(r"\b[a-z][a-z0-9+.\-]*://[^\s/:@'\"<>]+:[^\s/@'\"<>]{6,}@", re.IGNORECASE)
+CREDENTIAL_URL = re.compile(r"\b[a-z][a-z0-9+.\-]*://[^\s/:@'\"<>]+:[^\s/@'\"<>]{6,}@([A-Za-z0-9.\-]+)",
+                            re.IGNORECASE)
+# Hosts reserved for examples and tests (RFC 2606/6761): a URL to one of them is never a real credential.
+EXAMPLE_HOSTS = re.compile(r"(^|\.)(example\.(com|net|org)|example|invalid|test|localhost)$|^localhost$|^127\.",
+                           re.IGNORECASE)
 SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    CREDENTIAL_URL,
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\b1//0[0-9A-Za-z_\-]{20,}"),
     re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"),
@@ -26,6 +29,13 @@ SECRET_PATTERNS = (
                r"(['\"][A-Za-z0-9_\-/+.]{12,}['\"]|(?=[A-Za-z0-9_\-/+.]*[0-9])(?=[A-Za-z0-9_\-/+.]*[a-z])[A-Za-z0-9_\-/+.]{16,})",
                re.IGNORECASE),
 )
+
+
+def looks_secret(text: str) -> bool:
+    """A key, token or password in text: a known secret shape, or a URL with a password to a real host."""
+    if any(pattern.search(text) for pattern in SECRET_PATTERNS):
+        return True
+    return any(not EXAMPLE_HOSTS.search(match.group(1)) for match in CREDENTIAL_URL.finditer(text))
 
 
 @dataclass(frozen=True)
@@ -137,7 +147,7 @@ def _check_secrets(package_dir: Path) -> list[Finding]:
         if not path.is_file() or path.suffix.lower() not in TEXT_SUFFIXES:
             continue
         text = path.read_text(errors="replace")
-        if any(pattern.search(text) for pattern in SECRET_PATTERNS):
+        if looks_secret(text):
             findings.append(Finding("error", f"{path.relative_to(package_dir).as_posix()} looks like it contains a "
                                              "password, key or token. Remove it before uploading."))
     return findings

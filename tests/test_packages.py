@@ -309,12 +309,13 @@ class LifecycleTests(unittest.TestCase):
 
     def test_a_password_pasted_into_package_yaml_is_refused(self):
         record = self.registry.upload(self.archive, "sales", "admin", "admin")
-        pasted = record.manifest_yaml + "secrets:\n  DB_URL='postgresql://reader:S3cretPassw0rd@db.example.com:5432/x'\n"
+        pasted = record.manifest_yaml + "secrets:\n  DB_URL='postgresql://reader:S3cretPassw0rd@ep-lake-123.neon.tech:5432/x'\n"
         with self.assertRaises(LifecycleError) as caught:
             self.registry.save_manifest(record.id, pasted, [])
         self.assertIn("paste its value on the client's CONNECTION form", str(caught.exception))
         self.assertNotIn("S3cretPassw0rd", self.registry.get(record.id).manifest_yaml)
-        example = record.manifest_yaml + "# e.g. postgresql://reader:<password>@host/db\n"
+        example = (record.manifest_yaml + "# e.g. postgresql://reader:<password>@host/db\n"
+                   "# test: postgresql://reader:PRIVATE_dsn_marker@host.invalid/db\n")
         self.registry.save_manifest(record.id, example, [])                 # a placeholder is fine
 
     def test_failing_command_stays_draft_and_untested_cannot_go_live(self):
