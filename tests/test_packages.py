@@ -688,8 +688,9 @@ class GatewayPackageTests(unittest.TestCase):
         h = self._login("admin", "a-secure-password")
         todo = self.client.get(f"/api/admin/packages/{funnel_id}", headers=h).json()["setup"]
         self.assertEqual([(step["label"].split(" ")[0], step["done"]) for step in todo],
-                         [("Its", True), ("Approve", False), ("Enter", False)])
-        self.assertIn("It connects to: api.example.com", todo[1]["hint"])
+                         [("Check", True), ("Run", True), ("Approve", False), ("Paste", False)])
+        self.assertEqual(todo[0]["label"], "Check the sites it connects to: api.example.com")
+        self.assertIn("only names them; the values go there", todo[3]["hint"])
         shared = self.client.post(f"/api/admin/packages/{funnel_id}/share", headers=h)
         self.assertEqual(shared.json()["status"], "live", shared.text)
         offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
@@ -758,7 +759,7 @@ class GatewayPackageTests(unittest.TestCase):
         done = submit_folder("plugins/stats", {**call["environment"], "BOB_PACKAGE_SANDBOX": "process"})
         self.assertEqual((done["submitted"], done["waiting_for_admin"]), (True, ["statsmodels>=0.14"]))
         listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
-        self.assertEqual(listed["stats"]["setup"][0]["label"], "Approve statsmodels>=0.14 under APPROVED LIBRARIES below")
+        self.assertEqual(listed["stats"]["setup"][0]["label"], "Approve statsmodels>=0.14 under APPROVED LIBRARIES at the bottom of this page")
         self.assertEqual(listed["stats"]["personal"]["client_id"], client_id)     # it knows which client it is for
 
     def test_a_library_outside_the_list_needs_the_admin(self):

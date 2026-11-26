@@ -78,13 +78,14 @@
       <div id="pkg-detail"></div>
       <section><h3>APPROVED LIBRARIES</h3><p class="admin-note">Python libraries plugins may install beyond those Bob already has. Installs use pre-built packages only. Add one only when someone asks for it.</p>
         <p id="pkg-libraries-listed" class="admin-note"></p>
-        <div class="pkg-row"><input id="pkg-libraries" placeholder="Approved by you, comma separated, e.g. statsmodels"><button id="pkg-libraries-save">SAVE</button></div></section>`;
+        <div class="pkg-row"><input id="pkg-libraries" placeholder="Approved by you, comma separated, e.g. statsmodels"><button id="pkg-libraries-save">SAVE</button><span id="pkg-libraries-status" class="admin-note"></span></div></section>`;
     $('#admin .admin-shell')?.append(screen);
     const showLibraries = (l) => { $('#pkg-libraries-listed').textContent = `Bob's list: ${l.listed.join(', ')}`; $('#pkg-libraries').value = l.approved.join(', '); };
     call('/api/admin/libraries').then(showLibraries).catch(() => {});
     $('#pkg-libraries-save').onclick = async () => {
-      try { showLibraries(await call('/api/admin/libraries', { method: 'PUT', json: { approved: $('#pkg-libraries').value.split(',') } })); status('Libraries saved.'); }
-      catch (x) { status(x.message, true); }
+      const note = $('#pkg-libraries-status');
+      try { showLibraries(await call('/api/admin/libraries', { method: 'PUT', json: { approved: $('#pkg-libraries').value.split(',') } })); note.textContent = 'Saved.'; await refresh(); }
+      catch (x) { note.textContent = x.message; }
     };
   }
 

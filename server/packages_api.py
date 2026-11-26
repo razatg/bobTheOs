@@ -134,28 +134,46 @@ def package_payload(reg: PackageRegistry, record: PackageRecord) -> dict[str, ob
 
 
 def setup_needed(reg: PackageRegistry, record: PackageRecord) -> list[dict[str, object]]:
-    """The Admin's to-do list for a plugin, in order: libraries, check, approval, keys per client."""
+    """The Admin's to-do list for a plugin, in the order to do it, each saying where."""
     try:
         manifest = record.manifest()
     except ManifestError:
         return [{"label": "Fix package.yaml (see CHECKS)", "done": False, "hint": ""}]
+    live = record.status == "live"
     steps = []
     waiting = unapproved_libraries(manifest.python, allowed_libraries(reg.approved_libraries()))
-    if waiting:
-        steps.append({"label": f"Approve {', '.join(waiting)} under APPROVED LIBRARIES below", "done": False,
-                      "hint": "Libraries Bob does not have yet; approve only ones you expect."})
-    steps.append({"label": "Its check passed", "done": bool(record.test.get("passed")) or record.status == "live",
-                  "hint": "RUN TEST, or ask the builder to fix what failed."})
-    reach = f"It connects to: {', '.join(manifest.network)}." if manifest.network else "It has no internet."
-    steps.append({"label": "Approve it for the client" if record.status == "personal" else "Approve it",
-                  "done": record.status == "live", "hint": reach})
+    if waiting or record.status == "draft" and manifest.python:
+        steps.append({"label": f"Approve {', '.join(waiting or manifest.python)} under APPROVED LIBRARIES at the "
+                               "bottom of this page", "done": not waiting,
+                      "hint": "Libraries Bob does not have yet. Approve only ones you expect."})
+    steps.append(_reach_step(manifest, live))
+    steps.append({"label": "Run its check: RUN TEST below", "done": bool(record.test.get("passed")) or live,
+                  "hint": "After any change above. If it fails, the result below says why; ask the builder."})
+    steps.append({"label": "Approve it: APPROVE FOR CLIENT below" if record.personal_client_id else "Approve it: GO LIVE below",
+                  "done": live, "hint": "Then it is switched on for the client it was made for."
+                  if record.personal_client_id else "Then switch it on for a client on that client's PLUGINS tab."})
     if manifest.secrets:
-        steps.append({"label": "Enter its keys for each client: Clients → the client → Plugins → "
-                               f"{record.name} → CONNECTION", "done": _connected_everywhere(reg, manifest),
-                      "hint": "; ".join(f"{label}" + (f" (get it from: {manifest.secret_help[name]})"
-                                                       if name in manifest.secret_help else "")
-                                        for name, label in manifest.secrets.items())})
+        steps.append(_keys_step(reg, manifest, record.name))
     return steps
+
+
+def _reach_step(manifest, live: bool) -> dict[str, object]:
+    if manifest.network:
+        return {"label": f"Check the sites it connects to: {', '.join(manifest.network)}", "done": True,
+                "hint": "Listed under network: in PACKAGE.YAML. Change them there if they are not what you expect."}
+    if not manifest.secrets:
+        return {"label": "It has no internet", "done": True, "hint": "Add network: in PACKAGE.YAML if it needs any."}
+    return {"label": "Add the site it connects to under network: in PACKAGE.YAML, then SAVE", "done": live,
+            "hint": "It needs a key or URL but lists no site, so its runs would have no internet. Add the host "
+                    "name from the URL, e.g. network: [db.example.com]; the database administrator can tell you."}
+
+
+def _keys_step(reg: PackageRegistry, manifest, name: str) -> dict[str, object]:
+    wanted = "; ".join(label + (f" (get it from: {manifest.secret_help[key]})" if key in manifest.secret_help else "")
+                       for key, label in manifest.secrets.items())
+    return {"label": f"Paste its keys for each client: Clients → the client → PLUGINS → {name} → CONNECTION",
+            "done": _connected_everywhere(reg, manifest),
+            "hint": f"{wanted}. PACKAGE.YAML only names them; the values go there, after approving."}
 
 
 def _connected_everywhere(reg: PackageRegistry, manifest) -> bool:
