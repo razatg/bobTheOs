@@ -7,6 +7,7 @@ environment once, at test time, and their exact versions are recorded.
 from __future__ import annotations
 
 import importlib.util
+import re
 import json
 import shutil
 import subprocess
@@ -35,8 +36,19 @@ class PackageEnvironment:
 Installer = Callable[[Path, list[str]], None]
 
 
+def base_name(spec: str) -> str:
+    """`psycopg[binary]>=3.2` -> `psycopg`: the library a requirement names."""
+    return re.split(r"[\[<>=!~;\s]", spec.strip(), maxsplit=1)[0].lower()
+
+
 def missing_libraries(declared: tuple[str, ...]) -> list[str]:
-    return [name for name in declared if importlib.util.find_spec(PIP_TO_IMPORT.get(name, name)) is None]
+    return [name for name in declared
+            if importlib.util.find_spec(PIP_TO_IMPORT.get(base_name(name), base_name(name)).replace("-", "_")) is None]
+
+
+def unapproved_libraries(declared: tuple[str, ...], allowed: set[str]) -> list[str]:
+    """Libraries a plugin needs that Bob does not ship and that are not on its approved list."""
+    return sorted(name for name in missing_libraries(declared) if base_name(name) not in allowed)
 
 
 def allowed_libraries(approved: set[str] = frozenset()) -> set[str]:
@@ -51,7 +63,7 @@ def ensure_environment(package_home: Path, declared: tuple[str, ...], installer:
                        allowed: set[str] | None = None) -> PackageEnvironment:
     """`allowed`: when given, a library Bob does not ship must be on it (so a near-miss name is never installed)."""
     missing = missing_libraries(declared)
-    unknown = sorted(name for name in missing if allowed is not None and name.lower() not in allowed)
+    unknown = unapproved_libraries(declared, allowed) if allowed is not None else []
     if unknown:
         raise DependencyError(f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} not on Bob's approved "
                               "library list; ask your Admin to approve it, or use a library Bob already has")
@@ -90,5 +102,5 @@ def _versions(python: str, libraries: list[str]) -> dict[str, str]:
               "    try: out[n]=m.version(n)\n"
               "    except m.PackageNotFoundError: out[n]=''\n"
               "print(json.dumps(out))")
-    output = subprocess.check_output([python, "-c", script, *libraries], text=True)
+    output = subprocess.check_output([python, "-c", script, *sorted({base_name(n) for n in libraries})], text=True)
     return json.loads(output)

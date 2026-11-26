@@ -81,3 +81,7 @@ class SecretStore:
     def get(self, ref: str) -> str:
         if not ref.startswith('secret:'): raise ValueError('invalid secret reference')
         return (self.root / ref.split(':', 1)[1]).read_text()
+
+    def delete(self, ref: str) -> None:
+        if ref.startswith('secret:'):
+            (self.root / ref.split(':', 1)[1]).unlink(missing_ok=True)

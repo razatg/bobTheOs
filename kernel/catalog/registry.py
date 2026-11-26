@@ -221,8 +221,9 @@ class PackageRegistry:
         record = self.get(package_id)
         if record.status != "tested":
             raise LifecycleError("only a tested plugin can be used")
-        self.store.run("UPDATE packages SET status='draft',updated_at=? WHERE name=? AND status='personal' "
-                       "AND personal_user_id=? AND personal_client_id=?", (_now(), record.name, user_id, client_id))
+        for row in self.store.all("SELECT id FROM packages WHERE name=? AND status='personal' AND personal_user_id=? "
+                                  "AND personal_client_id=? AND id<>?", (record.name, user_id, client_id, package_id)):
+            self._remove(row["id"])   # one plugin per name: the author's newer copy replaces the older one
         self.store.run("UPDATE packages SET status='personal',personal_user_id=?,personal_client_id=?,updated_at=? "
                        "WHERE id=?", (user_id, client_id, _now(), package_id))
         (self.home(package_id) / "manifest.yaml").write_text(record.manifest_yaml)
@@ -233,21 +234,36 @@ class PackageRegistry:
                               "personal_client_id=? ORDER BY name", (user_id, client_id))
         return [_record(row) for row in rows]
 
+    def delete_name(self, name: str) -> int:
+        """Delete a plugin: every copy of it (live, waiting, personal). Returns how many were removed."""
+        rows = self.store.all("SELECT id FROM packages WHERE name=?", (name,))
+        for row in rows:
+            self._remove(row["id"])
+        return len(rows)
+
+    def _remove(self, package_id: str) -> None:
+        self.store.run("DELETE FROM packages WHERE id=?", (package_id,))
+        home = self.home(package_id)
+        if home.exists():
+            for path in [home, *home.rglob("*")]:   # tested copies are read-only
+                if not path.is_symlink():
+                    path.chmod(path.stat().st_mode | stat.S_IWUSR)
+            shutil.rmtree(home, ignore_errors=True)
+
     def discard(self, package_id: str) -> None:
         """Remove a draft that never passed (a failed submission)."""
         record = self.get(package_id)
         if record.status in ("live", "personal"):
             raise LifecycleError("only a draft can be discarded")
-        self.store.run("DELETE FROM packages WHERE id=?", (package_id,))
-        shutil.rmtree(self.home(package_id), ignore_errors=True)
+        self._remove(package_id)
 
     def publish(self, package_id: str) -> PackageRecord:
         record = self.get(package_id)
         if record.status not in ("tested", "personal"):
             raise LifecycleError("only a tested plugin can go live")
-        self.store.run("UPDATE packages SET status='draft',updated_at=? WHERE name=? AND status='live'",
-                       (_now(), record.name))
         self.store.run("UPDATE packages SET status='live',updated_at=? WHERE id=?", (_now(), package_id))
+        for row in self.store.all("SELECT id FROM packages WHERE name=? AND id<>?", (record.name, package_id)):
+            self._remove(row["id"])   # one plugin per name: the approved update replaces what was there
         # The exact manifest conversations run with; `./bob run` reads it from here.
         (self.home(package_id) / "manifest.yaml").write_text(record.manifest_yaml)
         return self.get(package_id)

@@ -106,6 +106,29 @@ def set_plugin_user(store: Store, client_instance_id: str, package_name: str, us
                   (client_instance_id, package_name, user_id))
 
 
+def plugin_footprint(store: Store, package_name: str) -> dict[str, list]:
+    """Everything set up for a plugin across clients: where it is switched on, its resources, who was ticked."""
+    rows = store.all("SELECT * FROM resources WHERE package_name=?", (package_name,))
+    return {
+        "clients": [row[0] for row in store.all("SELECT client_instance_id FROM client_packages WHERE package_name=?",
+                                                (package_name,))],
+        "resources": [_resource(row) for row in rows],
+        "users": [tuple(row) for row in store.all("SELECT client_instance_id, user_id FROM plugin_users "
+                                                  "WHERE package_name=?", (package_name,))],
+    }
+
+
+def forget_plugin(store: Store, package_name: str) -> list[Resource]:
+    """Remove a deleted plugin from every client: switches, resources and their grants, ticked users.
+    Returns the resources removed, whose folders the caller deletes."""
+    removed = plugin_footprint(store, package_name)["resources"]
+    for resource in removed:
+        store.run("DELETE FROM resource_grants WHERE resource_id=?", (resource.id,))
+    for table in ("resources", "client_packages", "plugin_users"):
+        store.run(f"DELETE FROM {table} WHERE package_name=?", (package_name,))
+    return removed
+
+
 def enabled_packages(store: Store, client_instance_id: str) -> set[str]:
     rows = store.all("SELECT package_name FROM client_packages WHERE client_instance_id=?", (client_instance_id,))
     return {row["package_name"] for row in rows}

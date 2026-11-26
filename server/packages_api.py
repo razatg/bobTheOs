@@ -3,6 +3,7 @@ Per client: which packages the client uses, their resources and data, and access
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import tempfile
@@ -15,6 +16,7 @@ from pydantic import BaseModel
 
 from kernel.catalog.builtin import BuiltinPackage, builtin_packages
 from kernel.catalog.check import check_package, has_errors
+from kernel.catalog.deps import allowed_libraries, unapproved_libraries
 from kernel.catalog.manifest import ManifestError
 from kernel.catalog.registry import LifecycleError, PackageRecord, PackageRegistry, copy_input
 from kernel.catalog.upload import UploadError
@@ -127,7 +129,40 @@ def package_payload(reg: PackageRegistry, record: PackageRecord) -> dict[str, ob
         "findings": [asdict(f) for f in findings],
         "can_test": not has_errors(findings) and record.status not in ("live", "personal"),
         "sample_inputs": sample_inputs, "personal": _personal(reg, record),
+        "source": record.files.get("source", ""), "setup": setup_needed(reg, record),
     }
+
+
+def setup_needed(reg: PackageRegistry, record: PackageRecord) -> list[dict[str, object]]:
+    """The Admin's to-do list for a plugin, in order: libraries, check, approval, keys per client."""
+    try:
+        manifest = record.manifest()
+    except ManifestError:
+        return [{"label": "Fix package.yaml (see CHECKS)", "done": False, "hint": ""}]
+    steps = []
+    waiting = unapproved_libraries(manifest.python, allowed_libraries(reg.approved_libraries()))
+    if waiting:
+        steps.append({"label": f"Approve {', '.join(waiting)} under APPROVED LIBRARIES below", "done": False,
+                      "hint": "Libraries Bob does not have yet; approve only ones you expect."})
+    steps.append({"label": "Its check passed", "done": bool(record.test.get("passed")) or record.status == "live",
+                  "hint": "RUN TEST, or ask the builder to fix what failed."})
+    reach = f"It connects to: {', '.join(manifest.network)}." if manifest.network else "It has no internet."
+    steps.append({"label": "Approve it for the client" if record.status == "personal" else "Approve it",
+                  "done": record.status == "live", "hint": reach})
+    if manifest.secrets:
+        steps.append({"label": "Enter its keys for each client: Clients → the client → Plugins → "
+                               f"{record.name} → CONNECTION", "done": _connected_everywhere(reg, manifest),
+                      "hint": "; ".join(f"{label}" + (f" (get it from: {manifest.secret_help[name]})"
+                                                       if name in manifest.secret_help else "")
+                                        for name, label in manifest.secrets.items())})
+    return steps
+
+
+def _connected_everywhere(reg: PackageRegistry, manifest) -> bool:
+    clients = [row[0] for row in reg.store.all("SELECT client_instance_id FROM client_packages WHERE package_name=?",
+                                               (manifest.name,))]
+    return bool(clients) and all(set(manifest.secrets) <= set(connection(reg.store, client, manifest.name).secrets)
+                                 for client in clients)
 
 
 def _personal(reg: PackageRegistry, record: PackageRecord) -> dict[str, str] | None:
@@ -267,6 +302,53 @@ async def share_package(package_id: str, request: Request):
     return package_payload(reg, live)
 
 
+@router.get("/api/admin/packages/{package_id}/delete")
+async def delete_preview(package_id: str, request: Request):
+    """What deleting this plugin removes, for the Admin to confirm."""
+    await admin_only(request)
+    return _footprint(request, _deletable(request, package_id))
+
+
+@router.delete("/api/admin/packages/{package_id}")
+async def delete_package(package_id: str, request: Request):
+    """Delete a plugin everywhere: its copies, client switches, keys, resources and their files, ticked users.
+    Wiki pages it made stay: they are the client's memory."""
+    await admin_only(request)
+    name = _deletable(request, package_id)
+    store, root = request.app.state.store, state_root()
+    gone = _footprint(request, name)
+    for row in store.all("SELECT secrets_json FROM connections WHERE package_name=?", (name,)):
+        for ref in json.loads(row[0] or "{}").values():
+            request.app.state.secrets.delete(str(ref))
+    store.run("DELETE FROM connections WHERE package_name=?", (name,))
+    folders = [res.resource_paths(root, resource).root for resource in res.forget_plugin(store, name)]
+    folders += [*root.glob(f"plugins/*/{name}"), *root.glob(f"plugins/*/personal/*/{name}")]
+    for folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
+    registry(request).delete_name(name)
+    return {"deleted": name, **gone}
+
+
+def _deletable(request: Request, package_id: str) -> str:
+    name = _lifecycle(lambda: registry(request).get(package_id)).name
+    if name in {p.manifest().name for p in builtins()}:
+        raise HTTPException(400, f"'{name}' ships with Bob and cannot be deleted; switch it off per client instead")
+    return name
+
+
+def _footprint(request: Request, name: str) -> dict[str, object]:
+    store = request.app.state.store
+    found = res.plugin_footprint(store, name)
+    clients = {row[0]: row[1] for row in store.all("SELECT id, display_name FROM client_instances")}
+    keys = store.all("SELECT client_instance_id FROM connections WHERE package_name=? AND secrets_json<>'{}'", (name,))
+    return {"name": name,
+            "copies": len(store.all("SELECT id FROM packages WHERE name=?", (name,))),
+            "clients": sorted(clients.get(c, c) for c in found["clients"]),
+            "resources": sorted(f"{r.name} ({clients.get(r.client_instance_id, r.client_instance_id)})"
+                                for r in found["resources"]),
+            "connected_clients": len(keys), "ticked_users": len(found["users"])}
+
+
 class LibrariesIn(BaseModel):
     approved: list[str]
 
@@ -345,12 +427,12 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
         try:
             manifest = record.manifest()
             use_when, inputs, secrets = manifest.use_when, [asdict(i) for i in manifest.inputs], manifest.secrets
-            needs = manifest.resources
+            needs, help_text = manifest.resources, manifest.secret_help
         except ManifestError:
-            use_when, inputs, secrets, needs = "", [], {}, True
+            use_when, inputs, secrets, needs, help_text = "", [], {}, True, {}
         items.append({"name": record.name, "version": record.version, "origin": "uploaded", "status": record.status,
-                      "use_when": use_when, "inputs": inputs, "secrets": secrets, "needs_resources": needs,
-                      "admin_script": ""})
+                      "use_when": use_when, "inputs": inputs, "secrets": secrets, "secret_help": help_text,
+                      "needs_resources": needs, "admin_script": ""})
     return items
 
 

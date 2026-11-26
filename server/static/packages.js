@@ -1,6 +1,7 @@
 // Packages in the admin.
-//   PACKAGES screen (global): upload a package folder (zip), review what Bob kept and drafted, test it,
-//     put it live; built-in packages show their global settings (e.g. the Google Ads app).
+//   PLUGINS screen (global): one row per plugin. Plugins arrive through chat (Plugin Builder: a zip or a
+//     GitHub link); here the Admin reviews one, works through its SETUP NEEDED list, approves it (an
+//     update replaces what was live) or deletes it. Built-in plugins show their global settings.
 //   Client page → PACKAGES tab (window.BobPackages.renderClientPackages): switch packages on for the
 //     client and set them up for it (Google Ads manager account and accounts; an uploaded package's
 //     resources and their data). Access per user is on the client's USERS & ACCESS tab.
@@ -71,8 +72,7 @@
     screen.id = 'admin-packages'; screen.className = 'admin-screen pkg-area'; screen.hidden = true;
     screen.innerHTML = `${STYLE}
       <div class="admin-heading"><div><h2>ADMIN // PLUGINS</h2>
-        <p class="admin-note">The plugins Bob can use, shared by every client. Upload a plugin folder as a .zip: Bob keeps the skills, scripts and AGENTS.md, ignores everything else, and drafts package.yaml if it is missing. Test it and put it live, then switch it on for a client on that client's PACKAGES tab.</p></div></div>
-      <div class="pkg-row"><input id="pkg-file" type="file" accept=".zip"><button id="pkg-upload">UPLOAD PLUGIN</button></div>
+        <p class="admin-note">The plugins Bob can use, shared by every client. People add one in a chat with Plugin Builder (attach a zip, or give a GitHub link; Admins can too). Open a plugin to see what it needs: work through SETUP NEEDED, then approve it. An update to a plugin replaces it when you approve the update.</p></div></div>
       <div id="pkg-status" class="admin-status"></div>
       <section><h3>PLUGINS</h3><div id="pkg-list" class="pkg-list"><div class="admin-note">No plugins yet.</div></div></section>
       <div id="pkg-detail"></div>
@@ -86,18 +86,15 @@
       try { showLibraries(await call('/api/admin/libraries', { method: 'PUT', json: { approved: $('#pkg-libraries').value.split(',') } })); status('Libraries saved.'); }
       catch (x) { status(x.message, true); }
     };
-    $('#pkg-upload').onclick = async () => {
-      const file = $('#pkg-file').files[0];
-      if (!file) return status('Choose a .zip first.', true);
-      status('Uploading and checking…');
-      try { const pkg = await upload('/api/admin/packages', file); selectedPackage = pkg.id; status(`Uploaded ${pkg.name} v${pkg.version}.`); await refresh(); }
-      catch (x) { status(x.message, true); }
-    };
   }
 
   async function refresh() {
     const packages = await call('/api/admin/packages');
-    $('#pkg-list').innerHTML = packages.map((p) => `<button data-pkg="${esc(p.id)}">${esc(p.name)} v${p.version} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${p.origin === 'built-in' ? ' <span class="pill">built-in</span>' : ''}</button>`).join('');
+    // One row per plugin: what to review is the newest copy (an update waiting, or the live one).
+    const rows = [...new Map(packages.map((p) => [p.name, p])).values()];
+    const waiting = (p) => p.status !== 'live' && packages.some((q) => q.name === p.name && q.status === 'live');
+    const todo = (p) => (p.setup || []).filter((x) => !x.done).length;
+    $('#pkg-list').innerHTML = rows.map((p) => `<button data-pkg="${esc(p.id)}">${esc(p.name)} <span class="pill ${esc(p.status)}">${esc(waiting(p) ? 'update waiting' : p.status)}</span>${p.origin === 'built-in' ? ' <span class="pill">built-in</span>' : ''}${todo(p) ? ` <span class="pill warning">${todo(p)} to do</span>` : ''}</button>`).join('');
     $('#pkg-list').querySelectorAll('[data-pkg]').forEach((b) => { b.onclick = () => { selectedPackage = b.dataset.pkg; renderPackage(packages.find((p) => p.id === selectedPackage)); }; });
     renderPackage(packages.find((p) => p.id === selectedPackage));
   }
@@ -111,8 +108,10 @@
     const results = p.test?.results ? p.test.results.map((r) => `<p>${esc(r.command)}: ${r.exit_code === 0 ? 'OK' : `<span class="error">failed (exit ${r.exit_code})</span>`}</p><pre>${esc((r.output || '').slice(0, 1500))}${r.error ? '\n' + esc(r.error.slice(-1500)) : ''}</pre>`).join('') : '<p class="admin-note">Not tested yet.</p>';
     const libraries = p.environment?.installed ? Object.entries(p.environment.installed).map(([k, v]) => `${k} ${v}`).join(', ') : (s?.python || []).join(', ');
     const editable = !builtIn && p.status !== 'live';
+    const setup = p.setup || [];
+    const setupBox = builtIn || !setup.length ? '' : `<h4>SETUP NEEDED · ${setup.filter((x) => x.done).length} of ${setup.length} done</h4><ul>${setup.map((x) => `<li>${x.done ? '☑' : '☐'} ${esc(x.label)}${x.hint ? `<br><span class="admin-note">${esc(x.hint)}</span>` : ''}</li>`).join('')}</ul>`;
     target.innerHTML = `
-      <section><h3>${esc(p.name)} v${p.version} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${builtIn ? ' <span class="pill">built-in</span>' : ''}</h3>${list(p.notes)}
+      <section><h3>${esc(p.name)} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${builtIn ? ' <span class="pill">built-in</span>' : ''}</h3>${p.source ? `<p class="admin-note">From ${esc(p.source)}</p>` : ''}${setupBox}${list(p.notes)}
         <h4>WHAT IT IS FOR</h4><p>${esc(s?.use_when || 'The manifest has errors; fix it below.')}</p>
         <h4>CHECKS</h4>${findings}
         ${builtIn ? '' : `<h4>FILES</h4><div class="pkg-row" style="align-items:start"><div><strong>Kept</strong>${list(p.files.kept)}</div><div><strong>Ignored</strong>${list(p.files.ignored)}</div><div><strong>Data offered as inputs</strong>${list(p.files.inputs)}</div></div>`}
@@ -124,7 +123,8 @@
         <div class="pkg-row">${editable ? '<button id="pkg-save">SAVE</button>' : ''}
           ${p.can_test ? '<button id="pkg-test">RUN TEST</button>' : ''}
           ${p.status === 'tested' ? '<button id="pkg-publish">GO LIVE</button>' : ''}
-          ${p.personal ? '<button id="pkg-share">MAKE AVAILABLE TO CLIENT</button>' : ''}</div>
+          ${p.personal ? '<button id="pkg-share">APPROVE FOR CLIENT</button>' : ''}
+          ${builtIn ? '' : '<button id="pkg-delete" class="danger">DELETE PLUGIN</button>'}</div>
         ${p.personal ? `<p class="admin-note">Personal plugin by ${esc(p.personal.author)} in ${esc(p.personal.client)}: ${esc(p.personal.summary)}. Only they can use it, with no internet or keys. Sharing makes it live and switches it on for that client; enter any keys on the client's PLUGINS tab.</p>` : ''}
         ${builtIn ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>
       <div id="pkg-global-admin"></div>`;
@@ -139,7 +139,17 @@
     const base = `/api/admin/packages/${p.id}`;
     $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved.', () => call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } })));
     $('#pkg-test') && ($('#pkg-test').onclick = () => { status('Installing libraries and running every command on the test inputs…'); act('Test finished.', () => call(`${base}/test`, { method: 'POST' })); });
-    $('#pkg-share') && ($('#pkg-share').onclick = () => act('Shared: everyone in the client can use it now.', () => call(`${base}/share`, { method: 'POST' })));
+    $('#pkg-share') && ($('#pkg-share').onclick = () => act('Approved: it is switched on for that client. Enter any keys on the client\'s PLUGINS tab.', () => call(`${base}/share`, { method: 'POST' })));
+    $('#pkg-delete') && ($('#pkg-delete').onclick = async () => {
+      try {
+        const g = await call(`${base}/delete`);
+        const what = [`${g.name} (${g.copies} cop${g.copies === 1 ? 'y' : 'ies'})`, g.clients.length ? `switched on for: ${g.clients.join(', ')}` : '',
+          g.resources.length ? `resources and their files: ${g.resources.join(', ')}` : '', g.connected_clients ? `keys entered for ${g.connected_clients} client(s)` : '',
+          g.ticked_users ? `${g.ticked_users} ticked user(s)` : ''].filter(Boolean).join('\n- ');
+        if (!confirm(`Delete this plugin everywhere? This cannot be undone.\n- ${what}\nWiki pages it made stay.`)) return;
+        await call(base, { method: 'DELETE' }); selectedPackage = null; status(`Deleted ${g.name}.`); await refresh();
+      } catch (x) { status(x.message, true); }
+    });
     $('#pkg-publish') && ($('#pkg-publish').onclick = () => act('Live. Switch it on for a client on that client\'s PLUGINS tab.', () => call(`${base}/publish`, { method: 'POST' })));
     target.querySelectorAll('[data-sample]').forEach((input) => { input.onchange = () => act('Test file replaced.', () => upload(`${base}/sample-inputs/${input.dataset.sample}`, input.files[0])); });
   }
@@ -186,7 +196,7 @@
     const secrets = Object.entries(p.secrets || {});
     const connected = secrets.length && secrets.every(([k]) => (p.connected || []).includes(k));
     const connectionForm = secrets.length ? `<h4>CONNECTION</h4><p class="admin-note">Secrets this plugin needs for this client. Bob never sees them; only the plugin's own runs get them.</p>
-      <div class="pkg-row">${secrets.map(([k, label]) => `<label>${esc(label)}<input type="password" data-secret="${esc(k)}" placeholder="${(p.connected || []).includes(k) ? 'Saved · leave blank to keep' : 'Enter'}"></label>`).join('')}
+      <div class="pkg-row">${secrets.map(([k, label]) => `<label>${esc(label)}${(p.secret_help || {})[k] ? `<br><span class="admin-note">Get it from: ${esc(p.secret_help[k])}</span>` : ''}<input type="password" data-secret="${esc(k)}" placeholder="${(p.connected || []).includes(k) ? 'Saved · leave blank to keep' : 'Paste it here'}"></label>`).join('')}
       <button data-save-connection>SAVE</button><span class="pill">${connected ? 'CONNECTED' : 'NOT CONNECTED'}</span></div>` : '';
     if (p.needs_resources === false) {
       holder.innerHTML = connectionForm + '<p class="admin-note">Needs no resources: once it is switched on (and connected), everyone in this client can use it.</p>';

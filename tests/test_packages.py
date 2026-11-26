@@ -686,6 +686,10 @@ class GatewayPackageTests(unittest.TestCase):
                                                                         list=False, args=[])), 0)
         self.assertEqual(out.getvalue().split(), ["2", "rows"])
         h = self._login("admin", "a-secure-password")
+        todo = self.client.get(f"/api/admin/packages/{funnel_id}", headers=h).json()["setup"]
+        self.assertEqual([(step["label"].split(" ")[0], step["done"]) for step in todo],
+                         [("Its", True), ("Approve", False), ("Enter", False)])
+        self.assertIn("It connects to: api.example.com", todo[1]["hint"])
         shared = self.client.post(f"/api/admin/packages/{funnel_id}/share", headers=h)
         self.assertEqual(shared.json()["status"], "live", shared.text)
         offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}
@@ -717,6 +721,28 @@ class GatewayPackageTests(unittest.TestCase):
                 self.assertEqual(cli.run_package_command(argparse.Namespace(
                     package_name="funnel", package_command="rows", list=False, args=extra)), 0)
         self.assertEqual(out.getvalue().split(), ["1", "rows", "3", "rows"])   # its sample, then the chat file
+
+        # Approving the update replaces the live plugin: one plugin per name.
+        h = self._login("admin", "a-secure-password")
+        approved = self.client.post(f"/api/admin/packages/{v2['id']}/share", headers=h)
+        self.assertEqual(approved.json()["status"], "live", approved.text)
+        copies = self.app.state.store.all("SELECT id, status FROM packages WHERE name='funnel'")
+        self.assertEqual([tuple(row) for row in copies], [(v2["id"], "live")])
+        self.client.put(f"{base}/packages/funnel/connection", headers=h, json={"secrets": {"api_key": "k-1"}})
+
+        # Deleting it removes it everywhere, after showing what goes.
+        ref = json.loads(self.app.state.store.one("SELECT secrets_json FROM connections WHERE package_name='funnel'")[0])["api_key"]
+        preview = self.client.get(f"/api/admin/packages/{v2['id']}/delete", headers=h).json()
+        self.assertEqual((preview["copies"], preview["connected_clients"]), (1, 1))
+        self.assertEqual(len(preview["clients"]), 1)
+        deleted = self.client.delete(f"/api/admin/packages/{v2['id']}", headers=h)
+        self.assertEqual(deleted.json()["deleted"], "funnel", deleted.text)
+        store = self.app.state.store
+        for table in ("packages WHERE name", "client_packages WHERE package_name", "connections WHERE package_name"):
+            self.assertIsNone(store.one(f"SELECT 1 FROM {table}='funnel'"), table)
+        self.assertFalse((self.app.state.secrets.root / ref.split(":", 1)[1]).exists())   # its key is gone too
+        refused = self.client.delete(f"/api/admin/packages/{listed['plugin-builder']['id']}", headers=h)
+        self.assertEqual(refused.status_code, 400)                          # built-ins are switched off, not deleted
 
     def test_a_library_outside_the_list_needs_the_admin(self):
         from kernel.catalog.deps import DependencyError, allowed_libraries, ensure_environment
