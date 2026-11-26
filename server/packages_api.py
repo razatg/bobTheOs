@@ -167,7 +167,7 @@ def _connected_everywhere(reg: PackageRegistry, manifest) -> bool:
 
 def _personal(reg: PackageRegistry, record: PackageRecord) -> dict[str, str] | None:
     """Who built a personal plugin, for which client, and what it uses, in one plain line for the Admin."""
-    if record.status != "personal":
+    if record.status == "live" or not record.personal_client_id:
         return None
     author = reg.store.one("SELECT email_or_identifier FROM users WHERE id=?", (record.personal_user_id,))
     client = reg.store.one("SELECT display_name FROM client_instances WHERE id=?", (record.personal_client_id,))
@@ -293,8 +293,8 @@ async def share_package(package_id: str, request: Request):
     user = await admin_only(request)
     reg = registry(request)
     record = _lifecycle(lambda: reg.get(package_id))
-    if record.status != "personal":
-        raise HTTPException(400, "only a personal plugin is shared this way")
+    if record.status not in ("personal", "tested") or not record.personal_client_id:
+        raise HTTPException(400, "approve it once its check has passed (RUN TEST)")
     if record.name in {p.manifest().name for p in builtins()}:
         raise HTTPException(400, f"'{record.name}' is the name of a plugin that ships with Bob; rename it")
     live = _lifecycle(lambda: reg.publish(package_id))

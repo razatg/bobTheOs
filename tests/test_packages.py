@@ -744,6 +744,23 @@ class GatewayPackageTests(unittest.TestCase):
         refused = self.client.delete(f"/api/admin/packages/{listed['plugin-builder']['id']}", headers=h)
         self.assertEqual(refused.status_code, 400)                          # built-ins are switched off, not deleted
 
+    def test_a_plugin_needing_a_new_library_waits_for_the_admin(self):
+        from kernel.catalog.submit import submit_folder
+
+        csrf, client_id = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        call = self._chat(h)
+        folder = Path(call["workspace"]) / "plugins" / "stats"
+        for name, text in {"package.yaml": "name: stats\nuse_when: Stats.\npython: [\"statsmodels>=0.14\"]\nresources: false\n",
+                           "skills/stats/SKILL.md": "---\nname: stats\ndescription: Stats.\n---\nx\n"}.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(text)
+        done = submit_folder("plugins/stats", {**call["environment"], "BOB_PACKAGE_SANDBOX": "process"})
+        self.assertEqual((done["submitted"], done["waiting_for_admin"]), (True, ["statsmodels>=0.14"]))
+        listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
+        self.assertEqual(listed["stats"]["setup"][0]["label"], "Approve statsmodels>=0.14 under APPROVED LIBRARIES below")
+        self.assertEqual(listed["stats"]["personal"]["client_id"], client_id)     # it knows which client it is for
+
     def test_a_library_outside_the_list_needs_the_admin(self):
         from kernel.catalog.deps import DependencyError, allowed_libraries, ensure_environment
 

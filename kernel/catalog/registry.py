@@ -216,6 +216,11 @@ class PackageRegistry:
             value = ""
         return {name.strip() for name in value.split(",") if name.strip()}
 
+    def assign(self, package_id: str, user_id: str, client_id: str) -> None:
+        """Note who submitted it and for which client, so the Admin can approve it for that client later."""
+        self.store.run("UPDATE packages SET personal_user_id=?,personal_client_id=?,updated_at=? WHERE id=?",
+                       (user_id, client_id, _now(), package_id))
+
     def make_personal(self, package_id: str, user_id: str, client_id: str) -> PackageRecord:
         """A tested version becomes usable in its author's chats in one client (no network, no secrets)."""
         record = self.get(package_id)

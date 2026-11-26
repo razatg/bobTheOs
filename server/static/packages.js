@@ -122,10 +122,10 @@
         <h4>TEST QUESTIONS (one per line; ask them in chat once live)</h4><textarea id="pkg-questions" class="short" ${editable ? '' : 'readonly'}>${esc(p.questions.join('\n'))}</textarea>
         <div class="pkg-row">${editable ? '<button id="pkg-save">SAVE</button>' : ''}
           ${p.can_test ? '<button id="pkg-test">RUN TEST</button>' : ''}
-          ${p.status === 'tested' ? '<button id="pkg-publish">GO LIVE</button>' : ''}
-          ${p.personal ? '<button id="pkg-share">APPROVE FOR CLIENT</button>' : ''}
+          ${p.status === 'tested' && !p.personal ? '<button id="pkg-publish">GO LIVE</button>' : ''}
+          ${p.personal && ['personal', 'tested'].includes(p.status) ? '<button id="pkg-share">APPROVE FOR CLIENT</button>' : ''}
           ${builtIn ? '' : '<button id="pkg-delete" class="danger">DELETE PLUGIN</button>'}</div>
-        ${p.personal ? `<p class="admin-note">Personal plugin by ${esc(p.personal.author)} in ${esc(p.personal.client)}: ${esc(p.personal.summary)}. Only they can use it, with no internet or keys. Sharing makes it live and switches it on for that client; enter any keys on the client's PLUGINS tab.</p>` : ''}
+        ${p.personal ? `<p class="admin-note">From ${esc(p.personal.author)} for ${esc(p.personal.client)}: ${esc(p.personal.summary)}. ${p.status === 'personal' ? 'Until you approve it, only they can use it, with no internet or keys. ' : ''}Approving it makes it live, replaces any earlier copy and switches it on for that client.</p>` : ''}
         ${builtIn ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>
       <div id="pkg-global-admin"></div>`;
     if (builtIn) {

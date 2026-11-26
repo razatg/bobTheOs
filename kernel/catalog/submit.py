@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 from kernel.catalog.builtin import builtin_packages
+from kernel.catalog.deps import allowed_libraries, unapproved_libraries
 from kernel.catalog.registry import LifecycleError, PackageRegistry
 from kernel.catalog.upload import UploadError
 from kernel.runtime.run import default_sandbox
@@ -80,6 +81,9 @@ def _submit(registry: PackageRegistry, source: Path, user: str, client: str, own
     if errors:
         registry.discard(record.id)
         return _problems(errors)
+    waiting = unapproved_libraries(record.manifest().python, allowed_libraries(registry.approved_libraries()))
+    if waiting:
+        return _awaiting_libraries(registry, record, user, client, waiting)
     try:
         record = registry.test(record.id)
     except LifecycleError as exc:
@@ -95,6 +99,17 @@ def _submit(registry: PackageRegistry, source: Path, user: str, client: str, own
             "note": ("It is ready in this user's own chats (start a new chat to use it). Only they can use it, with no "
                      "internet or keys, until their Admin makes it available to the client. Tell them that plainly, "
                      "suggest one of its questions to try, and do not mention folders or versions.")}
+
+
+def _awaiting_libraries(registry: PackageRegistry, record, user: str, client: str, waiting: list[str]
+                        ) -> dict[str, object]:
+    """It needs libraries Bob does not have yet: it waits for the Admin, who approves them, runs its check and
+    approves the plugin, rather than being turned away before the Admin has seen it."""
+    registry.assign(record.id, user, client)
+    return {"submitted": True, "name": record.name, "waiting_for_admin": waiting,
+            "note": (f"It is with their Admin: it needs {', '.join(waiting)}, which Bob does not have yet. The Admin "
+                     "approves the library, runs its check and approves the plugin (Admin → Plugins → "
+                     f"{record.name} lists what is left). Tell the user that plainly; it is not usable yet.")}
 
 
 def _problems(problems: list[str]) -> dict[str, object]:
