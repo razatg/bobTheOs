@@ -143,6 +143,9 @@
         ${p.personal ? `<p class="admin-note">From ${esc(p.personal.author)} for ${esc(p.personal.client)}: ${esc(p.personal.summary)}. ${p.status === 'personal' ? 'Until you approve it, only they can use it, with no internet or keys. ' : ''}Approving it makes it live, replaces any earlier copy and switches it on for that client.</p>` : ''}
         ${builtIn ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>
       <div id="pkg-global-admin"></div>`;
+    // Built-in plugins can be renamed too, so this is wired before their early return.
+    $('#pkg-rename').onclick = () => act(`Renamed: people now see ${$('#pkg-label').value.trim() || p.name}.`, () => call(
+      `/api/admin/plugins/${encodeURIComponent(p.name)}/label`, { method: 'PUT', json: { label: $('#pkg-label').value } }));
     if (builtIn) {
       if (p.admin_script) {
         packageAdmin(p.admin_script, p.name)
@@ -157,8 +160,6 @@
       const saved = await call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } });
       if (saved.can_test) { status('Saved. Installing libraries and running its check…'); await call(`${base}/test`, { method: 'POST' }); }
     }));
-    $('#pkg-rename').onclick = () => act(`Renamed: people now see ${$('#pkg-label').value.trim() || p.name}.`, () => call(
-      `/api/admin/plugins/${encodeURIComponent(p.name)}/label`, { method: 'PUT', json: { label: $('#pkg-label').value } }));
     $('#pkg-test') && ($('#pkg-test').onclick = () => { status('Installing libraries and running every command on the test inputs…'); act('Test finished.', () => call(`${base}/test`, { method: 'POST' })); });
     $('#pkg-share') && ($('#pkg-share').onclick = () => act('Approved: it is switched on for that client. Enter any keys on the client\'s PLUGINS tab.', () => call(`${base}/share`, { method: 'POST' })));
     $('#pkg-delete') && ($('#pkg-delete').onclick = async () => {
