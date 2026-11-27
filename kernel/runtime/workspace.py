@@ -46,6 +46,7 @@ class ScopePackage:
     secrets: tuple[str, ...] = ()        # set per client by the Admin; never shown to Bob
     needs_resources: bool = True         # False: needs no data; everyone in the client may use it
     personal: bool = False               # only its author's chats; no network or secrets until shared
+    label: str = ""                      # the name people see, when the Admin renamed it
 
 
 def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: Path, kernel_skills: Path) -> Path:
@@ -75,7 +76,7 @@ def agents_text(packages: list[ScopePackage]) -> str:
         text += "No plugin resources are available to this user yet. Say so and suggest asking the Admin.\n"
     for package in packages:
         how = "`./bob <command>`" if package.engineered else f"the `bob_plugin_run` tool, plugin `{package.name}`"
-        text += f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
+        text += _heading(package, how)
         if not package.engineered:
             text += (f"Its files are in `{package.package_dir}` (links in its skills are relative to that folder). "
                      f"Where its docs run `python`, `python3` or `.venv/bin/python`, call `bob_plugin_run` with plugin "
@@ -103,6 +104,14 @@ def agents_text(packages: list[ScopePackage]) -> str:
                      "with Bob's rules above, Bob's rules win (its setup and credential steps do not apply here). "
                      "Run its code with the `bob_plugin_run` tool as described above.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
     return text
+
+
+def _heading(package: ScopePackage, how: str) -> str:
+    """The plugin's section title; a plugin the Admin renamed shows the name people use, and its id."""
+    if not package.label or package.label == package.name:
+        return f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
+    return (f"### Plugin {package.label} (id `{package.name}`) (commands: {how})\n\nUse when: {package.use_when}\n\n"
+            f"People call it {package.label}; use that name with them.\n\n")
 
 
 def _exchange(package: ScopePackage) -> str:

@@ -23,6 +23,8 @@
     return data;
   }
   const upload = (path, file) => call(`${path}?filename=${encodeURIComponent(file.name)}`, { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } });
+  // A plugin's shown name (the Admin's RENAME), with its id in grey when they differ.
+  const shown = (p) => `${esc(p.label || p.name)}${p.label && p.label !== p.name ? ` <small class="admin-note">${esc(p.name)}</small>` : ''}`;
   const statusIn = (id) => (msg, bad = false) => { const el = document.getElementById(id); if (el) { el.textContent = msg; el.style.color = bad ? 'var(--red, #ff6b6b)' : 'var(--green)'; } };
   const status = statusIn('pkg-status');
   const list = (items) => (items?.length ? `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '<p class="admin-note">None.</p>');
@@ -96,7 +98,7 @@
     const rows = packages.filter((p, i) => packages.findIndex((q) => q.name === p.name) === i);
     const waiting = (p) => p.status !== 'live' && packages.some((q) => q.name === p.name && q.status === 'live');
     const todo = (p) => (p.setup || []).filter((x) => !x.done).length;
-    $('#pkg-list').innerHTML = rows.map((p) => `<button data-pkg="${esc(p.id)}">${esc(p.name)} <span class="pill ${esc(p.status)}">${esc(waiting(p) ? 'update waiting' : p.status)}</span>${p.origin === 'built-in' ? ' <span class="pill">built-in</span>' : ''}${todo(p) ? ` <span class="pill warning">${todo(p)} to do</span>` : ''}</button>`).join('');
+    $('#pkg-list').innerHTML = rows.map((p) => `<button data-pkg="${esc(p.id)}">${shown(p)} <span class="pill ${esc(p.status)}">${esc(waiting(p) ? 'update waiting' : p.status)}</span>${p.origin === 'built-in' ? ' <span class="pill">built-in</span>' : ''}${todo(p) ? ` <span class="pill warning">${todo(p)} to do</span>` : ''}</button>`).join('');
     $('#pkg-list').querySelectorAll('[data-pkg]').forEach((b) => { b.onclick = () => { selectedPackage = b.dataset.pkg; renderPackage(packages.find((p) => p.id === selectedPackage)); }; });
     renderPackage(packages.find((p) => p.id === selectedPackage));
   }
@@ -122,7 +124,8 @@
     const setup = p.setup || [];
     const setupBox = builtIn || !setup.length ? '' : `<h4>SETUP NEEDED · ${setup.filter((x) => x.done).length} of ${setup.length} done</h4><ul>${setup.map((x) => `<li>${x.done ? '☑' : '☐'} ${esc(x.label)}${x.hint ? `<br><span class="admin-note">${esc(x.hint)}</span>` : ''}</li>`).join('')}</ul>`;
     target.innerHTML = `
-      <section><h3>${esc(p.name)} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${builtIn ? ' <span class="pill">built-in</span>' : ''}</h3>${p.source ? `<p class="admin-note">From ${esc(p.source)}</p>` : ''}${reviewBox(p)}${setupBox}${list(p.notes)}
+      <section><h3>${shown(p)} <span class="pill ${esc(p.status)}">${esc(p.status)}</span>${builtIn ? ' <span class="pill">built-in</span>' : ''}</h3>
+        <div class="pkg-row"><input id="pkg-label" value="${esc(p.label || p.name)}" maxlength="40" aria-label="Name people see"><button id="pkg-rename">RENAME</button><span class="admin-note">The name people see. Its id stays <code>${esc(p.name)}</code>.</span></div>${p.source ? `<p class="admin-note">From ${esc(p.source)}</p>` : ''}${reviewBox(p)}${setupBox}${list(p.notes)}
         <h4>WHAT IT IS FOR</h4><p>${esc(s?.use_when || 'The manifest has errors; fix it below.')}</p>
         <h4>CHECKS</h4>${findings}
         ${builtIn ? '' : `<h4>FILES</h4><div class="pkg-row" style="align-items:start"><div><strong>Kept</strong>${list(p.files.kept)}</div><div><strong>Ignored</strong>${list(p.files.ignored)}</div><div><strong>Data offered as inputs</strong>${list(p.files.inputs)}</div></div>`}
@@ -154,6 +157,8 @@
       const saved = await call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } });
       if (saved.can_test) { status('Saved. Installing libraries and running its check…'); await call(`${base}/test`, { method: 'POST' }); }
     }));
+    $('#pkg-rename').onclick = () => act(`Renamed: people now see ${$('#pkg-label').value.trim() || p.name}.`, () => call(
+      `/api/admin/plugins/${encodeURIComponent(p.name)}/label`, { method: 'PUT', json: { label: $('#pkg-label').value } }));
     $('#pkg-test') && ($('#pkg-test').onclick = () => { status('Installing libraries and running every command on the test inputs…'); act('Test finished.', () => call(`${base}/test`, { method: 'POST' })); });
     $('#pkg-share') && ($('#pkg-share').onclick = () => act('Approved: it is switched on for that client. Enter any keys on the client\'s PLUGINS tab.', () => call(`${base}/share`, { method: 'POST' })));
     $('#pkg-delete') && ($('#pkg-delete').onclick = async () => {
@@ -181,10 +186,10 @@
     container.classList.add('pkg-area');
     container.innerHTML = `${STYLE}<div id="client-pkg-status" class="admin-status"></div>` + (packages.length ? packages.map((p) => `
       <section data-client-package="${esc(p.name)}"><div class="pkg-row" style="justify-content:space-between">
-        <h3>${esc(p.name)} <span class="pill">${esc(p.origin)}</span></h3>
+        <h3>${shown(p)} <span class="pill">${esc(p.origin)}</span></h3>
         ${p.status === 'live' ? `<label><input type="checkbox" data-enable="${esc(p.name)}" ${p.enabled ? 'checked' : ''}> USE FOR THIS CLIENT</label>` : `<span class="pill ${esc(p.status)}">${esc(p.status)}</span>`}</div>
         <p class="admin-note">${esc(p.use_when)}</p>
-        <div data-client-setup="${esc(p.name)}">${p.status !== 'live' ? `<p class="warning">Not approved yet. Open PLUGINS → ${esc(p.name)} and work through SETUP NEEDED: its check must pass, then approve it there. It is then switched on here, and you enter its keys on this tab.</p>` : p.enabled ? '' : '<p class="admin-note">Switched off. Switch it on to set it up for this client.</p>'}</div></section>`).join('')
+        <div data-client-setup="${esc(p.name)}">${p.status !== 'live' ? `<p class="warning">Not approved yet. Open PLUGINS → ${esc(p.label || p.name)} and work through SETUP NEEDED: its check must pass, then approve it there. It is then switched on here, and you enter its keys on this tab.</p>` : p.enabled ? '' : '<p class="admin-note">Switched off. Switch it on to set it up for this client.</p>'}</div></section>`).join('')
       : '<p class="admin-note">No live plugins yet. Upload or put one live on the PLUGINS screen.</p>');
     const again = () => renderClientPackages(container, clientId);
     container.querySelectorAll('[data-enable]').forEach((box) => {

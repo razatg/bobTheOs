@@ -44,6 +44,10 @@ CREATE TABLE IF NOT EXISTS plugin_users (
   granted_by TEXT NOT NULL, created_at TEXT NOT NULL,
   PRIMARY KEY(client_instance_id, package_name, user_id)
 );
+-- The name people see for a plugin (the Admin's RENAME); its id stays the package name everywhere else.
+CREATE TABLE IF NOT EXISTS plugin_labels (
+  package_name TEXT PRIMARY KEY, label TEXT NOT NULL, set_by TEXT NOT NULL, created_at TEXT NOT NULL
+);
 """
 PERMISSIONS = ("read", "read_write")
 
@@ -105,6 +109,21 @@ def set_plugin_user(store: Store, client_instance_id: str, package_name: str, us
                   (client_instance_id, package_name, user_id))
 
 
+def plugin_labels(store: Store) -> dict[str, str]:
+    """Plugin id -> the name people see, for the plugins the Admin renamed."""
+    return {row["package_name"]: row["label"] for row in store.all("SELECT package_name, label FROM plugin_labels")}
+
+
+def set_plugin_label(store: Store, package_name: str, label: str, set_by: str) -> None:
+    """Show a plugin under another name; an empty name goes back to its id."""
+    if label:
+        store.run("INSERT INTO plugin_labels (package_name,label,set_by,created_at) VALUES (?,?,?,?) "
+                  "ON CONFLICT(package_name) DO UPDATE SET label=excluded.label, set_by=excluded.set_by",
+                  (package_name, label, set_by, _now()))
+    else:
+        store.run("DELETE FROM plugin_labels WHERE package_name=?", (package_name,))
+
+
 def plugin_footprint(store: Store, package_name: str) -> dict[str, list]:
     """Everything set up for a plugin across clients: where it is switched on, its resources, who was ticked."""
     rows = store.all("SELECT * FROM resources WHERE package_name=?", (package_name,))
@@ -123,7 +142,7 @@ def forget_plugin(store: Store, package_name: str) -> list[Resource]:
     removed = plugin_footprint(store, package_name)["resources"]
     for resource in removed:
         store.run("DELETE FROM resource_grants WHERE resource_id=?", (resource.id,))
-    for table in ("resources", "client_packages", "plugin_users"):
+    for table in ("resources", "client_packages", "plugin_users", "plugin_labels"):
         store.run(f"DELETE FROM {table} WHERE package_name=?", (package_name,))
     return removed
 

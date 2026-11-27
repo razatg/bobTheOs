@@ -1165,7 +1165,8 @@ def job_plugins(store, job_id):
         if name:
             ok=item.get('exit_code') in (None,0) and item.get('status')!='failed'
             used[name]=used.get(name,False) or ok
-    return [{'name':name,'ok':ok} for name,ok in used.items()]
+    labels=package_chat.res.plugin_labels(store)
+    return [{'name':name,'label':labels.get(name,name),'ok':ok} for name,ok in used.items()]
 
 def _step_plugin(item, tools):
     if item.get('tool')=='bob' and item.get('subcommand')=='run':
@@ -1329,6 +1330,7 @@ async def my_packages(request: Request):
     any_resource={r.package_name for r in package_chat.res.list_resources(s,client) if r.is_active}
     resourceless=package_chat.resourceless_plugins(s,STATE_ROOT)
     chosen={p['name']:p['users'] for p in package_chat.chosen_plugins(s,STATE_ROOT,client)}
+    labels=package_chat.res.plugin_labels(s)
     out=[]
     for name in sorted(package_chat.res.enabled_packages(s,client)):
         live=registry.live(name) if name not in builtin else None
@@ -1336,7 +1338,7 @@ async def my_packages(request: Request):
         items=grouped.get(name,[])
         given=name not in chosen or user['role']=='admin' or user['id'] in chosen[name]
         state='ready' if items else 'not_live' if name not in builtin and not live else ('everyone' if given else 'no_access') if name in resourceless else 'no_resource' if name not in any_resource else 'no_access'
-        out.append({'name':name,'use_when':' '.join(str(use_when).split()),'resources':items,'state':state})
+        out.append({'name':name,'label':labels.get(name,name),'use_when':' '.join(str(use_when).split()),'resources':items,'state':state})
     return out
 
 @app.get('/api/accounts')

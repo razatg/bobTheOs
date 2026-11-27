@@ -80,6 +80,8 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
         _add_personal(store, user["id"], row["client_instance_id"], state_root, packages, uploaded)
     if not packages and GOOGLE in builtin:
         packages.append(_engineered(builtin[GOOGLE], ()))  # nothing to open yet: setup and help still work
+    labels = res.plugin_labels(store)
+    packages = [replace(package, label=labels.get(package.name, "")) for package in packages]
     in_scope = [r for package in packages if package.needs_resources for r in by_package.get(package.name, [])]
     google_id = _google_account(by_package.get(GOOGLE, []), focus)
     folders = {wiki_folder(r.external_id, r.id): r.name for r in in_scope}
@@ -209,8 +211,9 @@ def _may_use(store, client: str, user, manifest) -> bool:
 
 def chosen_plugins(store, state_root: Path, client: str) -> list[dict[str, object]]:
     """Plugins switched on for the client that the Admin gives to chosen people, and who has each."""
-    enabled = res.enabled_packages(store, client)
-    return [{"name": name, "use_when": manifest.use_when, "users": sorted(res.plugin_users(store, client, name))}
+    enabled, labels = res.enabled_packages(store, client), res.plugin_labels(store)
+    return [{"name": name, "label": labels.get(name, name), "use_when": manifest.use_when,
+             "users": sorted(res.plugin_users(store, client, name))}
             for name, manifest in sorted(plugin_manifests(store, state_root).items())
             if name in enabled and not manifest.resources and manifest.access == "chosen"]
 

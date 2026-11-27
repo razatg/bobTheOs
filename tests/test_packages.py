@@ -599,6 +599,30 @@ class GatewayPackageTests(unittest.TestCase):
     def _login(self, email, password):
         return {"X-CSRF-Token": self.client.post("/auth/login", json={"identifier": email, "password": password}).json()["csrf"]}
 
+    def test_the_admin_renames_a_plugin_for_people_and_its_id_stays(self):
+        csrf, client_id = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        base = f"/api/admin/clients/{client_id}"
+        self.client.put(f"{base}/packages/scheduler/enabled", headers=h, json={"enabled": True})
+        renamed = self.client.put("/api/admin/plugins/scheduler/label", headers=h, json={"label": "  JTBD "})
+        self.assertEqual(renamed.json(), {"name": "scheduler", "label": "JTBD"}, renamed.text)
+        for taken in ("plugin-builder", "jtbd"):     # another plugin's id or shown name
+            self.assertEqual(self.client.put("/api/admin/plugins/creative-studio/label", headers=h,
+                                             json={"label": taken}).status_code, 400)
+        self.assertEqual(self.client.put("/api/admin/plugins/nope/label", headers=h, json={"label": "X"}).status_code, 404)
+        listed = {p["name"]: p["label"] for p in self.client.get("/api/admin/packages", headers=h).json()}
+        self.assertEqual((listed["scheduler"], listed["plugin-builder"]), ("JTBD", "plugin-builder"))
+        offered = {p["name"]: p["label"] for p in self.client.get(f"{base}/packages", headers=h).json()}
+        self.assertEqual(offered["scheduler"], "JTBD")
+        self.assertEqual({p["name"]: p["label"] for p in self.client.get("/api/packages").json()}["scheduler"], "JTBD")
+        agents = (Path(self._chat(h)["workspace"]) / "AGENTS.md").read_text()
+        self.assertIn("### Plugin JTBD (id `scheduler`)", agents)
+        self.assertIn("People call it JTBD", agents)
+        # Back to its id.
+        self.client.put("/api/admin/plugins/scheduler/label", headers=h, json={"label": ""})
+        listed = {p["name"]: p["label"] for p in self.client.get("/api/admin/packages", headers=h).json()}
+        self.assertEqual(listed["scheduler"], "scheduler")
+
     def test_anyone_builds_a_personal_plugin_in_chat_and_the_admin_shares_it(self):
         from kernel.catalog.submit import submit_folder
 

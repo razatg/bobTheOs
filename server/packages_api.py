@@ -241,11 +241,39 @@ def builtin_payload(package: BuiltinPackage) -> dict[str, object]:
 
 # ------------------------------------------------------------------ global catalog
 
+def labelled(store, items: list[dict]) -> list[dict]:
+    """Each plugin's shown name (`label`): the Admin's RENAME, else its id."""
+    labels = res.plugin_labels(store)
+    return [{**item, "label": labels.get(item["name"], item["name"])} for item in items]
+
+
 @router.get("/api/admin/packages")
 async def list_packages(request: Request):
     await admin_only(request)
     reg = registry(request)
-    return [builtin_payload(p) for p in builtins()] + [package_payload(reg, record) for record in reg.list()]
+    return labelled(reg.store, [builtin_payload(p) for p in builtins()] + [package_payload(reg, record) for record in reg.list()])
+
+
+class LabelIn(BaseModel):
+    label: str = ""
+
+
+@router.put("/api/admin/plugins/{name}/label")
+async def rename_plugin(name: str, body: LabelIn, request: Request):
+    """Rename a plugin for people (its id stays). An empty name goes back to the id."""
+    user = await admin_only(request)
+    reg = registry(request)
+    names = {p.manifest().name for p in builtins()} | {record.name for record in reg.list()}
+    if name not in names:
+        raise HTTPException(404, "plugin not found")
+    label = " ".join(body.label.split())
+    if len(label) > 40:
+        raise HTTPException(400, "Keep the name to 40 characters")
+    taken = {other: shown for other, shown in res.plugin_labels(reg.store).items() if other != name}
+    if label and label.casefold() in {n.casefold() for n in names - {name}} | {s.casefold() for s in taken.values()}:
+        raise HTTPException(400, f"Another plugin is already called {label}")
+    res.set_plugin_label(reg.store, name, "" if label == name else label, user["id"])
+    return {"name": name, "label": label or name}
 
 
 @router.post("/api/admin/packages")
@@ -266,7 +294,7 @@ async def upload_package(request: Request):
 async def get_package(package_id: str, request: Request):
     await admin_only(request)
     reg = registry(request)
-    return package_payload(reg, _lifecycle(lambda: reg.get(package_id)))
+    return labelled(reg.store, [package_payload(reg, _lifecycle(lambda: reg.get(package_id)))])[0]
 
 
 @router.put("/api/admin/packages/{package_id}")
@@ -478,7 +506,7 @@ async def client_packages(client_id: str, request: Request):
     return [{**item, "enabled": item["name"] in enabled,
              "connected": sorted(connection(store, client_id, item["name"]).secrets) if item.get("secrets") else [],
              "resources": [resource_payload(store, r) for r in resources if r.package_name == item["name"]]}
-            for item in live_catalog(request)]
+            for item in labelled(store, live_catalog(request))]
 
 
 class PluginUserIn(BaseModel):
