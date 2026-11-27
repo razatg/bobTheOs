@@ -27,7 +27,7 @@
     const note = (p) => (p.resources.length || p.state === 'everyone' ? '' : ` <small>(${esc(why[p.state] || '')})</small>`);
     const hover = (p) => [p.use_when, p.resources.map((r) => r.name).join(' · ')].filter(Boolean).join(' — ');
     target.innerHTML = packages.length ? `<span class="panel-packages">${packages.map((p) =>
-        `<span title="${esc(hover(p))}">${esc(p.name)}${note(p)}</span>`).join(', ')}</span>`
+        `<span class="panel-plugin" tabindex="0" title="${esc(hover(p))}">${esc(p.name)}</span>${note(p)}`).join(', ')}</span>`
       : 'None yet — ask your Admin';
   }
 
