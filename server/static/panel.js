@@ -23,8 +23,11 @@
     const packages = await api('/api/packages');
     const why = { everyone: 'ready to use', not_live: 'not live yet — ask your Admin', no_resource: 'no data added yet — ask your Admin',
                   no_access: 'no access yet — ask your Admin' };
-    target.innerHTML = packages.length ? `<ul class="panel-packages">${packages.map((p) => `<li title="${esc(p.use_when)}">
-        <b>${esc(p.name)}</b><small>${p.resources.length ? p.resources.map((r) => esc(r.name)).join(' · ') : esc(why[p.state] || '')}</small></li>`).join('')}</ul>`
+    // One line, comma separated; a plugin not ready yet says why, and hovering shows what it is for and its data.
+    const note = (p) => (p.resources.length || p.state === 'everyone' ? '' : ` <small>(${esc(why[p.state] || '')})</small>`);
+    const hover = (p) => [p.use_when, p.resources.map((r) => r.name).join(' · ')].filter(Boolean).join(' — ');
+    target.innerHTML = packages.length ? `<span class="panel-packages">${packages.map((p) =>
+        `<span title="${esc(hover(p))}">${esc(p.name)}${note(p)}</span>`).join(', ')}</span>`
       : 'None yet — ask your Admin';
   }
 

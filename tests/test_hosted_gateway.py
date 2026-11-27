@@ -547,7 +547,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(info.json()['account_name'], 'Demo Account')
         self.assertEqual(info.json()['model'], 'CODEX / gpt-5.6-luna')
         self.assertEqual(info.json()['name'], 'BOB')
-        self.assertEqual(info.json()['role'], 'SENIOR PERFORMANCE MARKETING LEAD')
+        self.assertEqual((info.json()['role'], info.json()['specialty']), ('THE GROWTH GUY', 'ALL THINGS GROWTH'))
         self.assertEqual(info.json()['photo_url'], '/static/assets/bob-agent-card.png')
         self.assertIn('.-""""""""-.', info.json()['ascii'])
     def test_invite_authorization_and_conversation_resume(self):
