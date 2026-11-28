@@ -220,8 +220,7 @@ shared, read-only robot account per client, entered on CONNECTION.
 | **Meta Ads** | A **system user** in Business Manager, given the ad accounts with view-only access; a token for it with `ads_read` | `META_ACCESS_TOKEN`, and ad account ids as a setting or from the person | `graph.facebook.com` |
 | **AppsFlyer** | An **API token (V2)** from the account admin, ideally for a read-only team member | `APPSFLYER_API_TOKEN` | `hq1.appsflyer.com` |
 | **A database** (Postgres, MySQL) | A **dedicated read-only user** and its connection URL | `…_DSN` or `…_DATABASE_URL` | the database host (the part of the URL after `@`, without the port) |
-| **An internal API** | An API key for a robot account, read-only | `…_API_KEY`, and `…_BASE_URL` if it changes per client | the API's host |
-| **Basic login** (username and password) | A robot user, read-only | `…_USERNAME`, `…_PASSWORD` | the host |
+| **Any other API** | See [Any other API](#any-other-api) below | | the API's host |
 
 **Notes**
 - **Google service accounts:** one service account can serve several Google APIs; each API must be
@@ -237,3 +236,28 @@ shared, read-only robot account per client, entered on CONNECTION.
   tokens through a browser login with no service account or system user.
 - Other systems (TikTok, Snap, other MMPs, CRMs) follow the same pattern: a robot or system account, its
   token or key file on CONNECTION, and its API host under `network:`.
+
+### Any other API
+
+Most APIs sign in one of the ways below. Ask the system owner which one theirs uses, for a **robot account
+that can only read**, and **which address** to call (it may differ per client or between test and live).
+
+| How the API signs in | Ask for | Keys on the label (examples) | Sites (`network:`) |
+|---|---|---|---|
+| **API key** (sent in a header or the URL) | An API key for a robot account | `ACME_API_KEY` | the API's host, e.g. `api.acme.com` |
+| **Bearer token** (`Authorization: Bearer …`) | A long-lived token for a robot or service user | `ACME_TOKEN` | the API's host |
+| **Username and password** (basic auth) | A robot user and its password | `ACME_USERNAME`, `ACME_PASSWORD` | the API's host |
+| **Client id and secret** (OAuth "client credentials": the plugin swaps them for a short-lived token itself) | An app or client registered for server-to-server use, with read-only scopes | `ACME_CLIENT_ID`, `ACME_CLIENT_SECRET` | the API's host **and** its token host, e.g. `auth.acme.com` |
+| **Key file or certificate** | The file, for a robot account | `ACME_KEY_FILE` (`file: true`) | the API's host (and token host, if any) |
+| **Different address per client** | Each client's address | add `ACME_BASE_URL` beside the key | every client's host |
+
+**Checks before you build on it**
+- **The robot can only read.** If the API has no read-only role, say so in the review; the Admin decides.
+- **No browser step.** If the only way to sign in is a person clicking through a login page, or the token
+  lasts hours and must be renewed by hand, it doesn't fit yet. Ask whether the API has a service account,
+  system user or API key instead.
+- **Every host is listed**: the API, its token host, and any download host its reports come from. A missing
+  host shows up as a connection error on the first real run, not in the check.
+- **Limits:** note any rate limit or quota in the plugin's docs, so a long run doesn't get blocked halfway.
+- **The plugin reads the key from its setting** (`os.environ["ACME_API_KEY"]`), never from a file in the folder
+  or a value written in the code.
