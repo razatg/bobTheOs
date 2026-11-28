@@ -71,7 +71,8 @@ For growthos, that's the database administrator. They send the **read-only repor
 read-only user) **straight to the Bob Admin**, in a password manager share, never through Bob's chat.
 
 Other systems have the same thing under another name: a Google *service account*, a Meta *system user*,
-an *API token*. Always read-only, and limited to what Bob needs. See [Keys and sign-in](#keys-and-sign-in).
+an *API token*. Always read-only, and limited to what Bob needs. See [Keys and sign-in](#keys-and-sign-in), and
+[Appendix: common systems](#appendix-common-systems) for what to ask for, system by system.
 
 ## Step 3 · Admin: work through SETUP NEEDED
 
@@ -199,3 +200,40 @@ A plugin's docs are written for someone's machine. In Bob, two layers apply:
 > sites it lists, each person signing in with their own account, fetching from GitHub with Codex as the
 > brain, and plugins that change shared systems (writing to a database, changing bids), which stay
 > operator tools outside Bob's chat.
+
+---
+
+## Appendix: common systems
+
+What to ask the system owner for, what the plugin's label lists, and how the Admin enters it. The key
+names below are examples: the label always uses **the name the plugin's code reads**. Every row is one
+shared, read-only robot account per client, entered on CONNECTION.
+
+| System | Ask the system owner for | Keys on the label (examples) | Sites (`network:`) |
+|---|---|---|---|
+| **GA4** (Google Analytics) | A Google Cloud **service account** with the Analytics Data API on, added as **Viewer** on the GA4 property; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`), and the property id as a setting or from the person | `oauth2.googleapis.com`, `analyticsdata.googleapis.com` |
+| **BigQuery** | A service account with **BigQuery Data Viewer** and **BigQuery Job User** on the project; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`) | `oauth2.googleapis.com`, `bigquery.googleapis.com` |
+| **Google Sheets / Drive** | A service account; the sheet or folder **shared with its email as Viewer**; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`) | `oauth2.googleapis.com`, `sheets.googleapis.com` (Drive: `www.googleapis.com`) |
+| **Search Console** | A service account added as a **restricted user** on the property; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`) | `oauth2.googleapis.com`, `searchconsole.googleapis.com` |
+| **DV360** | A service account added as a **Read only** user on the partner or advertisers; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`) | `oauth2.googleapis.com`, `displayvideo.googleapis.com`; for reports also `doubleclickbidmanager.googleapis.com`, `storage.googleapis.com` |
+| **Google Ads** | Nothing: use Bob's **built-in Google Ads plugin**, which has its own sign-in and Admin setup | — | — |
+| **Meta Ads** | A **system user** in Business Manager, given the ad accounts with view-only access; a token for it with `ads_read` | `META_ACCESS_TOKEN`, and ad account ids as a setting or from the person | `graph.facebook.com` |
+| **AppsFlyer** | An **API token (V2)** from the account admin, ideally for a read-only team member | `APPSFLYER_API_TOKEN` | `hq1.appsflyer.com` |
+| **A database** (Postgres, MySQL) | A **dedicated read-only user** and its connection URL | `…_DSN` or `…_DATABASE_URL` | the database host (the part of the URL after `@`, without the port) |
+| **An internal API** | An API key for a robot account, read-only | `…_API_KEY`, and `…_BASE_URL` if it changes per client | the API's host |
+| **Basic login** (username and password) | A robot user, read-only | `…_USERNAME`, `…_PASSWORD` | the host |
+
+**Notes**
+- **Google service accounts:** one service account can serve several Google APIs; each API must be
+  switched on in its Google Cloud project, and the account given access in each product (GA4, Sheets,
+  DV360…). Some companies block creating key files (an organisation policy); then the Google Cloud admin
+  has to allow it for this account. The JSON key holds a private key: it goes to the Admin like any other key.
+- **Meta:** a system user's token can be set never to expire. A token from a person's own login expires
+  and stops the plugin, so always use a system user.
+- **Several clients:** each client's CONNECTION has its own values, so each can use its own robot account
+  and its own GA4 property or ad accounts.
+- **Rotating:** create the new key at the source, paste it on CONNECTION, then delete the old key at the source.
+- **Doesn't fit yet:** each person signing in with their own account, and systems that only give short-lived
+  tokens through a browser login with no service account or system user.
+- Other systems (TikTok, Snap, other MMPs, CRMs) follow the same pattern: a robot or system account, its
+  token or key file on CONNECTION, and its API host under `network:`.
