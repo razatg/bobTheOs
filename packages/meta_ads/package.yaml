@@ -1,0 +1,18 @@
+name: meta-ads
+version: 1
+owner: bob
+use_when: >-
+  Questions about Meta (Facebook and Instagram) ads: ad accounts, campaign, ad set and ad performance with
+  breakdowns and date ranges, trends, anomalies, benchmarks, opportunity score, creatives and audiences.
+  Read-only: it never creates, edits, activates or pauses anything.
+resources: false
+secrets:
+  META_ACCESS_TOKEN:
+    label: Meta system-user access token (Employee role; ads_read and ads_mcp_management)
+    get_from: Your Meta Business admin (Business Settings → System users; give it the ad accounts with view-only access)
+network: [mcp.facebook.com]
+commands:
+  accounts: python tools/meta_ads.py accounts
+  tools: python tools/meta_ads.py tools
+  call: python tools/meta_ads.py call
+timeout: 600

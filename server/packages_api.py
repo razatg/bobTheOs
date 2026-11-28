@@ -477,7 +477,8 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
         manifest = package.manifest()
         items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in", "status": "live",
                       "use_when": manifest.use_when, "inputs": [], "secrets": manifest.secrets,
-                      "needs_resources": manifest.resources, "admin_script": admin_script(package, manifest.name)})
+                      "secret_help": manifest.secret_help, "needs_resources": manifest.resources,
+                      "admin_script": admin_script(package, manifest.name)})
     seen: set[str] = set()
     records = registry(request).list()
     for record in sorted(records, key=lambda r: (r.name, r.status != "live", -r.version)):

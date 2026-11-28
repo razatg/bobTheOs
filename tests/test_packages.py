@@ -892,6 +892,38 @@ class GatewayPackageTests(unittest.TestCase):
         entry = json.loads(Path(call["environment"]["BOB_PACKAGES_FILE"]).read_text())["creative-studio"]
         self.assertTrue(entry["manifest"].endswith("packages/creative_studio/package.yaml"))
 
+    def test_meta_ads_ships_with_bob_and_takes_its_token_on_connection(self):
+        csrf, client_id = self.admin()
+        h = {"X-CSRF-Token": csrf}
+        base = f"/api/admin/clients/{client_id}"
+        self.client.put(f"{base}/packages/meta-ads/enabled", headers=h, json={"enabled": True})
+        offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}["meta-ads"]
+        self.assertEqual((offered["origin"], offered["enabled"], offered["connected"]), ("built-in", True, []))
+        self.assertIn("System users", offered["secret_help"]["META_ACCESS_TOKEN"])
+        saved = self.client.put(f"{base}/packages/meta-ads/connection", headers=h,
+                                json={"secrets": {"META_ACCESS_TOKEN": "meta-tok-9"}})
+        self.assertEqual(saved.json()["connected"], ["META_ACCESS_TOKEN"], saved.text)
+        conversation = self.client.post("/api/conversations", headers=h).json()["id"]
+        seen = {}
+        runner = self.app.state.runner
+        original = runner.run
+
+        async def capture(backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
+            seen.update(keys=json.loads(Path(policy.environment["BOB_CONNECTIONS_FILE"]).read_text()),
+                        agents=(Path(workspace) / "AGENTS.md").read_text())
+            return await original(backend, session_id, prompt, workspace, policy, emit, cancel_event)
+
+        runner.run = capture
+        sent = self.client.post(f"/api/conversations/{conversation}/messages", headers=h,
+                                json={"content": "How did Meta do last week?"}).json()
+        for _ in range(200):
+            if self.client.get(f"/api/jobs/{sent['job_id']}").json()["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.01)
+        self.assertEqual(seen["keys"]["meta-ads"], {"META_ACCESS_TOKEN": "meta-tok-9"})
+        self.assertIn("the `bob_plugin_run` tool, plugin `meta-ads`", seen["agents"])
+        self.assertNotIn("meta-tok-9", seen["agents"])
+
     def test_a_plugins_secret_reaches_only_the_jobs_secret_folder(self):
         csrf, client_id = self.admin()
         h = {"X-CSRF-Token": csrf}
