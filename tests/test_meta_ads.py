@@ -57,6 +57,18 @@ class MetaAdsTests(unittest.TestCase):
                      "ads_boost_ig_post", "ads_get_and_update", "ads_create_ad", "something_else"):
             self.assertFalse(meta_ads.is_read_tool(name), name)
 
+    def test_metas_own_tool_list_splits_into_reads_and_changes(self):
+        # Every tool on Meta's "ad creation and management" page, as Meta names them.
+        reads = ("ads_get_ad_accounts ads_get_ad_account_pages ads_get_pages_for_business ads_get_user_pages "
+                 "ads_get_field_context ads_get_creatives ads_get_creative_ads ads_get_ad_images ads_get_ad_videos "
+                 "ads_get_ad_preview ads_get_ad_entities ads_library_search ads_get_ig_accounts ads_get_ig_media "
+                 "ads_get_ad_account_custom_audiences ads_get_custom_audience ads_get_custom_audience_adsets").split()
+        changes = ("ads_create_campaign ads_create_ad_set ads_create_ad ads_update_entity ads_activate_entity "
+                   "ads_create_creative ads_boost_ig_post ads_create_custom_audience ads_update_custom_audience "
+                   "ads_update_custom_audience_users ads_delete_custom_audience").split()
+        self.assertEqual([n for n in reads if not meta_ads.is_read_tool(n)], [])
+        self.assertEqual([n for n in changes if meta_ads.is_read_tool(n)], [])
+
     def test_accounts_opens_a_session_and_sends_the_token_only_to_meta(self):
         fake = FakeMeta(answers={"ads_get_ad_accounts": {"content": [{"type": "text", "text": "act_1 Rides"}]}})
         code, text = run(["accounts"], fake)
