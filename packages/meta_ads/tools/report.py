@@ -334,6 +334,8 @@ def results_by_event(rows: list[dict]) -> list[str]:
     lines = ["", "Results by optimisation event (each ad set's own event; events are never added together):",
              f"| event | amount_spent | {head} |", "|" + "---|" * (2 + 2 * len(windows_seen))]
     for event, entry in sorted(events.items(), key=lambda item: -item[1]["amount_spent"]):
+        if not any(entry.values()):
+            continue          # entities that didn't deliver: no spend, no results
         cells = " | ".join(f"{format_float(entry[c])} | {ratio(entry['amount_spent'], entry[c])}" for c in windows_seen)
         lines.append(f"| {event} | {format_float(entry['amount_spent'])} | {cells} |")
     return lines
@@ -410,8 +412,10 @@ def _period(call: Call, ask: Ask, window: Window) -> dict:
     for row in rows:
         row.update(derived(row))
     reference, problems, more = _reference(call, ask, window, rows)
-    if any(str(row.get("results")) == "Not available" for row in rows):
-        more.append("Meta gives no results for rows that mix optimisation events (it does at adset or ad level)")
+    missing = sum(1 for row in rows if str(row.get("results")).startswith("Not available"))
+    if missing:
+        more.append(f"Meta gave no results for {missing} rows" + (": per-window results come at adset or ad level"
+                    if ask.level in ("campaign", "ad_account") else ""))
     name = f"meta-report-{ask.level}{'-' + ask.breakdown if ask.breakdown else ''}-{ask.by}-{stamp(window)}.csv"
     file = write(output_dir() / name, rows, columns(rows, ask.level, ask.breakdown))
     return {"window": window, "rows": rows, "notes": notes + unnamed + more, "problems": problems or [],
