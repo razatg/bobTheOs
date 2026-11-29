@@ -119,9 +119,9 @@ def _conversation_file(value: str, roots: list[Path]) -> Path | None:
         path = Path(value).expanduser()
         path = (Path.cwd() / path) if not path.is_absolute() else path
         real = path.resolve()
+        if not real.is_file():   # raises for text no file could be named, e.g. JSON over 255 characters
+            return None
     except (OSError, ValueError):
-        return None
-    if not real.is_file():
         return None
     inside = any(real.is_relative_to(root) or path.absolute().is_relative_to(root) for root in roots)
     return real if inside else None

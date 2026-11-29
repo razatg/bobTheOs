@@ -165,6 +165,12 @@ class HandoverTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("does not take creative files", err)
 
+    def test_a_long_argument_is_text_not_a_file_name(self):
+        long_json = json.dumps({"fields": ["spend"] * 40})   # over 255 characters: no file could have this name
+        self.assertGreater(len(long_json), 255)
+        self.assertIsNone(handover._conversation_file(long_json, [self.workspace]))
+        self.assertIsNone(handover._conversation_file("x/" + "y" * 300, [self.workspace]))
+
     def test_a_plugin_without_its_connection_does_not_run(self):
         Path(self.env[handover.ENV_CONNECTIONS]).write_text("{}")
         code, _out, err = self.run_bob("--images", str(self.image_set))
