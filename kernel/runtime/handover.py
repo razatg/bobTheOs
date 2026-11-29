@@ -3,7 +3,8 @@
 Before the command: every option value that names a file in this conversation (its workspace, its state
 folder or the client wiki) is copied into the run, read-only, and the option is pointed at the copy. A
 handoff file (kernel.handoff) brings every file it lists. The plugin's secrets for this client are
-written to a file only this run can read.
+written to a file only this run can read. The resource's own id (BOB_RESOURCE_ID, e.g. an ad account) and its
+settings, defaults filled in (BOB_SETTINGS, JSON; kernel.catalog.settings), come with it.
 
 After the command: a `result.json` the command left in BOB_RESULT_DIR is saved to Bob's memory by the
 kernel, with where it came from (kernel.memory.provenance.run_provenance); the plugin never writes the wiki.
@@ -46,7 +47,8 @@ class Handover:
 
 
 def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
-            environment: dict[str, str] | None = None, *, personal: bool = False) -> Handover:
+            environment: dict[str, str] | None = None, *, personal: bool = False,
+            resource_info: dict | None = None) -> Handover:
     """`personal`: a plugin only its author uses, not yet shared: it runs without its keys and network even
     when it declares them (it falls back to the files it is given) until the Admin makes it available."""
     env = environment if environment is not None else dict(os.environ)
@@ -59,6 +61,7 @@ def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
     new_args = [_stage_option(item, staged, roots, handed, manifest) for item in args]
     values = {} if personal else _secret_values(manifest, env)
     secrets, secret_dir, variables = _hand_secrets(manifest, values, env, run_id)
+    variables += _resource_variables(resource_info or {})
     extras = RunExtras(staged=staged if staged.exists() else None, secrets_file=secrets, result_dir=result_dir,
                        network=bool(manifest.network) and not personal, variables=variables, secret_dir=secret_dir)
     cleanup = [path for path in (staged, secrets, secret_dir) if path]
@@ -79,6 +82,16 @@ def result(handover: Handover) -> dict | None:
     if not isinstance(value, dict):
         raise HandoverError(f"{RESULT_FILE} must be an object")
     return value
+
+
+def _resource_variables(info: dict) -> tuple[tuple[str, str], ...]:
+    """The resource's own id and settings, for plugins that read them (a plugin without either gets neither)."""
+    found = []
+    if info.get("external_id"):
+        found.append(("BOB_RESOURCE_ID", str(info["external_id"])))
+    if info.get("settings"):
+        found.append(("BOB_SETTINGS", json.dumps(info["settings"], sort_keys=True)))
+    return tuple(found)
 
 
 def _conversation_roots(env: dict[str, str]) -> list[Path]:

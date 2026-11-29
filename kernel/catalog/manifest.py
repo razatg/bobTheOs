@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from kernel.catalog.settings import SettingSpec, parse_settings
 from kernel.handoff import HANDOFF_TYPES
 
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
@@ -21,7 +22,7 @@ PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 ALLOWED_TOP_LEVEL = {
     "name", "version", "owner", "use_when", "writes", "python", "inputs", "commands",
     "connection", "proposals", "requires", "produces", "knowledge",
-    "accepts", "network", "binaries", "secrets", "timeout", "resources", "access", "test",
+    "accepts", "network", "binaries", "secrets", "timeout", "resources", "access", "test", "resource_settings",
 }
 HOST_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 DEFAULT_TIMEOUT, LONGEST_TIMEOUT = 300, 1800
@@ -77,6 +78,7 @@ class PackageManifest:
     resources: bool = True               # False: needs no client data; everyone in the client may use it once
                                          # it is switched on, and its work lands with what it was made for
     access: str = "everyone"             # with resources: false, "chosen": only people the Admin ticks
+    resource_settings: tuple[SettingSpec, ...] = ()   # values the Admin sets per resource (kernel.catalog.settings)
 
     def _secret(self, name: str) -> str | dict[str, object]:
         if name not in self.secret_help and name not in self.secret_files:
@@ -119,6 +121,8 @@ class PackageManifest:
             data["resources"] = False
         if self.access != "everyone":
             data["access"] = self.access
+        if self.resource_settings:
+            data["resource_settings"] = {spec.name: spec.to_dict() for spec in self.resource_settings}
         return data
 
 
@@ -164,6 +168,7 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
         problems.append(f"accepts may list only: {', '.join(HANDOFF_TYPES)}")
     knowledge = _knowledge(raw.get("knowledge"), problems)
     sandbox = _sandbox(raw, problems)
+    resource_settings = _resource_settings(raw, sandbox["resources"], problems)
     if problems:
         raise ManifestError(problems)
     return PackageManifest(
@@ -181,8 +186,16 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
         produces=produces,
         knowledge=knowledge,
         accepts=accepts,
+        resource_settings=resource_settings,
         **sandbox,
     )
+
+
+def _resource_settings(raw: Mapping[str, Any], resources: bool, problems: list[str]) -> tuple[SettingSpec, ...]:
+    specs = parse_settings(raw.get("resource_settings"), problems)
+    if specs and not resources:
+        problems.append("resource_settings are set per resource, so they need resources (not resources: false)")
+    return specs
 
 
 def _sandbox(raw: Mapping[str, Any], problems: list[str]) -> dict[str, Any]:

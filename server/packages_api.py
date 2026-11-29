@@ -18,6 +18,7 @@ from kernel.catalog.builtin import BuiltinPackage, builtin_packages
 from kernel.catalog.check import check_package, has_errors
 from kernel.catalog.deps import allowed_libraries, unapproved_libraries
 from kernel.catalog.manifest import ManifestError
+from kernel.catalog.settings import SettingsError, check_values, effective, merged
 from kernel.catalog.registry import LifecycleError, PackageRecord, PackageRegistry, copy_input
 from kernel.catalog.upload import UploadError
 from kernel.identity import resources as res
@@ -38,6 +39,14 @@ class ManifestIn(BaseModel):
 class ResourceIn(BaseModel):
     package_name: str
     name: str
+    external_id: str = ""    # the resource's own id where it has one (an ad account id); else from its name
+
+
+class ResourceSettingsIn(BaseModel):
+    settings: dict[str, object]
+
+
+EXTERNAL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 class SettingsIn(BaseModel):
@@ -465,9 +474,13 @@ def resource_payload(store, resource: res.Resource) -> dict[str, object]:
     paths = res.resource_paths(state_root(), resource)
     inputs = {p.name: sorted(f.name for f in p.iterdir() if f.is_file())
               for p in sorted(paths.inputs.iterdir()) if p.is_dir()} if paths.inputs.exists() else {}
+    manifest = plugin_manifests(store, state_root()).get(resource.package_name)
+    specs = manifest.resource_settings if manifest else ()
     return {"id": resource.id, "name": resource.name, "external_id": resource.external_id,
             "package_name": resource.package_name, "is_active": resource.is_active,
-            "grants": res.grants_for(store, resource), "inputs": inputs}
+            "grants": res.grants_for(store, resource), "inputs": inputs,
+            "settings": effective(specs, resource.settings), "set_settings": sorted(k for k in resource.settings
+                                                                                   if any(s.name == k for s in specs))}
 
 
 def live_catalog(request: Request) -> list[dict[str, object]]:
@@ -478,7 +491,7 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
         items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in", "status": "live",
                       "use_when": manifest.use_when, "inputs": [], "secrets": manifest.secrets,
                       "secret_help": manifest.secret_help, "needs_resources": manifest.resources,
-                      "admin_script": admin_script(package, manifest.name)})
+                      "resource_settings": _setting_specs(manifest), "admin_script": admin_script(package, manifest.name)})
     seen: set[str] = set()
     records = registry(request).list()
     for record in sorted(records, key=lambda r: (r.name, r.status != "live", -r.version)):
@@ -488,13 +501,18 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
         try:
             manifest = record.manifest()
             use_when, inputs, secrets = manifest.use_when, [asdict(i) for i in manifest.inputs], manifest.secrets
-            needs, help_text = manifest.resources, manifest.secret_help
+            needs, help_text, settings = manifest.resources, manifest.secret_help, _setting_specs(manifest)
         except ManifestError:
-            use_when, inputs, secrets, needs, help_text = "", [], {}, True, {}
+            use_when, inputs, secrets, needs, help_text, settings = "", [], {}, True, {}, []
         items.append({"name": record.name, "version": record.version, "origin": "uploaded", "status": record.status,
                       "use_when": use_when, "inputs": inputs, "secrets": secrets, "secret_help": help_text,
-                      "needs_resources": needs, "admin_script": ""})
+                      "needs_resources": needs, "resource_settings": settings, "admin_script": ""})
     return items
+
+
+def _setting_specs(manifest) -> list[dict[str, object]]:
+    """What the Admin may set per resource, for the client's PLUGINS tab to draw its form from."""
+    return [{"name": spec.name, **spec.to_dict()} for spec in manifest.resource_settings]
 
 
 @router.get("/api/admin/clients/{client_id}/packages")
@@ -581,8 +599,11 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
     if body.package_name not in res.enabled_packages(store, client_id):
         raise HTTPException(409, f"switch {body.package_name} on for this client first")
     # The slug is the resource's folder in the client wiki; it stays put if the resource is renamed.
+    external = body.external_id.strip()
+    if external and not EXTERNAL_ID.match(external):
+        raise HTTPException(400, "the id may use letters, digits, dot, dash and underscore (up to 64), e.g. 123456789")
     resource = _lifecycle(lambda: res.create_resource(store, client_id, body.package_name, body.name, user["id"],
-                                                      external_id=wiki_slug(body.name)))
+                                                      external_id=external or wiki_slug(body.name)))
     paths = res.resource_paths(state_root(), resource)
     sample = reg.sample_resource(package.id) if package else None
     if sample and sample.inputs.exists():
@@ -604,6 +625,24 @@ async def upload_resource_input(client_id: str, resource_id: str, name: str, req
     finally:
         source.unlink(missing_ok=True)
     return resource_payload(store, resource)
+
+
+@router.put("/api/admin/clients/{client_id}/resources/{resource_id}/settings")
+async def set_resource_settings(client_id: str, resource_id: str, body: ResourceSettingsIn, request: Request):
+    """The resource's settings, as its plugin declares them (package.yaml `resource_settings`); a blank value
+    goes back to the default. Its runs get them from the next run on."""
+    await admin_for(request, client_id)
+    store = request.app.state.store
+    resource = _resource(store, client_id, resource_id)
+    manifest = plugin_manifests(store, state_root()).get(resource.package_name)
+    if not manifest or not manifest.resource_settings:
+        raise HTTPException(404, f"{resource.package_name} has no settings")
+    try:
+        cleaned = check_values(manifest.resource_settings, body.settings)
+    except SettingsError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    updated = res.update_resource(store, resource, settings=merged(resource.settings, cleaned))
+    return resource_payload(store, updated)
 
 
 @router.post("/api/admin/clients/{client_id}/resources/{resource_id}/grants")

@@ -77,7 +77,8 @@ def run_package_command(args: argparse.Namespace) -> int:
             raise RunError(f"{manifest.name} needs the keys its Admin entered, which only Bob's tools can hand over: "
                            f"run it with the bob_plugin_run tool (plugin {manifest.name}), not ./bob run in the shell")
         resource = ResourcePaths(Path(package["resources"][resource_name]))
-        handed = handover.prepare(manifest, resource, extra, personal=bool(package.get("personal")))
+        handed = handover.prepare(manifest, resource, extra, personal=bool(package.get("personal")),
+                                  resource_info=(package.get("resource_info") or {}).get(resource_name))
     except (OSError, ManifestError, RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2

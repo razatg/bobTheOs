@@ -213,8 +213,24 @@
     }
   }
 
+  // A resource's settings, drawn from what the plugin declares (package.yaml resource_settings).
+  function settingsForm(p, r) {
+    const specs = p.resource_settings || [];
+    if (!specs.length) return '';
+    const field = (s) => {
+      const value = r.settings[s.name] ?? '';
+      const set = (r.set_settings || []).includes(s.name);
+      const input = s.choices
+        ? `<select data-setting="${esc(s.name)}">${s.choices.map((c) => `<option value="${esc(c)}" ${String(value) === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`
+        : `<input data-setting="${esc(s.name)}" ${s.type === 'number' ? 'inputmode="decimal"' : ''} value="${esc(String(value))}" placeholder="${s.default != null ? 'default ' + esc(String(s.default)) : 'not set'}">`;
+      return `<label>${esc(s.label)}${set ? '' : ' <span class="admin-note">(default)</span>'}${input}</label>`;
+    };
+    return `<div class="pkg-row" data-settings-for="${esc(r.id)}">${specs.map(field).join('')}<button data-save-settings="${esc(r.id)}">SAVE SETTINGS</button></div>`;
+  }
+
   function renderUploadedSetup(holder, p, clientId, clientStatus, again) {
-    const rows = p.resources.map((r) => `<tr><td><strong>${esc(r.name)}</strong></td><td>${p.inputs.map((i) => `<div>${esc(i.name)}: ${esc((r.inputs[i.name] || ['missing']).join(', '))} <input type="file" data-res="${esc(r.id)}" data-input="${esc(i.name)}"></div>`).join('') || 'No data needed'}</td></tr>`).join('');
+    const hasSettings = (p.resource_settings || []).length > 0;
+    const rows = p.resources.map((r) => `<tr><td><strong>${esc(r.name)}</strong><br><span class="admin-note">id ${esc(r.external_id)}</span></td><td>${p.inputs.map((i) => `<div>${esc(i.name)}: ${esc((r.inputs[i.name] || ['missing']).join(', '))} <input type="file" data-res="${esc(r.id)}" data-input="${esc(i.name)}"></div>`).join('') || 'No data needed'}</td>${hasSettings ? `<td>${settingsForm(p, r)}</td>` : ''}</tr>`).join('');
     const secrets = Object.entries(p.secrets || {});
     const connected = secrets.length && secrets.every(([k]) => (p.connected || []).includes(k));
     const connectionForm = secrets.length ? `<h4>CONNECTION</h4><p class="admin-note">Secrets this plugin needs for this client. Bob never sees them; only the plugin's own runs get them.</p>
@@ -228,14 +244,19 @@
       return;
     }
     holder.innerHTML = connectionForm + `<h4>RESOURCES</h4><p class="admin-note">A resource holds this client's own data for the plugin. New resources start with the plugin's test files; replace them below. Give users access on USERS & ACCESS.</p>
-      ${rows ? `<table><tr><th>Resource</th><th>Data</th></tr>${rows}</table>` : '<p class="admin-note">No resources yet.</p>'}
-      <div class="pkg-row"><input data-new-resource placeholder="Resource name, e.g. Funnel – India"><button data-create-resource>+ ADD RESOURCE</button></div>`;
+      ${rows ? `<table><tr><th>Resource</th><th>Data</th>${hasSettings ? '<th>Settings</th>' : ''}</tr>${rows}</table>` : '<p class="admin-note">No resources yet.</p>'}
+      <div class="pkg-row"><input data-new-resource placeholder="Resource name, e.g. Funnel – India"><input data-new-resource-id placeholder="Its own id, if it has one (e.g. an ad account id)"><button data-create-resource>+ ADD RESOURCE</button></div>`;
     const act = async (done, fn) => { try { await fn(); await again(); statusIn('client-pkg-status')(done); } catch (x) { clientStatus(x.message, true); } };
     const save = holder.querySelector('[data-save-connection]');
     if (save) save.onclick = () => act('Connection saved.', () => call(`/api/admin/clients/${clientId}/packages/${p.name}/connection`, {
       method: 'PUT', json: { secrets: Object.fromEntries([...holder.querySelectorAll('[data-secret]')].map((i) => [i.dataset.secret, i.value])) } }));
     holder.querySelector('[data-create-resource]').onclick = () => act('Resource created.', () => call(`/api/admin/clients/${clientId}/resources`, {
-      method: 'POST', json: { package_name: p.name, name: holder.querySelector('[data-new-resource]').value } }));
+      method: 'POST', json: { package_name: p.name, name: holder.querySelector('[data-new-resource]').value, external_id: holder.querySelector('[data-new-resource-id]').value } }));
+    holder.querySelectorAll('[data-save-settings]').forEach((button) => {
+      const form = holder.querySelector(`[data-settings-for="${CSS.escape(button.dataset.saveSettings)}"]`);
+      button.onclick = () => act('Settings saved. Runs use them from the next one on.', () => call(`/api/admin/clients/${clientId}/resources/${button.dataset.saveSettings}/settings`, {
+        method: 'PUT', json: { settings: Object.fromEntries([...form.querySelectorAll('[data-setting]')].map((i) => [i.dataset.setting, i.value])) } }));
+    });
     holder.querySelectorAll('[data-input]').forEach((input) => {
       input.onchange = () => act('Data uploaded.', () => upload(`/api/admin/clients/${clientId}/resources/${input.dataset.res}/inputs/${input.dataset.input}`, input.files[0]));
     });

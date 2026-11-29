@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from kernel.catalog.builtin import builtin_packages
+from kernel.catalog.settings import effective
 from kernel.catalog.registry import PackageRegistry
 from kernel.identity import resources as res
 from kernel.memory.wiki import Page, Provenance, Source, wiki_folder
@@ -101,7 +102,7 @@ def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: d
         if name in builtin:
             folder = builtin[name].folder
             packages.append(_plugin(builtin[name].manifest(), folder, scoped))
-            uploaded[name] = _builtin_entry(folder, items, state_root)
+            uploaded[name] = _builtin_entry(folder, items, state_root, builtin[name].manifest())
             continue
         live = registry.live(name)
         if live:
@@ -179,10 +180,17 @@ def _source(name: str, builtin: dict, registry: PackageRegistry):
     return (live.manifest(), registry.package_dir(live.id), live) if live else None
 
 
-def _builtin_entry(folder: Path, items: list[res.Resource], state_root: Path) -> dict[str, object]:
+def _builtin_entry(folder: Path, items: list[res.Resource], state_root: Path, manifest) -> dict[str, object]:
     """A built-in plugin runs from Bob's code with Bob's own Python (its libraries ship with Bob)."""
     return {"home": str(folder), "package_dir": str(folder), "manifest": str(folder / "package.yaml"),
-            "python": sys.executable, "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
+            "python": sys.executable, "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items},
+            "resource_info": _resource_info(manifest, items)}
+
+
+def _resource_info(manifest, items: list[res.Resource]) -> dict[str, dict[str, object]]:
+    """Each resource's own id and settings (defaults filled in), handed to its runs (kernel.runtime.handover)."""
+    return {r.name: {"external_id": r.external_id, "settings": effective(manifest.resource_settings, r.settings)}
+            for r in items}
 
 
 def plugin_manifests(store, state_root: Path) -> dict[str, object]:
@@ -200,7 +208,8 @@ def plugin_manifests(store, state_root: Path) -> dict[str, object]:
 
 def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], state_root: Path) -> dict[str, object]:
     return {"home": str(registry.home(live.id)), "python": str(live.environment.get("python") or ""),
-            "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items}}
+            "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items},
+            "resource_info": _resource_info(live.manifest(), items)}
 
 
 def _may_use(store, client: str, user, manifest) -> bool:
