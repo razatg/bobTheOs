@@ -325,7 +325,7 @@ def results_by_event(rows: list[dict]) -> list[str]:
         return []
     events: dict[str, dict[str, float]] = {}
     for row in rows:
-        event = str(row.get("results_indicator") or "unknown").removeprefix("actions:")
+        event = str(row.get("results_indicator") or "no results from Meta (mixed events)").removeprefix("actions:")
         entry = events.setdefault(event, {"amount_spent": 0.0, **{w: 0.0 for w in windows_seen}})
         entry["amount_spent"] += number(row.get("amount_spent"))
         for column in windows_seen:
