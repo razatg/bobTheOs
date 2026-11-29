@@ -2,6 +2,9 @@
 
 *"It works on my machine with Claude or Codex." Here's how it gets working in Bob, and who does what.*
 
+*This is the full version, for Admins: users and Admins. The version to share with users is
+[plugin-sop-user.md](plugin-sop-user.md).*
+
 Example used on this page: **growthos**, a folder that answers funnel questions (installs, registrations,
 FTU, funnel ratios by city and month) by reading a reporting database. Every plugin follows the same steps.
 
