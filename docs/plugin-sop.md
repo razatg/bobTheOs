@@ -30,6 +30,8 @@ settings are entered by your Admin, never stored in the folder.
 **Before you bring it, check:**
 - [ ] It works on your machine.
 - [ ] Every key or setting it needs is **named** in `.env.example` (no values).
+- [ ] Values that differ **per account** (which attribution window, a target cost) aren't hard-coded; see
+  [Keys, settings and guidance](#keys-settings-and-guidance-where-each-goes).
 - [ ] No passwords, keys or token files anywhere in the folder.
 - [ ] You know which sites it connects to (an API's address, the database host).
 - [ ] It has tests that run without keys or internet (if it has tests at all).
@@ -98,6 +100,15 @@ The list shows "*n* of *m* done" until everything is ticked. In the plugin list 
 
 **Its name:** RENAME, under the title, sets the name people see (e.g. "Funnels"). Its id stays the same.
 
+**Its accounts (resources):** a plugin that works on accounts or datasets (an ad account, a GA4 property, a
+funnel dataset) gets them on Clients → the client → PLUGINS → the plugin → **+ ADD RESOURCE**:
+- a **name** people recognise, and **its own id** where it has one (the ad account id, the property id). The
+  plugin reads that id; it also names the account's folder in the wiki, where its About.md lives;
+- if the plugin declares settings, each account has a **Settings** form. **SAVE SETTINGS** applies from the
+  next run; a blank value goes back to the plugin's default.
+
+A plugin with `resources: false` has no accounts: it works for the whole client.
+
 **Who can use it:** a plugin that keeps no client data is open to everyone in the client once it's
 switched on (and connected). To limit it to people you choose, its label needs `access: chosen`; you then
 tick them on Clients → the client → USERS & ACCESS. A plugin that keeps client data (resources) is used by
@@ -125,6 +136,24 @@ definitions and its report format.
 On a production server each run is locked in its own sandbox: it sees only its own folder and output,
 not Bob's data or other plugins. On a desktop install (Bob in Docker on a Mac) runs are **not**
 sandboxed, so treat desktop as a trial setup only.
+
+## Keys, settings and guidance: where each goes
+
+| What | Example | Where | Who sets it |
+|---|---|---|---|
+| **A key or login**, per client | API token, database URL | named in `.env.example`; the label lists it under `secrets` | the Admin, on CONNECTION |
+| **A value the code applies**, per account | attribution window, target cost, usual change size | the label's `resource_settings`, each with a label, its choices or type, and a default | the Admin, in the account's Settings |
+| **Guidance for Bob** | naming rules, campaigns to leave out, this quarter's focus | the account's **About.md** in the wiki | anyone with access to the account |
+
+```yaml
+resource_settings:
+  attribution_window: {label: Window to judge results on, choices: [1d_click, 7d_click], default: 7d_click}
+  target_cost: {label: Target cost per result, type: number}
+```
+
+Each run gets its account's id as `BOB_RESOURCE_ID` and its settings, defaults filled in, as `BOB_SETTINGS`
+(JSON); keys come under their own names, as below. If a value changes what the code fetches or calculates,
+it's a setting; if Bob should weigh it when answering, it's guidance.
 
 ## Keys and sign-in
 
@@ -214,7 +243,7 @@ shared, read-only robot account per client, entered on CONNECTION.
 
 | System | Ask the system owner for | Keys on the label (examples) | Sites (`network:`) |
 |---|---|---|---|
-| **GA4** (Google Analytics) | A Google Cloud **service account** with the Analytics Data API on, added as **Viewer** on the GA4 property; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`), and the property id as a setting or from the person | `oauth2.googleapis.com`, `analyticsdata.googleapis.com` |
+| **GA4** (Google Analytics) | A Google Cloud **service account** with the Analytics Data API on, added as **Viewer** on the GA4 property; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`); each property added as a resource with its **property id** | `oauth2.googleapis.com`, `analyticsdata.googleapis.com` |
 | **BigQuery** | A service account with **BigQuery Data Viewer** and **BigQuery Job User** on the project; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`) | `oauth2.googleapis.com`, `bigquery.googleapis.com` |
 | **Google Sheets / Drive** | A service account; the sheet or folder **shared with its email as Viewer**; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`) | `oauth2.googleapis.com`, `sheets.googleapis.com` (Drive: `www.googleapis.com`) |
 | **Search Console** | A service account added as a **restricted user** on the property; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (`file: true`) | `oauth2.googleapis.com`, `searchconsole.googleapis.com` |
@@ -232,8 +261,8 @@ shared, read-only robot account per client, entered on CONNECTION.
   has to allow it for this account. The JSON key holds a private key: it goes to the Admin like any other key.
 - **Meta:** a system user's token can be set never to expire. A token from a person's own login expires
   and stops the plugin, so always use a system user.
-- **Several clients:** each client's CONNECTION has its own values, so each can use its own robot account
-  and its own GA4 property or ad accounts.
+- **Several clients:** each client's CONNECTION has its own values, and its own resources (each property or
+  ad account with its id and settings), so each can use its own robot account and accounts.
 - **Rotating:** create the new key at the source, paste it on CONNECTION, then delete the old key at the source.
 - **Doesn't fit yet:** each person signing in with their own account, and systems that only give short-lived
   tokens through a browser login with no service account or system user.

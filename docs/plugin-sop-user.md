@@ -30,6 +30,8 @@ keys and settings are entered by your Admin, never stored in the folder.
 **Before you bring it, check:**
 - [ ] It works on your machine.
 - [ ] Every key or setting it needs is **named** in `.env.example` (no values).
+- [ ] Values that differ **per account** (which attribution window, a target cost) aren't hard-coded. Tell Bob
+  which they are and a sensible default: they become settings your Admin chooses for each account.
 - [ ] No passwords, keys or token files anywhere in the folder.
 - [ ] You know which sites it connects to (an API's address, the database host).
 - [ ] It has tests that run without keys or internet (if it has tests at all).
@@ -117,6 +119,11 @@ To remove a plugin or stop using it, ask your Admin.
   entered. Personal logins ("sign in with Google" for each person, approving in a browser during a run)
   aren't supported for plugins you bring.
 - **Bob's AI never sees the key.** Only the plugin's own runs get it.
+- **Accounts:** if the plugin works on accounts (ad accounts, GA4 properties), your Admin adds each one with
+  its **id**, so have the ids ready. Each account can have its own settings, chosen by the Admin.
+- **Guidance goes in the wiki, not the code:** naming rules, campaigns to leave out, this quarter's focus go
+  in the account's **About.md**, which anyone with access to the account can edit. Bob reads it before working
+  on that account.
 
 ## Bob's rules for plugins (what the check looks for)
 
