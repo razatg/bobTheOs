@@ -241,8 +241,8 @@ class MetaReportTests(unittest.TestCase):
         self.assertIn("| amount_spent | 1000 | 700 | +42.9% |", text)
         # spend 700 → 1000: impressions 40k → 60k at the old CPM (17.5) is +350; the CPM fall is −50
         self.assertIn("volume (impressions at the old CPM) +350.00, price (the CPM change) -50.00", text)
-        self.assertIn("Moved amount_spent most: Pune +200.00 (67%)", text)
-        self.assertIn("Surat +100.00", text)                                           # new this week
+        self.assertIn("Moved amount_spent most: Pune +200.00 (67% of all movement)", text)
+        self.assertIn("Surat +100.00 (33% of all movement)", text)                     # new this week
         self.assertTrue(list(Path(self.folder.name).glob("meta-compare-campaign-2026-11-16_2026-11-22-vs-2026-11-09_*.csv")))
 
     def test_periods_use_bobs_own_date_words(self):

@@ -208,14 +208,16 @@ def _pct(now: float, before: float) -> str:
 
 
 def drivers(now: dict, before: dict, metric: str, limit: int = DRIVERS) -> list[tuple[str, float, str]]:
-    """The entities that moved a metric most: (name, change, share of the total change)."""
-    total = sum(now[k][metric] for k in now) - sum(before[k][metric] for k in before)
+    """The entities that moved a metric most: (name, change, share of all movement). Shares are of the summed
+    size of every entity's change, so they stay between 0 and 100% even when big moves cancel each other out."""
+    changes = {key: now.get(key, {}).get(metric, 0.0) - before.get(key, {}).get(metric, 0.0)
+               for key in set(now) | set(before)}
+    movement = sum(abs(change) for change in changes.values())
     moves = []
-    for key in set(now) | set(before):
-        change = now.get(key, {}).get(metric, 0.0) - before.get(key, {}).get(metric, 0.0)
+    for key, change in changes.items():
         name = (now.get(key) or before.get(key) or {}).get("name") or key[0]
         moves.append((name + (f" · {key[1]}" if key[1] else ""), change,
-                      f"{change / total * 100:.0f}%" if total else "NA"))
+                      f"{abs(change) / movement * 100:.0f}%" if movement else "NA"))
     return sorted(moves, key=lambda move: abs(move[1]), reverse=True)[:limit]
 
 
@@ -341,7 +343,7 @@ def _comparison(results: list[dict], level: str, breakdown: str) -> list[str]:
     if level != "ad_account" or breakdown:
         for metric, limit in [("amount_spent", DRIVERS)] + [(event, 3) for event in SPEC["funnel"]]:
             moves = drivers(grouped_now, grouped_before, metric, limit)
-            lines.append(f"Moved {metric} most: " + "; ".join(f"{n} {c:+,.2f} ({s})" for n, c, s in moves) + ".")
+            lines.append(f"Moved {metric} most: " + "; ".join(f"{n} {c:+,.2f} ({s} of all movement)" for n, c, s in moves) + ".")
     path = _write_comparison(grouped_now, grouped_before, level, breakdown, results)
     return lines + [f"Side by side per entity: {path}"]
 
