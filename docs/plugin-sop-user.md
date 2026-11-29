@@ -151,7 +151,7 @@ your Bob Admin, never into chat. The key names are examples: Bob uses **the name
 | **Search Console** | A service account added as a **restricted user** on the property; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (a key file) | `oauth2.googleapis.com`, `searchconsole.googleapis.com` |
 | **DV360** | A service account added as a **Read only** user on the partner or advertisers; its JSON key file | `GOOGLE_APPLICATION_CREDENTIALS` (a key file) | `oauth2.googleapis.com`, `displayvideo.googleapis.com`; for reports also `doubleclickbidmanager.googleapis.com`, `storage.googleapis.com` |
 | **Google Ads** | Nothing to build: Bob has a **built-in Google Ads plugin**. Ask your Admin | — | — |
-| **Meta Ads** | Nothing to build: Bob has a **built-in Meta Ads plugin**. Your Meta Business admin creates a **system user** with view-only access to the ad accounts and a token for it, and sends it to your Bob Admin | — | — |
+| **Meta Ads** | Nothing to build: Bob has a **built-in Meta Ads plugin**. Your Meta Business admin creates a **system user** with view-only access to the ad accounts and a token for it, and sends it to your Bob Admin, with the **ad account id** of each account Bob should read | — | — |
 | **AppsFlyer** | An **API token (V2)** from the account admin, ideally for a read-only team member | `APPSFLYER_API_TOKEN` | `hq1.appsflyer.com` |
 | **A database** (Postgres, MySQL) | A **dedicated read-only user** and its connection URL | `…_DSN` or `…_DATABASE_URL` | the database host (the part of the URL after `@`, without the port) |
 | **Any other API** | See [Any other API](#any-other-api) below | | the API's host |

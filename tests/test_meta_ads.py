@@ -46,9 +46,18 @@ class FakeMeta:
         return httpx.Response(200, headers=headers, json=message)
 
 
+OUTPUT = tempfile.mkdtemp(prefix="meta-ads-test-")   # answers are always saved; never into the repo
+
+
 def run(argv, fake, token="tok-1"):
-    with mock.patch.dict(os.environ, {"META_ACCESS_TOKEN": token}):
+    env = {"META_ACCESS_TOKEN": token, "BOB_OUTPUT_DIR": os.environ.get("BOB_OUTPUT_DIR") or OUTPUT}
+    with mock.patch.dict(os.environ, env):
         return meta_ads.run(argv, transport=httpx.MockTransport(fake))
+
+
+def answer_of(text):
+    """What Meta answered, without the line saying where it was saved."""
+    return text.split("\n\n(saved: ")[0]
 
 
 class MetaAdsTests(unittest.TestCase):
@@ -75,7 +84,9 @@ class MetaAdsTests(unittest.TestCase):
     def test_accounts_opens_a_session_and_sends_the_token_only_to_meta(self):
         fake = FakeMeta(answers={"ads_get_ad_accounts": {"content": [{"type": "text", "text": "act_1 Rides"}]}})
         code, text = run(["accounts"], fake)
-        self.assertEqual((code, text), (0, "act_1 Rides"))
+        self.assertEqual((code, answer_of(text)), (0, "act_1 Rides"))
+        saved = Path(text.split("(saved: ")[1].rstrip(")"))
+        self.assertEqual(saved.read_text(), "act_1 Rides")                       # every answer is also a file
         methods = [body.get("method") for _, body in fake.requests]
         self.assertEqual(methods, ["initialize", "notifications/initialized", "tools/call"])
         self.assertTrue(all(h["authorization"] == "Bearer tok-1" for h, _ in fake.requests))
@@ -85,7 +96,7 @@ class MetaAdsTests(unittest.TestCase):
         fake = FakeMeta(stream=True, answers={"ads_get_ad_entities": {"structuredContent": {"spend": 12.5}}})
         code, text = run(["call", "ads_get_ad_entities", "--args", '{"level": "campaign"}'], fake)
         self.assertEqual(code, 0, text)
-        self.assertEqual(json.loads(text), {"spend": 12.5})
+        self.assertEqual(json.loads(answer_of(text)), {"spend": 12.5})
         params = fake.requests[-1][1]["params"]
         self.assertEqual(params["name"], "ads_get_ad_entities")
         self.assertEqual(params["arguments"]["level"], "campaign")
@@ -104,7 +115,8 @@ class MetaAdsTests(unittest.TestCase):
                                {"name": "ads_insights_performance_trend", "description": "Trend"}])
         code, text = run(["tools"], fake)
         self.assertEqual(code, 0, text)
-        self.assertEqual([t["name"] for t in json.loads(text)], ["ads_get_ad_accounts", "ads_insights_performance_trend"])
+        self.assertEqual([t["name"] for t in json.loads(answer_of(text))],
+                         ["ads_get_ad_accounts", "ads_insights_performance_trend"])
 
     def test_token_problems_say_what_the_admin_does(self):
         code, text = run(["accounts"], FakeMeta(status=401))
@@ -261,6 +273,61 @@ class MetaReportTests(unittest.TestCase):
             code, text = self.report(many, "--from", "2026-11-16", "--to", "2026-11-22")
         self.assertEqual(code, 0)
         self.assertIn("INCOMPLETE", text)
+
+    def test_the_accounts_settings_shape_metas_request_and_results_come_back_per_window(self):
+        def adsets(arguments):
+            self.seen.append(arguments)
+            if arguments["level"] != "adset":
+                return {"structuredContent": {"ad_entities": json.dumps([meta_row("c", "All", 300, 30000, 300, 30)])}}
+            installs = {"indicator": "actions:mobile_app_install", "values": [
+                {"attribution_windows": ["default"], "value": "30"}, {"attribution_windows": ["1d_click"], "value": "8"}]}
+            purchases = {"indicator": "actions:app_custom_event.fb_mobile_purchase", "values": [
+                {"attribution_windows": ["default"], "value": "2"}, {"attribution_windows": ["1d_click"], "value": "1"}]}
+            return {"structuredContent": {"ad_entities": json.dumps([
+                meta_row("a1", "Pune installs", 200, 20000, 200, 20, results=installs, attribution_setting="1d_view_1d_click"),
+                meta_row("a2", "Pune purchases", 100, 10000, 100, 10, results=purchases, attribution_setting="1d_view_1d_click")])}}
+
+        self.seen = []
+        fake = FakeMeta(answers={"ads_get_ad_entities": adsets})
+        env = {"BOB_RESOURCE_ID": "777", "BOB_SETTINGS": json.dumps({"attribution_window": "1d_click"})}
+        with mock.patch.dict(os.environ, env):
+            code, text = run(["report", "--level", "adset", "--from", "2026-12-13", "--to", "2026-12-14",
+                              "--args", json.dumps({"fields": ["ctr"], "sort": "amount_spent_descending"})], fake)
+        self.assertEqual(code, 0, text)
+        sent = self.seen[0]
+        self.assertEqual(sent["ad_account_id"], "777")                                   # the resource's own id
+        self.assertEqual(sent["action_attribution_windows"], ["default", "1d_click"])    # from the setting
+        self.assertIn("ctr", sent["fields"])                                             # added to the defaults
+        self.assertIn("amount_spent", sent["fields"])
+        self.assertEqual(sent["sort"], "amount_spent_descending")                       # any of Meta's arguments
+        self.assertIn("results_<window> columns use the windows asked: default, 1d_click", text)
+        self.assertIn("| mobile_app_install | 200 | 30 | 6.6667 | 8 | 25 |", text)       # one row per event, never mixed
+        self.assertIn("| app_custom_event.fb_mobile_purchase | 100 | 2 | 50 | 1 | 100 |", text)
+        self.assertIn("ends within 1 day of today (the attribution window)", text)
+        rows = list(csv.DictReader(open(next(Path(self.folder.name).glob("meta-report-adset-total-*.csv")))))
+        self.assertEqual((rows[0]["results_1d_click"], rows[0]["results_indicator"]), ("8", "actions:mobile_app_install"))
+
+    def test_without_settings_the_plugins_own_default_window_is_used(self):
+        entities = Entities({"2026-11-16": NOW})
+        self.report(entities, "--from", "2026-11-16", "--to", "2026-11-22")
+        self.assertEqual(entities.seen[0]["action_attribution_windows"], ["default", "7d_click"])
+
+    def test_a_total_meta_wont_give_is_said_not_hidden(self):
+        def failing_total(arguments):
+            if arguments["level"] == "campaign":
+                return {"isError": True, "content": [{"type": "text", "text": "Unsupported filter"}]}
+            return {"structuredContent": {"ad_entities": json.dumps([meta_row("a1", "Pune", 10, 100, 1, 1)])}}
+        code, text = run(["report", "--account", "1", "--level", "adset", "--from", "2026-11-16", "--to", "2026-11-22",
+                          "--campaign", "11,12"], FakeMeta(answers={"ads_get_ad_entities": failing_total}))
+        self.assertEqual(code, 0, text)
+        self.assertIn("couldn't check the rows against Meta's own total", text)
+        self.assertNotIn("Checks: the rows add up", text)
+
+    def test_several_campaigns_are_one_scope_checked_against_their_own_total(self):
+        entities = Entities({"2026-11-16": NOW})
+        code, text = self.report(entities, "--from", "2026-11-16", "--to", "2026-11-22", "--campaign", "c1, c2,c3")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(entities.seen[0]["object_ids"], ["c1", "c2", "c3"])
 
     def test_platform_split_and_bad_options(self):
         rows = [meta_row("c1", "Pune", 400, 20000, 200, 20, publisher_platform="facebook"),

@@ -5,7 +5,11 @@ use_when: >-
   Questions about Meta (Facebook and Instagram) ads: ad accounts, campaign, ad set and ad performance with
   breakdowns and date ranges, trends, anomalies, benchmarks, opportunity score, creatives and audiences.
   Read-only: it never creates, edits, activates or pauses anything.
-resources: false
+resource_settings:           # set per Meta ad account on the client's PLUGINS tab
+  attribution_window:
+    label: Attribution window for results (each ad set's own optimisation event)
+    choices: [default, 1d_click, 7d_click, 28d_click, 1d_view]
+    default: 7d_click
 secrets:
   META_ACCESS_TOKEN:
     label: Meta system-user access token (Employee role; ads_read and ads_mcp_management)

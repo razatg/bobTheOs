@@ -900,9 +900,24 @@ class GatewayPackageTests(unittest.TestCase):
         offered = {p["name"]: p for p in self.client.get(f"{base}/packages", headers=h).json()}["meta-ads"]
         self.assertEqual((offered["origin"], offered["enabled"], offered["connected"]), ("built-in", True, []))
         self.assertIn("System users", offered["secret_help"]["META_ACCESS_TOKEN"])
+        self.assertEqual([s["name"] for s in offered["resource_settings"]], ["attribution_window"])
         saved = self.client.put(f"{base}/packages/meta-ads/connection", headers=h,
                                 json={"secrets": {"META_ACCESS_TOKEN": "meta-tok-9"}})
         self.assertEqual(saved.json()["connected"], ["META_ACCESS_TOKEN"], saved.text)
+        # Each Meta ad account is a resource with its own id (its wiki folder) and settings.
+        bad = self.client.post(f"{base}/resources", headers=h, json={"package_name": "meta-ads", "name": "X",
+                                                                      "external_id": "act 1/2"})
+        self.assertEqual(bad.status_code, 400)
+        account = self.client.post(f"{base}/resources", headers=h, json={
+            "package_name": "meta-ads", "name": "Meta Demand", "external_id": "777000111"}).json()
+        self.assertEqual((account["external_id"], account["settings"]), ("777000111", {"attribution_window": "7d_click"}))
+        settings = f"{base}/resources/{account['id']}/settings"
+        refused = self.client.put(settings, headers=h, json={"settings": {"attribution_window": "30d_click"}})
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn("must be one of", refused.text)
+        changed = self.client.put(settings, headers=h, json={"settings": {"attribution_window": "1d_click"}}).json()
+        self.assertEqual((changed["settings"], changed["set_settings"]), ({"attribution_window": "1d_click"},
+                                                                         ["attribution_window"]))
         conversation = self.client.post("/api/conversations", headers=h).json()["id"]
         seen = {}
         runner = self.app.state.runner
@@ -910,6 +925,7 @@ class GatewayPackageTests(unittest.TestCase):
 
         async def capture(backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
             seen.update(keys=json.loads(Path(policy.environment["BOB_CONNECTIONS_FILE"]).read_text()),
+                        packages=json.loads(Path(policy.environment["BOB_PACKAGES_FILE"]).read_text()),
                         agents=(Path(workspace) / "AGENTS.md").read_text())
             return await original(backend, session_id, prompt, workspace, policy, emit, cancel_event)
 
@@ -921,6 +937,8 @@ class GatewayPackageTests(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertEqual(seen["keys"]["meta-ads"], {"META_ACCESS_TOKEN": "meta-tok-9"})
+        self.assertEqual(seen["packages"]["meta-ads"]["resource_info"]["Meta Demand"],
+                         {"external_id": "777000111", "settings": {"attribution_window": "1d_click"}})
         self.assertIn("the `bob_plugin_run` tool, plugin `meta-ads`", seen["agents"])
         self.assertNotIn("meta-tok-9", seen["agents"])
 

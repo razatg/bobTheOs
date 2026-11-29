@@ -2,8 +2,9 @@
 
 Commands (run by Bob with the plugin's token as META_ACCESS_TOKEN):
   accounts                          the ad accounts the token can see
-  report --account ID --level L --period P [--vs previous] [--by day] [--breakdown publisher_platform]
-                                    numbers, prepared the same way every time (tools/report.py)
+  report --level L --period P [--vs previous] [--by day] [--breakdown publisher_platform] [--args '{...}']
+                                    numbers, prepared the same way every time (tools/report.py); the account
+                                    is this resource's (BOB_RESOURCE_ID) unless --account names another
   tools                             the reading tools, with their arguments
   call TOOL --args '{"k": "v"}'     run one reading tool
 
@@ -166,13 +167,15 @@ def result_text(result: dict) -> str:
 
 
 def show(text: str, label: str) -> str:
-    """Short answers in full; long ones saved to the run's output folder with the start printed."""
-    if len(text) <= PRINT_LIMIT:
-        return text
+    """Every answer is saved to the run's output folder, so it is read from the file, never copied by hand; it is
+    printed in full when short, and its start when long."""
     folder = Path(os.environ.get("BOB_OUTPUT_DIR") or ".")
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"meta-{re.sub(r'[^a-z0-9_-]', '-', label.lower())}-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.json"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    path = folder / f"meta-{re.sub(r'[^a-z0-9_-]', '-', label.lower())}-{stamp}.json"
     path.write_text(text)
+    if len(text) <= PRINT_LIMIT:
+        return f"{text}\n\n(saved: {path})"
     return f"{text[:PRINT_LIMIT]}\n… (cut at {PRINT_LIMIT} characters; the whole answer is in {path})"
 
 
@@ -195,7 +198,7 @@ def _parser() -> argparse.ArgumentParser:
     call.add_argument("tool")
     call.add_argument("--args", default="{}")
     report = sub.add_parser("report", help="numbers for a period, prepared and checked the same way every time")
-    report.add_argument("--account", default="", help="ad account id, from `accounts`")
+    report.add_argument("--account", default="", help="ad account id; defaults to this resource's own id")
     report.add_argument("--level", default="campaign", help="ad_account, campaign, adset or ad")
     report.add_argument("--period", default="", help="a Bob period: 'last week', 'yesterday', 'wow', 'mtd', a date")
     report.add_argument("--from", dest="start", default="", help="YYYY-MM-DD (with --to), instead of --period")
@@ -203,7 +206,9 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument("--vs", default="", help="compare with: previous, a Bob period, or FROM..TO")
     report.add_argument("--by", default="total", help="total, day or week")
     report.add_argument("--breakdown", default="", help="publisher_platform or platform_position")
-    report.add_argument("--campaign", default="", help="only this campaign id")
+    report.add_argument("--campaign", default="", help="only these campaigns: ids, comma separated")
+    report.add_argument("--args", dest="meta_args", default="{}",
+                        help="any of Meta's own ads_get_ad_entities arguments as JSON; extra fields are added")
     return parser
 
 
@@ -212,9 +217,17 @@ def _report(client: MetaAds, args: argparse.Namespace) -> str:
         from . import report
     else:
         import report  # run as a script from the plugin folder
+    def answer(name: str, arguments: dict) -> dict:
+        try:
+            return client.answer(name, arguments)
+        except MetaError as exc:          # the report decides what a failed call means (e.g. a check it skips)
+            raise report.ReportError(str(exc)) from None
+
     try:
-        return report.run_report(client.answer, args.account, args.level, period=args.period, start=args.start,
-                                 end=args.end, vs=args.vs, by=args.by, breakdown=args.breakdown, campaign=args.campaign)
+        return report.run_report(answer, args.account or os.environ.get("BOB_RESOURCE_ID", ""), args.level,
+                                 period=args.period, start=args.start, end=args.end, vs=args.vs, by=args.by,
+                                 breakdown=args.breakdown, campaign=args.campaign, extra=_arguments(args.meta_args),
+                                 settings=report.account_settings(dict(os.environ)))
     except report.ReportError as exc:
         raise MetaError(str(exc)) from None
 

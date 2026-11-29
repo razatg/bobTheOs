@@ -1,8 +1,10 @@
-"""Meta reports made the same way every time: fixed fields per level (reports.yaml, Meta's own names), every
-page fetched, Meta's nested answer unpacked into numbers, ratios worked out from totals, and the rows checked
-against Meta's own total. Periods use Bob's date words (kernel.dates), so "last week" means what it means for
-Google Ads. With two periods, the second is the comparison: what changed, why spend and each funnel step moved,
-and which entities moved it.
+"""Meta reports made the same way every time. The request is Meta's own `ads_get_ad_entities` request: default
+fields per level and default arguments from reports.yaml (which may use the account's settings), plus any of
+Meta's arguments the caller adds. What comes back is processed the same way whatever was asked: every page
+fetched, nested answers unpacked into columns, numbers cleaned, ratios worked out from totals, the rows checked
+against Meta's own total, and a CSV saved. Periods use Bob's date words (kernel.dates), so "last week" means
+what it means for Google Ads. With two periods, the second is the comparison: what changed, why spend and each
+funnel step moved, and which entities moved it.
 """
 from __future__ import annotations
 
@@ -10,8 +12,10 @@ import csv
 import datetime as dt
 import json
 import os
+import re
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -20,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[3]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from kernel.catalog.settings import effective, parse_settings  # noqa: E402
 from kernel.dates import resolve_period_dates, today  # noqa: E402
 from kernel.errors import CommandError  # noqa: E402
 from lib.bob.platform.metrics import format_float, number, ratio  # noqa: E402
@@ -30,7 +35,7 @@ NOT_SUMMED: list[str] = list(SPEC["not_summed"])
 LEVELS = tuple(SPEC["attributes"])
 INCREMENTS = {"total": "all_days", "day": "1", "week": "7"}
 MAX_PAGES = 50
-NOT_FINAL_DAYS = 7          # conversions keep arriving inside Meta's usual 7-day click window
+NOT_FINAL_DAYS = 7          # when no row says its attribution window: conversions may arrive for up to 7 days
 CHECK_TOLERANCE = 0.005     # rows may differ from Meta's total by rounding, never by more than 0.5%
 DRIVERS = 5
 
@@ -40,6 +45,26 @@ Call = Callable[[str, dict], dict]
 
 class ReportError(Exception):
     """A problem to tell the person in plain words."""
+
+
+@dataclass(frozen=True)
+class Ask:
+    """One report request, the same for each period."""
+    account: str
+    level: str
+    by: str = "total"
+    breakdown: str = ""
+    campaign: str = ""                                    # one or more campaign ids, comma separated
+    extra: dict = field(default_factory=dict)             # Meta's own arguments, on top of Bob's defaults
+    settings: dict = field(default_factory=dict)          # the account's settings (BOB_SETTINGS)
+
+    def meta_request(self, window: Window) -> dict:
+        return request(self.account, self.level, window, self.by, self.breakdown, self.campaign, self.extra,
+                       self.settings)
+
+    @property
+    def filtered(self) -> bool:
+        return bool(self.campaign) or bool({"filtering", "object_ids"} & set(self.extra))
 
 
 # ---- periods ---------------------------------------------------------------------------------------------
@@ -89,18 +114,49 @@ def _against(current: Window, vs: str) -> Window:
 
 # ---- fetching --------------------------------------------------------------------------------------------
 
-def request(account: str, level: str, window: Window, by: str, breakdown: str, campaign: str) -> dict:
+def request(account: str, level: str, window: Window, by: str, breakdown: str, campaign: str,
+            extra: dict | None = None, settings: dict | None = None) -> dict:
+    """Meta's request: Bob's defaults (reports.yaml, with the account's settings filled in), the period and scope,
+    then the caller's own Meta arguments on top. Extra `fields` are added to the defaults; any other argument
+    replaces the default of the same name."""
     args = {"ad_account_id": account, "level": level, "fields": SPEC["attributes"][level] + SUMMED + NOT_SUMMED,
             "time_range": json.dumps({"since": window[0].isoformat(), "until": window[1].isoformat()}),
             "time_increment": INCREMENTS[by], "reporting_purpose": ["metric_lookup"],
-            "include_additional_context": False}
+            "include_additional_context": False, **defaults(settings or {})}
     if breakdown:
         args["breakdowns"] = [breakdown]
-    if campaign and level == "campaign":
-        args["object_ids"] = [campaign]
-    elif campaign and level in ("adset", "ad"):
-        args["filtering"] = [{"field": "campaign.id", "operator": "IN", "value": [campaign]}]
+    ids = [part.strip() for part in campaign.split(",") if part.strip()]
+    if ids and level == "campaign":
+        args["object_ids"] = ids
+    elif ids and level in ("adset", "ad"):
+        args["filtering"] = [{"field": "campaign.id", "operator": "IN", "value": ids}]
+    for key, value in (extra or {}).items():
+        args[key] = list(dict.fromkeys(args["fields"] + list(value))) if key == "fields" else value
     return args
+
+
+def defaults(settings: dict) -> dict:
+    """reports.yaml `defaults`: Meta arguments sent with every report. "{settings.NAME}" is the account's setting;
+    lists drop repeats (e.g. [default, "{settings.attribution_window}"] when the setting is `default`)."""
+    def fill(value):
+        if isinstance(value, list):
+            return [item for item in dict.fromkeys(fill(item) for item in value) if item != ""]
+        if isinstance(value, str):
+            return re.sub(r"\{settings\.([a-z0-9_]+)\}", lambda m: str(settings.get(m.group(1), "")), value)
+        return value
+    return {key: fill(value) for key, value in (SPEC.get("defaults") or {}).items()}
+
+
+def account_settings(environment: dict[str, str]) -> dict:
+    """The account's settings as Bob hands them to the run (BOB_SETTINGS), over package.yaml's defaults."""
+    problems: list[str] = []
+    manifest = yaml.safe_load(Path(__file__).resolve().parents[1].joinpath("package.yaml").read_text())
+    specs = parse_settings(manifest.get("resource_settings"), problems)
+    try:
+        given = json.loads(environment.get("BOB_SETTINGS") or "{}")
+    except ValueError:
+        given = {}
+    return effective(specs, given if isinstance(given, dict) else {})
 
 
 def fetch(call: Call, args: dict) -> tuple[list[dict], list[str]]:
@@ -124,22 +180,50 @@ def fetch(call: Call, args: dict) -> tuple[list[dict], list[str]]:
 
 
 def flat(row: dict) -> dict:
-    """One Meta row as plain values: {"value": "542.84", "unit": "INR"} becomes 542.84 plus a currency column,
-    metrics become numbers, and structures (targeting, learning stage) stay readable as JSON."""
+    """One Meta row as plain columns, whatever was asked for:
+    - {"value": "542.84", "unit": "INR"} becomes 542.84 plus a currency column;
+    - a list of values per attribution window ({"values": [{"attribution_windows": ["7d_click"], "value": "18"}]})
+      becomes one column per window (results_7d_click), and its other plain parts columns of their own
+      (results_indicator);
+    - other structures (targeting, learning stage) stay readable as JSON; metrics become numbers."""
     out: dict = {}
     for key, value in row.items():
-        if isinstance(value, dict) and "value" in value:
-            out[key] = value["value"]
-            if value.get("unit"):
-                out["currency"] = value["unit"]
-        elif isinstance(value, (dict, list)):
-            out[key] = json.dumps(value, ensure_ascii=False)
-        else:
-            out[key] = value
+        _unpack(out, key, value)
     for metric in SUMMED + NOT_SUMMED:
         if metric in out:
             out[metric] = number(out[metric])
+    for key in [k for k in out if WINDOWED.match(k)]:
+        out[key] = number(out[key]) if _numeric(out[key]) else out[key]
     return out
+
+
+WINDOWED = re.compile(r"^(results|cost_per_result)_(?!indicator$|conversion_type$)[a-z0-9_+]+$")
+
+
+def _numeric(value: object) -> bool:
+    try:
+        float(str(value).replace(",", ""))
+        return True
+    except ValueError:
+        return False
+
+
+def _unpack(out: dict, key: str, value: object) -> None:
+    if isinstance(value, dict) and isinstance(value.get("values"), list):
+        for part, inner in value.items():
+            if part != "values" and not isinstance(inner, (dict, list)):
+                out[f"{key}_{part}"] = inner
+        for entry in value["values"]:
+            if isinstance(entry, dict) and entry.get("attribution_windows"):
+                _unpack(out, f"{key}_{'+'.join(map(str, entry['attribution_windows']))}", entry.get("value"))
+    elif isinstance(value, dict) and "value" in value:
+        out[key] = value["value"]
+        if value.get("unit"):
+            out["currency"] = value["unit"]
+    elif isinstance(value, (dict, list)):
+        out[key] = json.dumps(value, ensure_ascii=False)
+    else:
+        out[key] = value
 
 
 def keep(rows: list[dict], level: str) -> tuple[list[dict], list[str]]:
@@ -221,11 +305,38 @@ def drivers(now: dict, before: dict, metric: str, limit: int = DRIVERS) -> list[
     return sorted(moves, key=lambda move: abs(move[1]), reverse=True)[:limit]
 
 
-def not_final(window: Window) -> str | None:
-    if window[1] >= today() - dt.timedelta(days=NOT_FINAL_DAYS):
-        return (f"{window[0]} to {window[1]} ends within {NOT_FINAL_DAYS} days of today: conversions may still "
-                "rise as Meta attributes them")
+def attribution_days(rows: list[dict]) -> int:
+    """The longest attribution window the rows say they use ("1d_view_1d_click" is 1, "7d_click" is 7)."""
+    days = [int(n) for row in rows for n in re.findall(r"(\d+)d_", str(row.get("attribution_setting") or ""))]
+    return max(days) if days else NOT_FINAL_DAYS
+
+
+def not_final(window: Window, days: int = NOT_FINAL_DAYS) -> str | None:
+    if window[1] >= today() - dt.timedelta(days=days):
+        return (f"{window[0]} to {window[1]} ends within {days} day{'s' if days != 1 else ''} of today (the attribution window): "
+                "conversions may still rise as Meta attributes them")
     return None
+
+
+def results_by_event(rows: list[dict]) -> list[str]:
+    """Per-window results added up for each optimisation event, never across events: one row per event."""
+    windows_seen = list(dict.fromkeys(k for row in rows for k in row if WINDOWED.match(k) and k.startswith("results_")))
+    if not windows_seen:
+        return []
+    events: dict[str, dict[str, float]] = {}
+    for row in rows:
+        event = str(row.get("results_indicator") or "unknown").removeprefix("actions:")
+        entry = events.setdefault(event, {"amount_spent": 0.0, **{w: 0.0 for w in windows_seen}})
+        entry["amount_spent"] += number(row.get("amount_spent"))
+        for column in windows_seen:
+            entry[column] += number(row.get(column))
+    head = " | ".join(f"{c} | cost per {c.removeprefix('results_')}" for c in windows_seen)
+    lines = ["", "Results by optimisation event (each ad set's own event; events are never added together):",
+             f"| event | amount_spent | {head} |", "|" + "---|" * (2 + 2 * len(windows_seen))]
+    for event, entry in sorted(events.items(), key=lambda item: -item[1]["amount_spent"]):
+        cells = " | ".join(f"{format_float(entry[c])} | {ratio(entry['amount_spent'], entry[c])}" for c in windows_seen)
+        lines.append(f"| {event} | {format_float(entry['amount_spent'])} | {cells} |")
+    return lines
 
 
 # ---- files -----------------------------------------------------------------------------------------------
@@ -259,16 +370,20 @@ def stamp(window: Window) -> str:
 # ---- the command -----------------------------------------------------------------------------------------
 
 def run_report(call: Call, account: str, level: str, *, period: str = "", start: str = "", end: str = "",
-               vs: str = "", by: str = "total", breakdown: str = "", campaign: str = "") -> str:
+               vs: str = "", by: str = "total", breakdown: str = "", campaign: str = "",
+               extra: dict | None = None, settings: dict | None = None) -> str:
     """Fetch, check and save one report (two with a comparison); return the summary to print."""
     _validate(account, level, by, breakdown)
-    account = account.strip().removeprefix("act_")
-    results = [_period(call, account, level, window, by, breakdown, campaign)
-               for window in windows(period, start, end, vs)]
-    lines = [_title(account, level, by, breakdown, campaign, results)]
+    if not isinstance(extra or {}, dict):
+        raise ReportError("--args must be a JSON object of Meta's own arguments")
+    ask = Ask(account.strip().removeprefix("act_"), level, by, breakdown, campaign, dict(extra or {}),
+              dict(settings or {}))
+    results = [_period(call, ask, window) for window in windows(period, start, end, vs)]
+    lines = [_title(ask, results)]
     lines += [f"- {label}: {r['window'][0]} to {r['window'][1]}, {len(r['rows'])} rows → {r['file']}"
               for label, r in zip(("now", "before"), results)]
     lines += _totals_table(results)
+    lines += results_by_event(results[0]["rows"])
     if len(results) == 2:
         lines += _comparison(results, level, breakdown)
     else:
@@ -288,47 +403,66 @@ def _validate(account: str, level: str, by: str, breakdown: str) -> None:
         raise ReportError(f"--breakdown must be one of {', '.join(SPEC['breakdowns'])}")
 
 
-def _period(call: Call, account: str, level: str, window: Window, by: str, breakdown: str, campaign: str) -> dict:
-    rows, notes = fetch(call, request(account, level, window, by, breakdown, campaign))
-    rows, unnamed = keep(rows, level)
+def _period(call: Call, ask: Ask, window: Window) -> dict:
+    meta_request = ask.meta_request(window)
+    rows, notes = fetch(call, meta_request)
+    rows, unnamed = keep(rows, ask.level)
     for row in rows:
         row.update(derived(row))
-    reference_level = "campaign" if campaign else "ad_account"
-    if level == reference_level and not breakdown and by == "total":
-        reference = rows[0] if len(rows) == 1 else {}
-        problems = []
-    else:
-        reference_rows, reference_notes = fetch(call, request(account, reference_level, window, "total", "", campaign))
-        notes += reference_notes
-        reference = reference_rows[0] if reference_rows else {}
-        problems = check(rows, reference) if reference_rows else ["Meta returned no total to check the rows against"]
-    name = f"meta-report-{level}{'-' + breakdown if breakdown else ''}-{by}-{stamp(window)}.csv"
-    file = write(output_dir() / name, rows, columns(rows, level, breakdown))
-    return {"window": window, "rows": rows, "notes": notes + unnamed, "problems": problems, "file": file,
-            "totals": totals(rows), "reference": reference,
+    reference, problems, more = _reference(call, ask, window, rows)
+    if any(str(row.get("results")) == "Not available" for row in rows):
+        more.append("Meta gives no results for rows that mix optimisation events (it does at adset or ad level)")
+    name = f"meta-report-{ask.level}{'-' + ask.breakdown if ask.breakdown else ''}-{ask.by}-{stamp(window)}.csv"
+    file = write(output_dir() / name, rows, columns(rows, ask.level, ask.breakdown))
+    return {"window": window, "rows": rows, "notes": notes + unnamed + more, "problems": problems or [],
+            "checked": problems is not None, "file": file,
+            "totals": totals(rows), "reference": reference, "request": meta_request,
             "currency": next((row["currency"] for row in rows if row.get("currency")), "")}
 
 
-def _title(account: str, level: str, by: str, breakdown: str, campaign: str, results: list[dict]) -> str:
-    scope = f"campaign {campaign}" if campaign else f"account {account}"
-    split = f" by {breakdown}" if breakdown else ""
+def _reference(call: Call, ask: Ask, window: Window, rows: list[dict]) -> tuple[dict, list[str] | None, list[str]]:
+    """Meta's own total for the same period and scope, and the rows checked against it: (total, problems or None
+    when there was nothing to check against, notes).
+    The total comes from the account, or from the campaigns when the report is narrowed to some."""
+    level = "campaign" if ask.filtered else "ad_account"
+    if ask.level == level and not ask.breakdown and ask.by == "total":
+        return (rows[0] if len(rows) == 1 else {}), [], []
+    scope = {key: value for key, value in ask.extra.items() if key in ("filtering", "object_ids")}
+    try:
+        found, notes = fetch(call, request(ask.account, level, window, "total", "", ask.campaign, scope))
+    except ReportError as exc:
+        return {}, None, [f"couldn't check the rows against Meta's own total: {exc}"]
+    if not found:
+        return {}, ["Meta returned no total to check the rows against"], notes
+    total = {**totals(found), **(found[0] if len(found) == 1 else {})}
+    return total, check(rows, total), notes
+
+
+def _title(ask: Ask, results: list[dict]) -> str:
+    scope = f"campaigns {ask.campaign}" if ask.campaign else f"account {ask.account}"
+    split = f" by {ask.breakdown}" if ask.breakdown else ""
     currency = results[0]["currency"] or "account currency"
-    return f"Meta report: {level}{split}, {by}, {scope}, amounts in {currency}. Meta's field names."
+    rows = results[0]["rows"]
+    seen = sorted({str(r["attribution_setting"]) for r in rows if r.get("attribution_setting")})
+    asked = results[0]["request"].get("action_attribution_windows")
+    attribution = (f" Conversion columns use each entity's own attribution setting ({', '.join(seen) or 'not shown'})"
+                   + (f"; results_<window> columns use the windows asked: {', '.join(asked)}." if asked else "."))
+    return f"Meta report: {ask.level}{split}, {ask.by}, {scope}, amounts in {currency}. Meta's field names.{attribution}"
 
 
 def _totals_table(results: list[dict]) -> list[str]:
     values = []
     for r in results:
-        merged = {**r["totals"], **{m: number(r["reference"].get(m)) for m in NOT_SUMMED if r["reference"]}}
+        merged = {**r["totals"], **{m: number(r["reference"][m]) for m in NOT_SUMMED if m in r["reference"]}}
         values.append({**{k: format_float(v) for k, v in merged.items()}, **derived(r["totals"])})
-    names = SUMMED + [m for m in NOT_SUMMED if results[0]["reference"]] + list(SPEC["derived"])
+    names = SUMMED + [m for m in NOT_SUMMED if m in results[0]["reference"]] + list(SPEC["derived"])
     if len(values) == 1:
         return ["", "| total | value |", "|---|---|"] + [f"| {n} | {values[0].get(n, 'NA')} |" for n in names]
     lines = ["", "| total | now | before | change |", "|---|---|---|---|"]
     for n in names:
         now, before = values[0].get(n, "NA"), values[1].get(n, "NA")
         lines.append(f"| {n} | {now} | {before} | {_pct(number(now), number(before))} |")
-    return lines + ["(reach and frequency are Meta's own totals for the period, never added up)"]
+    return lines + ["(reach and frequency, when shown, are Meta's own totals for the period, never added up)"]
 
 
 def _comparison(results: list[dict], level: str, breakdown: str) -> list[str]:
@@ -386,8 +520,8 @@ def _notes(results: list[dict]) -> list[str]:
         label = f"{r['window'][0]} to {r['window'][1]}"
         lines += [f"CHECK FAILED ({label}): {p}" for p in r["problems"]]
         lines += [f"Note ({label}): {n}" for n in r["notes"]]
-        late = not_final(r["window"])
+        late = not_final(r["window"], attribution_days(r["rows"]))
         lines += [f"Note: {late}"] if late else []
-    if not any(r["problems"] for r in results):
+    if all(r["checked"] and not r["problems"] for r in results):
         lines.insert(0, "Checks: the rows add up to Meta's own total (spend, impressions, installs).")
     return [""] + lines
