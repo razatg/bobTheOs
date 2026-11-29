@@ -2,6 +2,8 @@
 
 Commands (run by Bob with the plugin's token as META_ACCESS_TOKEN):
   accounts                          the ad accounts the token can see
+  report --account ID --level L --period P [--vs previous] [--by day] [--breakdown publisher_platform]
+                                    numbers, prepared the same way every time (tools/report.py)
   tools                             the reading tools, with their arguments
   call TOOL --args '{"k": "v"}'     run one reading tool
 
@@ -14,6 +16,8 @@ import argparse
 import json
 import os
 import re
+import secrets
+import string
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -55,6 +59,8 @@ class MetaAds:
             "Accept": "application/json, text/event-stream", "User-Agent": "bob-meta-ads/1"})
         self.session = ""
         self.next_id = 0
+        # Meta asks for one id per conversation on every tool call; a run is Bob's unit, so one per run.
+        self.conversation = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(20))
 
     def close(self) -> None:
         self.http.close()
@@ -76,7 +82,20 @@ class MetaAds:
     def call(self, name: str, arguments: dict) -> dict:
         if not is_read_tool(name):
             raise MetaError(f"{name} is not a reading tool. meta-ads is read-only: make changes in Ads Manager.")
+        arguments = {**arguments, "client_conversation_id": arguments.get("client_conversation_id") or self.conversation}
         return self._request("tools/call", {"name": name, "arguments": arguments})
+
+    def answer(self, name: str, arguments: dict) -> dict:
+        """A reading tool's answer as data (its structured content, else its text parsed as JSON)."""
+        result = self.call(name, arguments)
+        if result.get("isError"):
+            raise MetaError(f"Meta couldn't do that: {result_text(result)[:2000]}")
+        if isinstance(result.get("structuredContent"), dict):
+            return result["structuredContent"]
+        try:
+            return json.loads(result_text(result))
+        except ValueError as exc:
+            raise MetaError(f"Meta's answer to {name} wasn't data Bob could read") from exc
 
     def _request(self, method: str, params: dict) -> dict:
         self.next_id += 1
@@ -95,13 +114,25 @@ class MetaAds:
         except httpx.HTTPError as exc:
             raise MetaError(f"Couldn't reach Meta ({type(exc).__name__}). Try again in a minute.") from exc
         if reply.status_code in (401, 403):
-            raise MetaError("Meta refused the token (expired, revoked, or missing a permission). " + TOKEN_HELP)
+            raise MetaError(f"Meta refused the token ({_refusal(reply)}). " + TOKEN_HELP)
         if reply.status_code == 429:
             raise MetaError("Meta's rate limit was reached. Wait a few minutes and ask again.")
         if reply.status_code >= 400:
             raise MetaError(f"Meta answered {reply.status_code}: {reply.text[:300]}")
         self.session = reply.headers.get("mcp-session-id", self.session)
         return reply
+
+
+def _refusal(reply: httpx.Response) -> str:
+    """Meta's own reason for refusing ("Missing Permissions", "restricted to certain users", …), else a guess."""
+    try:
+        body = reply.json()
+    except ValueError:
+        body = {}
+    error = body.get("error") if isinstance(body, dict) else None
+    reason = (error.get("message") if isinstance(error, dict) else error) or \
+        (body.get("title") if isinstance(body, dict) else None) or "expired, revoked, or missing a permission"
+    return re.sub(r"EAA[A-Za-z0-9]+", "<token>", str(reason))[:300]
 
 
 def _matching(reply: httpx.Response, request_id: int) -> dict:
@@ -155,7 +186,7 @@ def _arguments(raw: str) -> dict:
     return value
 
 
-def run(argv: list[str], transport: httpx.BaseTransport | None = None) -> tuple[int, str]:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="meta_ads", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("accounts")
@@ -163,7 +194,43 @@ def run(argv: list[str], transport: httpx.BaseTransport | None = None) -> tuple[
     call = sub.add_parser("call")
     call.add_argument("tool")
     call.add_argument("--args", default="{}")
-    args = parser.parse_args(argv)
+    report = sub.add_parser("report", help="numbers for a period, prepared and checked the same way every time")
+    report.add_argument("--account", default="", help="ad account id, from `accounts`")
+    report.add_argument("--level", default="campaign", help="ad_account, campaign, adset or ad")
+    report.add_argument("--period", default="", help="a Bob period: 'last week', 'yesterday', 'wow', 'mtd', a date")
+    report.add_argument("--from", dest="start", default="", help="YYYY-MM-DD (with --to), instead of --period")
+    report.add_argument("--to", dest="end", default="", help="YYYY-MM-DD")
+    report.add_argument("--vs", default="", help="compare with: previous, a Bob period, or FROM..TO")
+    report.add_argument("--by", default="total", help="total, day or week")
+    report.add_argument("--breakdown", default="", help="publisher_platform or platform_position")
+    report.add_argument("--campaign", default="", help="only this campaign id")
+    return parser
+
+
+def _report(client: MetaAds, args: argparse.Namespace) -> str:
+    if __package__:
+        from . import report
+    else:
+        import report  # run as a script from the plugin folder
+    try:
+        return report.run_report(client.answer, args.account, args.level, period=args.period, start=args.start,
+                                 end=args.end, vs=args.vs, by=args.by, breakdown=args.breakdown, campaign=args.campaign)
+    except report.ReportError as exc:
+        raise MetaError(str(exc)) from None
+
+
+def _more_pages(text: str, result: dict) -> str:
+    """A one-page answer that has more pages says so: `call` never follows them, `report` does."""
+    body = result.get("structuredContent") if isinstance(result.get("structuredContent"), dict) else {}
+    cursor = (body.get("pagination") or {}).get("next_cursor") if isinstance(body, dict) else None
+    if not cursor:
+        return text
+    return (f"{text}\n\nMORE PAGES: this is one page of Meta's answer. For totals use `report`; to read the next "
+            f"page run the same call with \"cursor\": \"{cursor}\" added to --args.")
+
+
+def run(argv: list[str], transport: httpx.BaseTransport | None = None) -> tuple[int, str]:
+    args = _parser().parse_args(argv)
     client = None
     try:
         if args.command == "call" and not is_read_tool(args.tool):
@@ -175,11 +242,13 @@ def run(argv: list[str], transport: httpx.BaseTransport | None = None) -> tuple[
             listed = [{"name": t.get("name"), "description": t.get("description", ""),
                        "arguments": t.get("inputSchema", {})} for t in client.tools()]
             return 0, show(json.dumps(listed, indent=1, ensure_ascii=False), "tools")
+        if args.command == "report":
+            return 0, _report(client, args)
         result = client.call("ads_get_ad_accounts", {}) if args.command == "accounts" else client.call(args.tool, arguments)
         text = result_text(result)
         if result.get("isError"):
             return 1, f"Meta couldn't do that: {text[:2000]}"
-        return 0, show(text, args.tool if args.command == "call" else "accounts")
+        return 0, _more_pages(show(text, args.tool if args.command == "call" else "accounts"), result)
     except MetaError as exc:
         return 1, str(exc)
     finally:

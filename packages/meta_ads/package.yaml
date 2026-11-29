@@ -13,6 +13,7 @@ secrets:
 network: [mcp.facebook.com]
 commands:
   accounts: python tools/meta_ads.py accounts
+  report: python tools/meta_ads.py report
   tools: python tools/meta_ads.py tools
   call: python tools/meta_ads.py call
 timeout: 600

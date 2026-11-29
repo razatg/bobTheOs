@@ -1,4 +1,5 @@
 """The Meta Ads plugin: a read-only client for Meta's Ads MCP server, tested against a fake server (no network)."""
+import csv
 import json
 import os
 import tempfile
@@ -36,6 +37,8 @@ class FakeMeta:
             result, headers = {"tools": page, **({} if cursor or len(self.tools) < 2 else {"nextCursor": "p2"})}, {}
         else:
             result, headers = self.answers[body["params"]["name"]], {}
+            if callable(result):
+                result = result(body["params"]["arguments"])
         message = {"jsonrpc": "2.0", "id": body["id"], "result": result}
         if self.stream:
             return httpx.Response(200, headers={**headers, "content-type": "text/event-stream"},
@@ -83,7 +86,10 @@ class MetaAdsTests(unittest.TestCase):
         code, text = run(["call", "ads_get_ad_entities", "--args", '{"level": "campaign"}'], fake)
         self.assertEqual(code, 0, text)
         self.assertEqual(json.loads(text), {"spend": 12.5})
-        self.assertEqual(fake.requests[-1][1]["params"], {"name": "ads_get_ad_entities", "arguments": {"level": "campaign"}})
+        params = fake.requests[-1][1]["params"]
+        self.assertEqual(params["name"], "ads_get_ad_entities")
+        self.assertEqual(params["arguments"]["level"], "campaign")
+        self.assertEqual(len(params["arguments"]["client_conversation_id"]), 20)   # Meta asks for one on every call
 
     def test_a_change_is_refused_before_anything_reaches_meta(self):
         fake = FakeMeta()
@@ -127,6 +133,149 @@ class MetaAdsTests(unittest.TestCase):
             self.assertEqual(len(saved), 1)
             self.assertEqual(saved[0].read_text(), long)
             self.assertIn(str(saved[0]), text)
+
+    def test_a_refusal_carries_metas_own_reason(self):
+        class Refusing(FakeMeta):
+            def __call__(self, request):
+                return httpx.Response(401, json={"title": "This resource is restricted to certain users"})
+        code, text = run(["accounts"], Refusing())
+        self.assertEqual(code, 1)
+        self.assertIn("restricted to certain users", text)
+        self.assertIn("CONNECTION", text)
+
+    def test_one_page_of_a_longer_answer_says_there_are_more(self):
+        page = {"structuredContent": {"ad_entities": "[]", "pagination": {"next_cursor": "c2"}}}
+        code, text = run(["call", "ads_get_ad_entities"], FakeMeta(answers={"ads_get_ad_entities": page}))
+        self.assertEqual(code, 0)
+        self.assertIn("MORE PAGES", text)
+        self.assertIn('"cursor": "c2"', text)
+
+
+def money(value):
+    return {"value": str(value), "unit": "INR"}
+
+
+def meta_row(id_, name, spend, impressions, clicks, installs, purchases=0, **extra):
+    return {"id": id_, "name": name, "amount_spent": money(spend), "impressions": str(impressions),
+            "clicks": str(clicks), "mobile_app_install": str(installs),
+            "app_custom_event_fb_mobile_purchase": str(purchases) if purchases else None,
+            "omni_complete_registration": None, "omni_add_to_cart": None, "omni_purchase_values": None,
+            "reach": str(impressions // 2), "frequency": "2", **extra}
+
+
+class Entities:
+    """ads_get_ad_entities by period: entity rows in pages of two, and the account's own total."""
+
+    def __init__(self, periods, account_total=None):
+        self.periods, self.account_total, self.seen = periods, account_total, []
+
+    def __call__(self, arguments):
+        self.seen.append(arguments)
+        since = json.loads(arguments["time_range"])["since"]
+        rows = self.periods[since]
+        if arguments["level"] == "ad_account":
+            total = (self.account_total or {}).get(since) or self._total(rows)
+            return {"structuredContent": {"ad_entities": json.dumps([total])}}
+        start = int(arguments.get("cursor") or 0)
+        page = {"ad_entities": json.dumps(rows[start:start + 2])}
+        if start + 2 < len(rows):
+            page["pagination"] = {"next_cursor": str(start + 2)}
+        return {"structuredContent": page}
+
+    @staticmethod
+    def _total(rows):
+        def add(field):
+            return sum(float(r[field]["value"] if isinstance(r.get(field), dict) else (r.get(field) or 0))
+                       for r in rows)
+        return meta_row("act", "Account", add("amount_spent"), int(add("impressions")), int(add("clicks")),
+                        int(add("mobile_app_install")), int(add("app_custom_event_fb_mobile_purchase")))
+
+
+NOW = [meta_row("c1", "Pune", 600, 30000, 300, 30, 3), meta_row("c2", "Indore", 300, 20000, 100, 10),
+       {"date_start": "2026-11-16", "amount_spent": money(0), "impressions": "0", "reach": "0"},   # Meta's filler
+       meta_row("c3", "Surat", 100, 10000, 50, 5, 1)]
+BEFORE = [meta_row("c1", "Pune", 400, 25000, 250, 25, 2), meta_row("c2", "Indore", 300, 15000, 100, 12)]
+
+
+class MetaReportTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {"BOB_OUTPUT_DIR": self.folder.name, "BOB_TODAY": "2026-12-15"})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.folder.cleanup()
+
+    def report(self, entities, *extra):
+        fake = FakeMeta(answers={"ads_get_ad_entities": entities})
+        return run(["report", "--account", "act_123", "--level", "campaign", *extra], fake)
+
+    def test_a_report_reads_every_page_unpacks_numbers_and_checks_the_total(self):
+        entities = Entities({"2026-11-16": NOW})
+        code, text = self.report(entities, "--from", "2026-11-16", "--to", "2026-11-22")
+        self.assertEqual(code, 0, text)
+        pages = [a for a in entities.seen if a["level"] == "campaign"]
+        self.assertEqual([a.get("cursor") for a in pages], [None, "2"])                 # every page, same request
+        self.assertEqual(pages[0]["ad_account_id"], "123")
+        self.assertEqual(pages[0]["time_increment"], "all_days")
+        self.assertIn("amount_spent", pages[0]["fields"])
+        self.assertIn("Checks: the rows add up to Meta's own total", text)
+        rows = list(csv.DictReader(open(next(Path(self.folder.name).glob("meta-report-campaign-total-*.csv")))))
+        self.assertEqual([r["name"] for r in rows], ["Pune", "Indore", "Surat"])        # filler row dropped
+        self.assertEqual((rows[0]["amount_spent"], rows[0]["currency"]), ("600", "INR"))
+        self.assertEqual(rows[0]["cost_per_install"], "20")
+        self.assertIn("| cost_per_install | 22.2222 |", text)                         # 1000 / 45, from totals
+
+    def test_rows_that_disagree_with_metas_total_are_reported(self):
+        wrong = Entities({"2026-11-16": NOW}, account_total={"2026-11-16": meta_row("act", "A", 5000, 60000, 450, 45)})
+        code, text = self.report(wrong, "--from", "2026-11-16", "--to", "2026-11-22")
+        self.assertEqual(code, 0)
+        self.assertIn("CHECK FAILED", text)
+        self.assertIn("amount_spent: rows add up to 1000, Meta's total is 5000", text)
+
+    def test_a_comparison_explains_the_change_and_who_drove_it(self):
+        entities = Entities({"2026-11-16": NOW, "2026-11-09": BEFORE})
+        code, text = self.report(entities, "--from", "2026-11-16", "--to", "2026-11-22", "--vs", "previous")
+        self.assertEqual(code, 0, text)
+        self.assertIn("| amount_spent | 1000 | 700 | +42.9% |", text)
+        # spend 700 → 1000: impressions 40k → 60k at the old CPM (17.5) is +350; the CPM fall is −50
+        self.assertIn("volume (impressions at the old CPM) +350.00, price (the CPM change) -50.00", text)
+        self.assertIn("Moved amount_spent most: Pune +200.00 (67%)", text)
+        self.assertIn("Surat +100.00", text)                                           # new this week
+        self.assertTrue(list(Path(self.folder.name).glob("meta-compare-campaign-2026-11-16_2026-11-22-vs-2026-11-09_*.csv")))
+
+    def test_periods_use_bobs_own_date_words(self):
+        entities = Entities({"2026-12-07": NOW, "2026-11-30": BEFORE})
+        code, text = self.report(entities, "--period", "last week", "--vs", "previous")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(json.loads(entities.seen[0]["time_range"]), {"since": "2026-12-07", "until": "2026-12-13"})
+        self.assertIn("conversions may still rise", text)                              # ends 2 days before today
+        code, text = self.report(entities, "--period", "someday")
+        self.assertEqual(code, 1)
+        self.assertIn("unknown period name", text)
+
+    def test_a_report_cut_off_at_the_page_limit_says_so(self):
+        many = Entities({"2026-11-16": NOW * 5})
+        with mock.patch("packages.meta_ads.tools.report.MAX_PAGES", 2):
+            code, text = self.report(many, "--from", "2026-11-16", "--to", "2026-11-22")
+        self.assertEqual(code, 0)
+        self.assertIn("INCOMPLETE", text)
+
+    def test_platform_split_and_bad_options(self):
+        rows = [meta_row("c1", "Pune", 400, 20000, 200, 20, publisher_platform="facebook"),
+                meta_row("c1", "Pune", 200, 10000, 100, 10, publisher_platform="instagram")]
+        entities = Entities({"2026-11-16": rows})
+        code, text = self.report(entities, "--from", "2026-11-16", "--to", "2026-11-22", "--breakdown", "publisher_platform")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(entities.seen[0]["breakdowns"], ["publisher_platform"])
+        self.assertIn("Pune · facebook", text)
+        fake = FakeMeta()
+        code, text = run(["report", "--account", "1", "--breakdown", "age", "--period", "yesterday"], fake)
+        self.assertEqual(code, 1)
+        self.assertIn("--breakdown must be one of", text)
+        code, text = run(["report", "--period", "yesterday"], fake)
+        self.assertIn("give --account", text)
 
 
 if __name__ == "__main__":
