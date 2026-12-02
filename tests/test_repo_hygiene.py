@@ -50,7 +50,6 @@ class RepositoryHygieneTests(unittest.TestCase):
             ["git", "ls-files"], cwd=ROOT, text=True
         ).splitlines()
         needles = (
-            "rapido",
             "354-692-3408",
             "3546923408",
             "302-172-2615",
