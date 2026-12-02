@@ -9,7 +9,8 @@ Project instructions for agents working on BobTheOS.
   conversation Bob generates the workspace's `AGENTS.md` from those files plus the packages and
   resources in scope; do not copy this file into a workspace.
 - When you act as Bob locally from this repository (the `./bob` CLI), follow those two files.
-- Skills: Bob's own in `skills/`, packages' in `packages/<name>/skills/`; `.agents/skills/` links them
+- Skills: Bob's own in `skills/`, packages' in `packages/<name>/skills/`; each chat copies the ones in scope into
+  its workspace's `.agents/skills/` (there is no repo-level copy: Bob is used through its web app only)
   for local harnesses.
 
 ## Editing and setup

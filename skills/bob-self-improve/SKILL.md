@@ -24,7 +24,7 @@ Present the improvement proposal and evidence summary without exposing internal 
 ## Operating constraints — proposal only
 
 - **This skill never applies changes.** It reads logs and writes a single proposal file. It must
-  NOT edit `lib/`, `bin/`, `AGENTS.md`, `CLAUDE.md`, `.agents/skills/**`, query templates, or any
+  NOT edit `lib/`, `bin/`, `AGENTS.md`, `CLAUDE.md`, `skills/**`, `packages/**`, query templates, or any
   source — **even in developer mode**. The output is a plan a human reads and applies.
 - **Reads only the distilled signal.** Read `logs/session-signals.jsonl` and `logs/backlog.md`.
   Do NOT read session transcripts or any agent-runtime files — there is nothing agent-specific to

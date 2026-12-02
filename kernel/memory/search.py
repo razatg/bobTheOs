@@ -11,9 +11,12 @@ from kernel.memory.decisions.records import database
 
 
 def skills_search(root: Path, query: str = "") -> list[dict]:
+    """Bob's own and built-in plugins' skills. Each chat copies them into its workspace's .agents/skills,
+    so the path given is where the chat finds them."""
     terms = query.casefold().split()
     skills = []
-    for path in sorted((root / ".agents" / "skills").glob("*/SKILL.md")):
+    found = [*(root / "skills").glob("*/SKILL.md"), *(root / "packages").glob("*/skills/*/SKILL.md")]
+    for path in sorted(found, key=lambda p: p.parent.name):
         parts = path.read_text().split("---", 2)
         metadata = yaml.safe_load(parts[1]) if len(parts) == 3 else {}
         description = str(metadata.get("description", ""))
@@ -21,7 +24,7 @@ def skills_search(root: Path, query: str = "") -> list[dict]:
         score = sum(term in (name + " " + description).casefold() for term in terms)
         if score or not terms:
             skills.append({"name": name, "description": description,
-                           "path": str(path.relative_to(root)), "score": score})
+                           "path": f".agents/skills/{path.parent.name}/SKILL.md", "score": score})
     return sorted(skills, key=lambda item: (-item["score"], item["name"]))
 
 

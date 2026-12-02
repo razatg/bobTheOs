@@ -1629,7 +1629,8 @@ class TestUvRuntime(unittest.TestCase):
             self.assertIn("network access", err.getvalue())
 
     def test_launcher_delegates_to_uv(self):
-        launcher = Path(dp.ROOT / "bob").read_text()
+        from tests.test_cli_contract import _generated_launcher
+        launcher = _generated_launcher()
         self.assertIn("run --project", launcher)
         self.assertIn("UV_INSTALL_DIR", launcher)
         self.assertNotIn("installer -pkg", launcher)

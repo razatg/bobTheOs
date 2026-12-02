@@ -825,7 +825,7 @@ class GatewayTests(unittest.TestCase):
 
         self.assertEqual(prepared, workspace)
         # B4: AGENTS.md and skills come from kernel.runtime.workspace (see test_packages).
-        self.assertTrue((app_module.ROOT / '.agents' / 'skills' / 'bob-accounts').is_dir())
+        self.assertFalse((app_module.ROOT / '.agents').exists())  # no repo-level skills copy; chats copy their own
         self.assertFalse((prepared / 'garf' / 'queries').is_symlink())
         self.assertFalse((prepared / 'bob').is_symlink())
         self.assertTrue(os.access(prepared / 'bob', os.X_OK))

@@ -114,8 +114,18 @@ class CliContractTests(unittest.TestCase):
         self.assertEqual(result.stdout, dp._COMMAND_MAP)
 
     def test_generated_launcher_still_targets_the_facade(self):
-        launcher = (ROOT / "bob").read_text()
+        launcher = _generated_launcher()
         self.assertIn('python "$DIR/lib/datapull.py" "$@"', launcher)
+
+
+def _generated_launcher() -> str:
+    """The ./bob launcher the server image writes (Dockerfile), generated into a temporary folder."""
+    import tempfile
+    from unittest.mock import patch
+    from lib.bob.platform import core
+    with tempfile.TemporaryDirectory() as tmp, patch.object(core, "ROOT", Path(tmp)):
+        core._write_bob_launcher()
+        return (Path(tmp) / "bob").read_text()
 
 
 if __name__ == "__main__":
