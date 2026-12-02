@@ -36,7 +36,16 @@ class Store:
         from server.brains import COLUMNS as BRAIN_COLUMNS
         for column, definition in BRAIN_COLUMNS:
             self._ensure_column('client_instances', column, definition)
+        self._once('codex-sessions-sandboxed',
+                   # A resumed Codex session keeps the sandbox it started with, and sessions started under the
+                   # old desktop bypass had none. Start them afresh; the next turn carries the conversation over.
+                   "UPDATE conversations SET agent_session_id=NULL WHERE agent_backend='codex'")
         self.db.commit()
+    def _once(self, name, sql):
+        self.db.execute('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)')
+        if not self.db.execute('SELECT 1 FROM migrations WHERE name=?', (name,)).fetchone():
+            self.db.execute(sql)
+            self.db.execute('INSERT INTO migrations (name,applied_at) VALUES (?,?)', (name, now()))
     def _ensure_column(self, table, column, definition):
         columns = {row['name'] for row in self.db.execute(f'PRAGMA table_info({table})')}
         if column not in columns:

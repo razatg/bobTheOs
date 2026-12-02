@@ -63,12 +63,12 @@ folders that already work on their machines.
 Needs Docker Desktop. Copy `.env.example` to `.env` (local values are already there), then:
 
 ```bash
-docker compose -p bobtheos-uat -f docker-compose.yml -f docker-compose.desktop.yml up -d --build
+docker compose -p bobtheos-uat up -d --build
 ```
 
-Open http://127.0.0.1:8000 and sign in with `ADMIN_IDENTIFIER` / `ADMIN_PASSWORD` from `.env`. Desktop
-mode skips the plugin sandbox (Docker Desktop can't run it), so use it for trying things only; servers
-run in hosted mode ([deploy guide](docs/DEPLOY-BOBOS.md)).
+Open http://127.0.0.1:8000 and sign in with `ADMIN_IDENTIFIER` / `ADMIN_PASSWORD` from `.env`. It runs
+exactly as on a server: Codex's and Claude's shells and plugin runs are sandboxed with `bwrap`, and Bob
+won't start if the sandbox can't ([deploy guide](docs/DEPLOY-BOBOS.md)).
 
 ---
 

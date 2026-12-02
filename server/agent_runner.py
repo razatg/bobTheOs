@@ -401,7 +401,6 @@ class AgentRunner:
         return await self._execute(args, environment, workspace, policy, emit, cancel_event, session_id, None)
 
     def _codex_command(self, session_id, prompt, workspace, policy):
-        runtime = os.getenv('BOB_RUNTIME', 'hosted').strip().lower()
         environment = os.environ.copy()
         if policy.environment: environment.update(policy.environment)
         if policy.model:
@@ -413,15 +412,11 @@ class AgentRunner:
             args = [self.executable, 'exec', 'resume']
         else:
             args = [self.executable, 'exec']
-        if runtime == 'desktop':
-            # Docker Desktop's Linux VM does not permit Codex's nested
-            # bubblewrap user namespace. Docker remains the outer boundary
-            # and this worker runs as the unprivileged `bob` user.
-            args += ['--dangerously-bypass-approvals-and-sandbox']
-        elif not session_id:
-            # Hosted Linux uses Codex's normal inner sandbox.
+        if not session_id:
+            # Codex's shell always runs in its bubblewrap sandbox; there is no bypass.
+            # The container's seccomp profile (docker/seccomp-bwrap.json) allows bwrap.
             if not self._hosted_sandbox_available():
-                raise RuntimeError('Hosted Codex sandbox is unavailable: bubblewrap (bwrap) is not installed in the container')
+                raise RuntimeError('Codex sandbox is unavailable: bubblewrap (bwrap) is not installed in the container')
             args += ['--sandbox', 'workspace-write']
         # Codex intentionally filters the environment inherited by shell
         # commands. Pass only Bob's non-secret state paths and client scope;
@@ -458,10 +453,9 @@ class AgentRunner:
         return args, environment
 
     async def _execute(self, args, environment, workspace, policy, emit, cancel_event, session_id, translate):
-        runtime = os.getenv('BOB_RUNTIME', 'hosted').strip().lower()
         if not Path(workspace).exists(): Path(workspace).mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
-        self._debug('codex start runtime=%s session=%s cwd=%s args=%r', runtime, bool(session_id), workspace, args[:-1])
+        self._debug('codex start session=%s cwd=%s args=%r', bool(session_id), workspace, args[:-1])
         proc = await asyncio.create_subprocess_exec(
             *args,
             stdin=asyncio.subprocess.DEVNULL,

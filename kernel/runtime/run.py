@@ -157,12 +157,12 @@ def _limit(timeout: int) -> None:
 
 
 def default_sandbox() -> str:
-    """bwrap where the container allows it; Docker Desktop's VM does not permit nested namespaces."""
+    """bwrap wherever it is installed. The server image always has it, and refuses to start if it can't run;
+    "process" is only for development machines without bwrap (e.g. tests on a Mac)."""
     configured = os.getenv("BOB_PACKAGE_SANDBOX", "").strip().lower()
     if configured in {"bwrap", "process"}:
         return configured
-    hosted = os.getenv("BOB_RUNTIME", "hosted").strip().lower() == "hosted"
-    return "bwrap" if hosted and shutil.which("bwrap") else "process"
+    return "bwrap" if shutil.which("bwrap") else "process"
 
 
 def _minimal_env(resource: ResourcePaths, python: str) -> dict[str, str]:

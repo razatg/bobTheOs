@@ -133,9 +133,8 @@ definitions and its report format.
 | A site is missing | The run fails to connect. The Admin adds the host under `network:` in PACKAGE.YAML and SAVEs. |
 | Bob's own AI, while building | Can fetch public GitHub repositories only. With Codex as the client's brain it can't fetch at all yet, so attach the zip instead. |
 
-On a production server each run is locked in its own sandbox: it sees only its own folder and output,
-not Bob's data or other plugins. On a desktop install (Bob in Docker on a Mac) runs are **not**
-sandboxed, so treat desktop as a trial setup only.
+Each run is locked in its own sandbox: it sees only its own folder and output, not Bob's data or other
+plugins. This holds on every Bob install, a server or Docker on a Mac; Bob won't start without it.
 
 ## Keys, settings and guidance: where each goes
 

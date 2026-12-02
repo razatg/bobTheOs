@@ -16,7 +16,6 @@ services:
       CODEX_HOME: /data/codex
       CLAUDE_CONFIG_DIR: /data/claude
       BOB_CODEX_MODEL: ${BOB_CODEX_MODEL:-gpt-5.6-luna}
-      BOB_RUNTIME: ${BOB_RUNTIME:-hosted}
     volumes:
       - bob-data:/data/client
       - secret-data:/data/secrets
@@ -24,7 +23,12 @@ services:
       - claude-data:/data/claude
       - metadata-data:/data/metadata
     init: true
-    security_opt: [no-new-privileges:true]
+    # Docker's default seccomp profile plus only the namespace calls bubblewrap needs, so Bob's sandboxes
+    # (Codex's and Claude's shells, plugin runs) can start without extra capabilities. See
+    # docker/make_seccomp_profile.py. Never replace this with seccomp=unconfined or --privileged.
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/seccomp-bwrap.json
 volumes:
   bob-data:
   codex-data:

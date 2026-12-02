@@ -73,7 +73,6 @@ only there; deploys never touch it. Replace the local values from `.env.example`
 ```env
 COMPOSE_PROJECT_NAME=bobos
 BOB_ENVIRONMENT=production
-BOB_RUNTIME=hosted
 ADMIN_IDENTIFIER=superadmin
 ADMIN_PASSWORD=<a long, unique password>
 ADMIN_CLIENT_NAME=<your first client's name>
@@ -87,8 +86,11 @@ BOB_DEBUG_LOGGING=false
 
 - **Always set `ADMIN_PASSWORD`.** Without it, `docker-compose.yml` falls back to a default that is public
   in the repository.
-- **Never use `docker-compose.desktop.yml` on the VM.** It switches Bob to desktop mode, which turns off
-  the sandbox. On the VM, run plain `docker compose …`.
+- **There is no setting that turns the sandbox off.** Codex's shell, Claude's shell and every plugin run
+  are always inside `bwrap`, and Bob refuses to start if it can't run (section 4). Never pass Codex
+  `--dangerously-bypass-approvals-and-sandbox`, and never run the container `--privileged` or with
+  `seccomp=unconfined`, to get past a sandbox error: without the sandbox, the AI can read every key the
+  Admin pasted.
 
 ## 4. Build, start and check the sandbox
 
@@ -104,15 +106,34 @@ curl -fsS http://127.0.0.1:8000/api/health          # {"status":"ok"}
 | Check | Command | Expected |
 |---|---|---|
 | Project name | `docker volume ls \| grep bobos_` | five `bobos_…` volumes |
-| Hosted mode | `docker compose exec web sh -c 'echo $BOB_RUNTIME'` | `hosted` |
 | Sandbox starts | `docker compose exec web bwrap --ro-bind / / --unshare-all --die-with-parent true && echo ok` | `ok` |
 | Launcher | `docker compose exec web ls -l /app/bob` | the file is listed |
 | Internet | `docker compose exec web curl -sI https://codeload.github.com \| head -1` | an `HTTP/` line |
 
-If **"Sandbox starts"** fails, plugin runs can't be locked down. Note the exact error. Two usual causes:
-the VM's kernel blocks user namespaces (`sudo sysctl -w kernel.unprivileged_userns_clone=1`, and on Ubuntu
-24.04 `kernel.apparmor_restrict_unprivileged_userns=0`; persist in `/etc/sysctl.d/`), or Docker's default
-security profile blocks it. Fix the first; for the second, decide with the developer before loosening Docker.
+Bob runs the same sandbox check when it starts. If it fails, the container stops and `docker compose
+logs web` shows `Bob's sandbox (bwrap) cannot start in this container: …`.
+
+### If the sandbox check fails
+
+`bwrap` needs to create Linux namespaces inside the container. Three things can stop it; check them in order.
+
+1. **Docker's syscall filter (seccomp).** Docker's default filter blocks the calls `bwrap` makes. This was
+   the cause on the first VM, and it is why Codex was once run with its sandbox turned off.
+   `docker-compose.yml` fixes it with `docker/seccomp-bwrap.json`: Docker's default profile plus only those
+   calls (`docker/make_seccomp_profile.py` explains how it's built; regenerate it after a Docker major
+   upgrade). Check that the container was started with it:
+   `docker inspect bobos-web-1 --format '{{json .HostConfig.SecurityOpt}}'` lists `seccomp=…`.
+   Error when missing: `No permissions to create a new namespace`.
+2. **AppArmor** (Debian and Ubuntu hosts have it on; a Mac doesn't, so this is untested). Docker's
+   default AppArmor profile forbids mounts, which `bwrap` needs. Symptoms: the error mentions `mount` or
+   `Permission denied`, and `sudo dmesg | grep -i 'apparmor.*denied'` shows `docker-default`. Fix: add
+   `- apparmor=unconfined` under `security_opt` in `docker-compose.yml` (the seccomp profile,
+   `no-new-privileges` and the unprivileged `bob` user stay in force), commit it, and redeploy.
+3. **The VM's kernel** blocks unprivileged user namespaces (rare on Debian 12):
+   `sudo sysctl -w kernel.unprivileged_userns_clone=1`, and on Ubuntu 24.04 also
+   `kernel.apparmor_restrict_unprivileged_userns=0`; persist both in `/etc/sysctl.d/`.
+
+After each change: `docker compose up -d --force-recreate`, then re-run the preflight.
 
 ## 5. HTTPS with Caddy
 
@@ -274,7 +295,7 @@ docker image prune -f                                                        # o
 
 ## Release checklist
 
-- [ ] `.env` has `COMPOSE_PROJECT_NAME=bobos`, `BOB_RUNTIME=hosted`, a real `ADMIN_PASSWORD`, the HTTPS address twice
+- [ ] `.env` has `COMPOSE_PROJECT_NAME=bobos`, a real `ADMIN_PASSWORD`, the HTTPS address twice
 - [ ] Preflight table all passes, **sandbox included**
 - [ ] `https://…` loads with a valid certificate; port 8000 not reachable from outside
 - [ ] Claude (and/or Codex) signed in; each client's brain set

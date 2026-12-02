@@ -1,4 +1,0 @@
-services:
-  web:
-    environment:
-      BOB_RUNTIME: desktop

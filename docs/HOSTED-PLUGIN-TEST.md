@@ -1,9 +1,9 @@
 # Hosted-mode test: a plugin from GitHub, end to end (growthos)
 
-**Why:** UAT runs Bob in *desktop* mode (Docker on a Mac), where plugin runs and the AI's shell are not
-sandboxed. Production runs in *hosted* mode on a Linux server, where each plugin run is locked in its own
-sandbox (`bwrap`: read-only system, only its own folders, internet only when it lists sites) and the AI's
-shell is in Claude's sandbox. growthos works on UAT; this test checks it works when everything is locked down.
+**Why:** every Bob install locks each plugin run in its own sandbox (`bwrap`: read-only system, only its
+own folders, internet only when it lists sites) and runs the AI's shell in its brain's sandbox. UAT on a
+Mac does the same, but production is a Linux server with its own kernel and AppArmor; this test checks
+growthos works there when everything is locked down.
 
 **Needs:** a Linux VM or staging server (x86_64, Docker + Compose), about an hour, the growthos read-only
 database URL (the **rotated** one), and Admin access to that Bob.
@@ -16,23 +16,20 @@ Record each step in the table at the end: expected, what happened, pass/fail.
 
 ```bash
 git clone <bob repo> bob && cd bob && git checkout <commit under test>
-cp .env.example .env        # fill in as for production; do NOT set BOB_RUNTIME (hosted is the default)
-docker compose up -d --build   # docker-compose.yml only: no desktop override
+cp .env.example .env        # fill in as for production
+docker compose up -d --build   # docker-compose.yml as is: it sets the seccomp profile bwrap needs
 ```
 
 **Preflight** (all must pass before going on):
 
 | Check | Command | Expected |
 |---|---|---|
-| Hosted mode | `docker compose exec web sh -c 'echo $BOB_RUNTIME'` | `hosted` (or empty) |
 | Sandbox can start | `docker compose exec web bwrap --ro-bind / / --unshare-all --die-with-parent true && echo ok` | `ok` |
 | Certificate file the URL names | `docker compose exec web ls -lL /usr/lib/ssl/cert.pem` | a file is listed |
 | Outbound internet from the container | `docker compose exec web curl -sI https://codeload.github.com \| head -1` | an `HTTP/` line |
 
-If **"Sandbox can start"** fails with *"No permissions to create a new namespace"*, the host blocks
-unprivileged user namespaces. On Ubuntu 24.04:
-`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (and persist it in `/etc/sysctl.d/`).
-On older kernels: `sudo sysctl -w kernel.unprivileged_userns_clone=1`. Then re-run the check.
+If **"Sandbox can start"** fails (Bob also refuses to start), follow *If the sandbox check fails* in
+[DEPLOY-BOBOS.md](DEPLOY-BOBOS.md): Docker's seccomp filter, then AppArmor, then the host's kernel.
 
 ## 1. Bob setup (Admin)
 

@@ -9,6 +9,15 @@ if [ ! -x "$APP_ROOT/bob" ]; then
   exit 1
 fi
 
+# Codex's and Claude's shells and plugin runs all run inside bubblewrap. There is no unsandboxed mode, so
+# refuse to start rather than fail halfway through a chat.
+if ! sandbox_error=$(bwrap --ro-bind / / --unshare-all --die-with-parent true 2>&1); then
+  echo "Bob's sandbox (bwrap) cannot start in this container: $sandbox_error" >&2
+  echo "Start Bob with docker-compose.yml as is: it sets the seccomp profile docker/seccomp-bwrap.json." >&2
+  echo "On a server, see docs/DEPLOY-BOBOS.md, 'If the sandbox check fails'." >&2
+  exit 1
+fi
+
 SECRET_ROOT=${BOB_SECRET_ROOT:-/data/secrets}
 if [ ! -w "$SECRET_ROOT" ]; then
   echo "Bob cannot write its secret store $SECRET_ROOT (owned by another user). Fix once with:" >&2

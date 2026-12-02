@@ -23,7 +23,7 @@ QUIET = {"DISABLE_UPDATES": "1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABL
          "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
          # Same limit as Codex (tool_timeout_sec): a plugin run (bob_plugin_run) may take up to 30 minutes.
          "MCP_TOOL_TIMEOUT": "1900000"}
-PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "CLAUDE_CONFIG_DIR", "BOB_RUNTIME")
+PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "CLAUDE_CONFIG_DIR")
 EXIT_CODE = re.compile(r"(?:exit code|exited with code)\s*:?\s*(\d+)", re.I)
 
 
@@ -59,16 +59,13 @@ GITHUB_HOSTS = ("github.com", "api.github.com", "codeload.github.com")
 
 
 def claude_settings(policy) -> dict[str, object]:
-    """Never read Bob's secret store; on hosted Linux, also run Bash inside Claude Code's bubblewrap sandbox."""
+    """Never read Bob's secret store, and always run Bash inside Claude Code's bubblewrap sandbox (no bypass)."""
     secret_root = str(Path(os.getenv("BOB_SECRET_ROOT", "data/secrets")).expanduser().resolve())
-    settings: dict[str, object] = {"permissions": {"deny": [f"Read(/{secret_root}/**)", f"Edit(/{secret_root}/**)"]}}
-    if os.getenv("BOB_RUNTIME", "hosted").strip().lower() == "hosted":
-        # Docker Desktop's VM forbids nested namespaces (as for Codex); there Docker is the boundary.
-        settings["sandbox"] = {"enabled": True, "enableWeakerNestedSandbox": True, "allowUnsandboxedCommands": False,
-                               "failIfUnavailable": True, "filesystem": {"denyRead": [secret_root]},
-                               # Plugin Builder fetches public repositories it is given (curl to GitHub).
-                               "network": {"allowedDomains": list(GITHUB_HOSTS)}}
-    return settings
+    return {"permissions": {"deny": [f"Read(/{secret_root}/**)", f"Edit(/{secret_root}/**)"]},
+            "sandbox": {"enabled": True, "enableWeakerNestedSandbox": True, "allowUnsandboxedCommands": False,
+                        "failIfUnavailable": True, "filesystem": {"denyRead": [secret_root]},
+                        # Plugin Builder fetches public repositories it is given (curl to GitHub).
+                        "network": {"allowedDomains": list(GITHUB_HOSTS)}}}
 
 
 def _allowed_roots(policy) -> list[str]:

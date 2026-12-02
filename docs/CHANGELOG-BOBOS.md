@@ -67,8 +67,12 @@ everything else as **plugins**. Earlier history is in [CHANGELOG.md](CHANGELOG.m
 
 - Google Ads tokens no longer sit in conversation folders: a per-job folder, deleted when the job ends.
   Every Google Ads change re-checks the person's current access at the moment it's applied. *(B3)*
-- Plugin runs are sandboxed on a server (`bwrap`: read-only system, only their own folders, internet only if
-  they list sites).
+- **Always sandboxed, everywhere.** Codex's shell, Claude's shell and every plugin run are inside `bwrap`
+  (plugins: read-only system, only their own folders, internet only if they list sites). The old desktop
+  mode, which ran Codex with its sandbox turned off, is gone. The real blocker was Docker's syscall
+  filter, so the container now uses Docker's default profile plus only the calls `bwrap` needs, and Bob
+  won't start if the sandbox can't. Codex conversations from before start a fresh session once (the
+  conversation carries over).
 - Scheduled runs act only on changes their prompt explicitly asks for, and say what they did on the first line.
 
 ### Chat and screens
@@ -92,5 +96,8 @@ everything else as **plugins**. Earlier history is in [CHANGELOG.md](CHANGELOG.m
 - Each person signing in with their own account for a plugin they bring; private GitHub repos (zip instead).
 - Plugin Builder fetching from GitHub when the brain is Codex.
 - Plugins that change shared systems (writes) from outside engineering.
-- The hosted (server) run is not yet tested end to end: run HOSTED-PLUGIN-TEST.md on the VM.
+- The server run is not yet tested end to end: run HOSTED-PLUGIN-TEST.md on the VM (AppArmor there may
+  need the step in DEPLOY-BOBOS.md).
+- Codex's sandbox limits what it writes, not what it reads: its shell can still read the secrets folder
+  (Claude's can't).
 - Three older tests still fail (launcher and image-file workspace tests); nothing new fails.

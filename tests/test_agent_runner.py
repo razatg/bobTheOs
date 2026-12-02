@@ -160,7 +160,7 @@ class AgentRunnerTests(unittest.TestCase):
                 async def emit(_event):
                     pass
 
-                with patch.dict(os.environ, {'BOB_RUNTIME': 'desktop'}):
+                with patch.object(AgentRunner, '_hosted_sandbox_available', return_value=True):
                     with self.assertRaisesRegex(RuntimeError, 'agent timed out after 1 seconds'):
                         await runner.run('codex', None, 'test', directory,
                                          type('Policy', (), {'environment': None, 'model': None,
@@ -206,6 +206,44 @@ class AgentRunnerTests(unittest.TestCase):
                 await AgentRunner._read_jsonl(stream, 50, emit)
 
         asyncio.run(exercise())
+
+    def test_codex_never_bypasses_its_sandbox(self):
+        policy = type('Policy', (), {'environment': None, 'model': None})()
+        with patch.dict(os.environ, {'BOB_RUNTIME': 'desktop'}), \
+                patch.object(AgentRunner, '_hosted_sandbox_available', return_value=True):
+            args, _ = AgentRunner(executable='codex')._codex_command(None, 'hi', '/tmp/ws', policy)
+        self.assertEqual(args[args.index('--sandbox') + 1], 'workspace-write')
+        self.assertFalse(any('dangerously' in arg for arg in args))
+
+    def test_codex_refuses_to_run_without_bwrap(self):
+        policy = type('Policy', (), {'environment': None, 'model': None})()
+        with patch.object(AgentRunner, '_hosted_sandbox_available', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, 'sandbox is unavailable'):
+                AgentRunner(executable='codex')._codex_command(None, 'hi', '/tmp/ws', policy)
+
+    def test_codex_sessions_from_before_the_sandbox_start_afresh_once(self):
+        from server.models import Store
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, 'metadata.sqlite3')
+            store = Store(path)
+            stamp = '2026-12-01T00:00:00+00:00'
+            store.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)', ('u', 'u@example.com', 'h', 'member', 'approved', 0, stamp, None))
+            store.run('INSERT INTO client_instances (id,slug,display_name,worker_ref,status,created_at) VALUES (?,?,?,?,?,?)',
+                      ('c', 'c', 'C', 'c', 'active', stamp))
+            for cid, brain in (('old-codex', 'codex'), ('claude', 'claude')):
+                store.run('INSERT INTO conversations (id,user_id,client_instance_id,agent_backend,agent_session_id,'
+                          'workspace_id,title,created_at,last_activity_at) VALUES (?,?,?,?,?,?,?,?,?)',
+                          (cid, 'u', 'c', brain, 'sess-' + cid, cid, 'Chat', stamp, stamp))
+            store.run("DELETE FROM migrations WHERE name='codex-sessions-sandboxed'")  # as before this release
+            store.close()
+            store = Store(path)
+            sessions = {row[0]: row[1] for row in store.all('SELECT id, agent_session_id FROM conversations')}
+            self.assertEqual(sessions, {'old-codex': None, 'claude': 'sess-claude'})
+            store.run("UPDATE conversations SET agent_session_id='new' WHERE id='old-codex'")
+            store.close()
+            store = Store(path)  # runs only once
+            self.assertEqual(store.one("SELECT agent_session_id FROM conversations WHERE id='old-codex'")[0], 'new')
+            store.close()
 
 
 if __name__ == '__main__':

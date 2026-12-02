@@ -56,7 +56,7 @@ class CommandTests(unittest.TestCase):
 
     def test_minimal_environment_never_carries_container_secrets(self):
         with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-api-should-not-pass", "ADMIN_PASSWORD": "secret",
-                                     "BOB_RUNTIME": "hosted"}):
+                                     }):
             args, env = claude_command(AgentRunner(), "sess-9", "hello", "/tmp/ws", self.policy())
         self.assertNotIn("ANTHROPIC_API_KEY", env)
         self.assertNotIn("ADMIN_PASSWORD", env)
@@ -71,10 +71,12 @@ class CommandTests(unittest.TestCase):
         self.assertTrue(any(arg.startswith("PYTHONPATH=") for arg in mcp["args"]))
         self.assertNotIn(TOKEN, " ".join(mcp["args"]))
 
-    def test_desktop_skips_the_sandbox(self):
-        with patch.dict(os.environ, {"BOB_RUNTIME": "desktop"}):
+    def test_the_sandbox_is_always_on(self):
+        with patch.dict(os.environ, {"BOB_RUNTIME": "desktop"}):  # the old switch no longer turns it off
             args, _ = claude_command(AgentRunner(), None, "hi", "/tmp/ws", self.policy())
-        self.assertNotIn("sandbox", json.loads(args[args.index("--settings") + 1]))
+        sandbox = json.loads(args[args.index("--settings") + 1])["sandbox"]
+        self.assertTrue(sandbox["enabled"] and sandbox["failIfUnavailable"])
+        self.assertFalse(sandbox["allowUnsandboxedCommands"])
 
 
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
@@ -105,7 +107,7 @@ class RunnerTests(unittest.TestCase):
                 events.append(event)
 
             policy = ExecutionPolicy(model="claude-opus-5-5", environment={}, credentials={"CLAUDE_CODE_OAUTH_TOKEN": TOKEN})
-            with patch.dict(os.environ, {"BOB_CLAUDE_BIN": str(fake), "ANTHROPIC_API_KEY": "nope", "BOB_RUNTIME": "desktop",
+            with patch.dict(os.environ, {"BOB_CLAUDE_BIN": str(fake), "ANTHROPIC_API_KEY": "nope",
                                          "PATH": os.environ["PATH"]}), \
                     patch("server.claude_runner.PASSTHROUGH", ("PATH", "HOME", "FAKE_OUT")), \
                     patch.dict(os.environ, {"FAKE_OUT": str(out)}):
