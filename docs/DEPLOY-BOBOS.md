@@ -64,10 +64,11 @@ docker compose version
 
 ```bash
 cd ~ && git clone https://github.com/razatg/bobTheOs.git bobTheOS && cd bobTheOS
-nano .env && chmod 600 .env
+cp .env.example .env && nano .env && chmod 600 .env
 ```
 
-`.env` (server only, never committed):
+`.env` is **not in git** (it holds the admin password), so it's written by hand on the VM and kept
+only there; deploys never touch it. Replace the local values from `.env.example` with:
 
 ```env
 COMPOSE_PROJECT_NAME=bobos
