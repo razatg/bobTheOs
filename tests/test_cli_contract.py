@@ -48,11 +48,7 @@ EXPECTED_HANDLERS = {
     "bid-budget-retrospective": "bid_budget_retrospective",
     "resolve-dates": "cmd_resolve_dates",
     "setup-write-credentials": "setup_write_credentials",
-    "onboard": "onboard",
-    "switch-account": "switch_account",
     "list-accounts": "list_accounts",
-    "repair-setup": "repair_setup",
-    "sync": "sync",
     "snapshot-pull": "snapshot_pull",
 }
 
@@ -80,13 +76,6 @@ class CliContractTests(unittest.TestCase):
 
         partial = parser.parse_args(["resolve-dates", "--period", "partial-wow"])
         self.assertEqual(partial.n, 3)
-
-        onboard = parser.parse_args(["onboard", "--dry-run"])
-        self.assertTrue(onboard.dry_run)
-        self.assertFalse(onboard.interactive)
-
-        sync = parser.parse_args(["sync"])
-        self.assertEqual((sync.pull, sync.push, sync.dry_run), (False, False, False))
 
     def test_datapull_remains_a_direct_executable(self):
         environment = dict(os.environ)

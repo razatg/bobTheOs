@@ -34,8 +34,5 @@ commands:
   suggest-static-banners: bob suggest-static-banners
   suggest-static-variants: bob suggest-static-variants
   static-variants-apply: bob static-variants-apply
-  onboard: bob onboard
-  switch-account: bob switch-account
   list-accounts: bob list-accounts
-  repair-setup: bob repair-setup
   setup-write-credentials: bob setup-write-credentials

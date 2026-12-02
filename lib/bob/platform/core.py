@@ -60,12 +60,6 @@ SIGNAL_LOG_PATH = STATE_ROOT / "logs" / "session-signals.jsonl"
 SELF_IMPROVE_DIR = STATE_ROOT / "wiki" / "_self-improve"
 SNAPSHOT_DEFAULT_DIR = ROOT / ".local" / "vm-snapshot"
 
-# Team sync (./bob sync): wiki + self-improve signals shared with teammates via a plain shared
-# folder (e.g. a synced Dropbox folder) — NEVER the public GitHub origin. No git involved: the
-# append-only signal log and Index.md bullet lists are unioned, other wiki files are copied
-# newer-wins (older kept as .bak). Both stay gitignored in the main repo. See `bob sync --help`.
-SYNC_CONFIG_PATH = BOB_DIR / "sync.json"
-
 DEFAULT_BOOTSTRAP = [
     {"query": "account_network_period", "period": "yesterday_vs_sdlw"},
     {"query": "account_network_period", "period": "wow"},
@@ -343,13 +337,13 @@ def load_profile(required: bool = True) -> dict[str, Any]:
     active = next((a for a in accounts if a.get("active")), None)
     if not active:
         if required:
-            die("No active account found. Run: python3 lib/datapull.py onboard")
+            die("No active account found. Your Admin adds Google Ads accounts on the client's PLUGINS → google-ads page.")
         return {}
     cid = str(active.get("google_ads_customer_id", "")).replace("-", "")
     acct_profile = ACCOUNTS_DIR / cid / "profile.json"
     if not acct_profile.exists():
         if required:
-            die(f"Account profile missing: {acct_profile}. Run: python3 lib/datapull.py onboard")
+            die(f"Account profile missing: {acct_profile}. Ask your Admin to check the account on the client's PLUGINS → google-ads page.")
         return {}
     with acct_profile.open() as f:
         from .goals import with_goal_aliases
@@ -510,17 +504,6 @@ def _uv_sync_command(extra: str | None = None) -> list[str]:
     return command
 
 
-def _uv_run_command(*command: str, sync: bool = False) -> list[str]:
-    uv = _uv_executable()
-    if not uv:
-        die(
-            "Bob needs its local runtime manager (uv), but it is not available. "
-            "Run ./bob again with network access enabled so Bob can install it."
-        )
-    args = [uv, "run", "--project", str(ROOT), "--python", "3.12"]
-    if not sync:
-        args.append("--no-sync")
-    return args + list(command)
 
 
 def _write_bob_launcher() -> None:
@@ -569,10 +552,6 @@ def _write_bob_launcher() -> None:
     launcher.chmod(0o755)
 
 
-def _install_project_requirements() -> None:
-    print("  Syncing Bob's local runtime...")
-    subprocess.check_call(_uv_sync_command(), cwd=ROOT)
-    _write_bob_launcher()
 
 
 def _install_capability(capability: str) -> None:
@@ -581,117 +560,21 @@ def _install_capability(capability: str) -> None:
     subprocess.check_call(_uv_sync_command(extra=capability), cwd=ROOT)
 
 
-def ensure_local_setup_for_onboarding() -> None:
-    """Prepare the local Python environment before asking account questions."""
-    if os.environ.get("BOB_ONBOARD_SETUP_DONE") == "1":
-        return
-
-    print("\nGetting Bob ready on this machine...")
-    _install_project_requirements()
-    print("  Bob is ready.\n")
-
-    # A human may start onboarding with system Python before the launcher exists.
-    # Re-enter through uv so optional imports used later in onboarding resolve from
-    # the managed environment, while avoiding a loop when already running under uv.
-    if os.environ.get("BOB_ONBOARD_SETUP_DONE") != "1" and sys.prefix == sys.base_prefix:
-        command = _uv_run_command("python", str(Path(__file__).resolve()), *sys.argv[1:])
-        env = os.environ.copy()
-        env["BOB_ONBOARD_SETUP_DONE"] = "1"
-        os.execvpe(command[0], command, env)
 
 
 
-def _missing_distributions(distribution_names: list[str]) -> list[str]:
-    missing: list[str] = []
-    for name in distribution_names:
-        try:
-            importlib_metadata.version(name)
-        except importlib_metadata.PackageNotFoundError:
-            missing.append(name)
-    return missing
 
 
-def _project_venv_bin() -> Path:
-    return ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin")
 
 
-def _project_venv_garf() -> Path:
-    return _project_venv_bin() / ("garf.exe" if os.name == "nt" else "garf")
 
 
-def _garf_executable_exists() -> bool:
-    """True if garf is callable from the project's venv or system PATH.
-
-    Anchored to the project venv first so the check works regardless of which
-    Python interpreter ran this script (system python vs. the launcher).
-    """
-    return _project_venv_garf().exists() or shutil.which("garf") is not None
 
 
-def _onboarding_runtime_issues(require_read: bool, require_write: bool) -> list[str]:
-    """Return local dependency issues that would block immediate post-onboarding use.
-
-    Checks are anchored to the project venv. If the venv exists, dependency
-    presence is inferred from the canonical install artefacts (garf binary)
-    rather than from the running interpreter's site-packages — this avoids
-    false negatives when onboarding is invoked via system python.
-    """
-    issues: list[str] = []
-    venv_present = _project_venv_bin().parent.exists()
-
-    if require_read:
-        if not venv_present:
-            missing = _missing_distributions(["garf-executors", "garf-google-ads", "pyyaml"])
-            if missing:
-                issues.append("the reporting tools aren't installed yet")
-        if not _garf_executable_exists():
-            issues.append("the Google Ads data tool isn't installed yet")
-
-    if require_write:
-        if not venv_present:
-            missing = _missing_distributions(["google-ads", "google-auth-oauthlib", "pyyaml"])
-            if missing:
-                issues.append("the live-changes tools aren't installed yet")
-
-    return sorted(set(issues))
 
 
-def _install_with_log(log_path: Path) -> bool:
-    """Run _install_project_requirements with verbose output captured to log_path.
-
-    Returns True on success, False on failure. Used as the second-attempt retry.
-    """
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    sync_cmd = _uv_sync_command() + ["-v"]
-    try:
-        with open(log_path, "w") as logf:
-            subprocess.check_call(sync_cmd, cwd=ROOT, stdout=logf, stderr=subprocess.STDOUT)
-        return True
-    except subprocess.CalledProcessError:
-        return False
-    except FileNotFoundError:
-        return False
 
 
-def _repair_and_check_onboarding_runtime(require_read: bool, require_write: bool) -> list[str]:
-    issues = _onboarding_runtime_issues(require_read, require_write)
-    if not issues:
-        return []
-
-    print("\n  Bob saved the account. Checking local setup before I call it ready...")
-    try:
-        _install_project_requirements()
-    except subprocess.CalledProcessError:
-        pass
-
-    issues = _onboarding_runtime_issues(require_read, require_write)
-    if not issues:
-        return []
-
-    # Second attempt: verbose install with output captured for diagnosis.
-    print("  First install didn't take. Trying once more...")
-    _install_with_log(STATE_ROOT / "logs" / "setup.log")
-    return _onboarding_runtime_issues(require_read, require_write)
 
 
 def garf_command(query_path: Path, output_dir: Path, account: str, config: str | None) -> list[str]:

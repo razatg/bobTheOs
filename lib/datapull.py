@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compatibility facade for Bob Frm Mktg's stable CLI."""
+"""Compatibility facade for Bob's stable commands."""
 
 from __future__ import annotations
 
@@ -45,8 +45,6 @@ from packages.google_ads.tools import accounts as _accounts
 from packages.google_ads.tools.accounts import *
 from lib.bob import self_improve as _self_improve
 from lib.bob.self_improve import *
-from lib.bob import sync as _sync
-from lib.bob.sync import *
 from lib.bob import snapshot as _snapshot
 from lib.bob.snapshot import *
 
@@ -56,7 +54,7 @@ _extracted_modules = [
     _performance_validation, _performance_creatives, _performance_manifest,
     _bid_budget, _static_banner_analyze, _static_banner_variants,
     _creative_copy_suggest, _creative_copy_apply, _accounts, _self_improve,
-    _sync, _snapshot,
+    _snapshot,
 ]
 
 

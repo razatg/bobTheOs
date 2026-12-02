@@ -1,11 +1,11 @@
 ---
 name: bob-performance-analysis
-description: Use when answering Bob Frm Mktg Google Ads performance questions — yesterday-vs-SDLW, WoW/MoM/MTD account comparisons, ISO-week and calendar-month comparisons, named campaign-segment comparisons, delta diagnosis, creative-underperformance diagnosis, change-history summaries, and suggesting what to ask. Account setup/switching, bid/budget, creative-copy edits, static images, and sync each have their own skill.
+description: Use when answering Google Ads performance questions — yesterday-vs-SDLW, WoW/MoM/MTD account comparisons, ISO-week and calendar-month comparisons, named campaign-segment comparisons, delta diagnosis, creative-underperformance diagnosis, change-history summaries, and suggesting what to ask. Bid/budget, creative-copy edits and static images each have their own skill.
 ---
 
 # Bob Google Ads Skill
 
-Use this skill when the user asks Bob Frm Mktg a Google Ads performance marketing question.
+Use this skill when the user asks Bob a Google Ads performance marketing question.
 
 ## Personality
 
@@ -41,12 +41,12 @@ Record consequential recommendations, immutable evidence and a prediction with `
   - `--reason "delta diagnosis: W20 vs W19 campaign files missing" --question "why did CPA go up last week"`
   - `--reason "daily bootstrap for account review" --question "bootstrap"`
 - **Granular pull limit:** campaign, ad-group, network-daily, and creative-level queries are limited to seven inclusive calendar days per Google Ads pull. If a larger range is requested, `fetch` runs sequential seven-day chunks automatically (a 30–31 day range is normally five pulls). Every chunk is deduplicated and logged; aggregation must use the complete `--from`/`--to` range so all chunks are combined before metrics are calculated. Account-level period queries are not chunked.
-- **Use the project launcher after onboarding.** Once onboarding has created `./bob`, run Bob commands through `./bob <subcommand>` so the project virtual environment is used. Use `./bob onboard` only to start onboarding before the launcher exists.
+- **Run Bob commands through `./bob <subcommand>`** so the project environment is used.
 - **Log wiki cache hits.** When the wiki cache check finds a valid recent analysis and you return it without fetching, record this: `./bob log-pull --query {relevant_query} --reason "wiki cache hit — {intent} analysis from {date} still valid" --question "{user's exact question}" --outcome skipped_wiki`. This keeps the pull log as a complete question-to-outcome trail.
 
 ## Intent Routing
 
-**Account setup / onboarding / switching / config → use the `bob-accounts` skill.** Anything about getting an account ready ("set me up", "add an account", "switch account", "list accounts", "check config", "fix setup") belongs there, not here. Route it and stop.
+**Account setup is not a chat task.** "Set me up" (Google sign-in) is handled by the web app; adding accounts and access is the Admin's job (the client's PLUGINS → google-ads page, USERS & ACCESS). Say so and stop.
 
 **Multiple accounts:** Whenever context is ambiguous (e.g. user asks "what happened yesterday" with 2+ accounts registered), always clarify by account name first: "Which account — {name1} or {name2}?" Never assume silently.
 

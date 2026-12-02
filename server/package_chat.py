@@ -24,7 +24,7 @@ GOOGLE = "google-ads"
 BUILT_IN_CHAT = {GOOGLE}  # engineered: run through Bob's own commands (`./bob <command>`)
 # Every other plugin, built in (packages/<name>/, e.g. Creative Studio) or uploaded, runs through `./bob run`.
 APP_ROOT = Path(__file__).resolve().parents[1]
-HOSTED_SKIPPED_SKILLS = {GOOGLE: frozenset({"bob-accounts"})}  # local onboarding never runs hosted
+HOSTED_SKIPPED_SKILLS: dict[str, frozenset[str]] = {}  # a plugin's skills chats should not offer, by plugin
 
 
 @dataclass(frozen=True)

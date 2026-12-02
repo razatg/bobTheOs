@@ -17,10 +17,9 @@ from packages.google_ads.tools.static_banners import *
 from packages.google_ads.tools.creative_copy import *
 from packages.google_ads.tools.accounts import *
 from lib.bob.self_improve import *
-from lib.bob.sync import *
 from lib.bob.snapshot import *
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="bob-data", description="Bob Frm Mktg data pull tools")
+    parser = argparse.ArgumentParser(prog="bob-data", description="Bob's data pull tools")
     sub = parser.add_subparsers(dest="command", required=True)
     from packages.google_ads.tools.brief import register_commands
     register_commands(sub)
@@ -286,48 +285,8 @@ def build_parser() -> argparse.ArgumentParser:
     sw_parser.add_argument("--output", help="where to save the write config yaml (default: from profile)")
     sw_parser.set_defaults(func=setup_write_credentials)
 
-    ob_parser = sub.add_parser("onboard", help="onboarding — set up a new account (interactive, or --answers for agents)")
-    ob_parser.add_argument("--account-id", help="pre-fill customer ID (skip prompt)")
-    ob_parser.add_argument(
-        "--answers",
-        help="non-interactive: a JSON object of onboarding answers gathered in chat "
-        "(keys: customer_id, account_name, campaign_type, primary_goal, currency, "
-        "mcc_id, mcc_name, developer_token, skip_read_access, oauth_client_json_path, "
-        "cac_ceiling, bid_budget_change_pct, bid_budget_cooldown_days). A real save requires "
-        "developer_token unless skip_read_access is true. Skips all interactive prompts.",
-    )
-    ob_parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="with --answers: validate and print the confirm summary, write nothing",
-    )
-    ob_parser.add_argument(
-        "--interactive",
-        action="store_true",
-        help="run the hands-on terminal prompt flow (for a human in a real terminal). "
-        "Without this and without --answers, onboard just prints usage guidance.",
-    )
-    ob_parser.set_defaults(func=onboard)
-
-    sa_parser = sub.add_parser("switch-account", help="switch the active Google Ads account")
-    sa_parser.add_argument("target", nargs="?", help="customer ID (with or without hyphens) or unique account-name substring")
-    sa_parser.add_argument("--account-id", help="customer ID to switch to (legacy flag; positional 'target' is preferred)")
-    sa_parser.set_defaults(func=switch_account)
-
     la_parser = sub.add_parser("list-accounts", help="list all registered Google Ads accounts")
     la_parser.set_defaults(func=list_accounts)
-
-    rs_parser = sub.add_parser("repair-setup", help="reinstall project dependencies and recheck readiness")
-    rs_parser.set_defaults(func=repair_setup)
-
-    sync_parser = sub.add_parser("sync",
-        help="share wiki + self-improve signals with the team via a shared folder (no git needed)")
-    sync_parser.add_argument("--set-dir", metavar="PATH",
-        help="one-time: record the shared folder (e.g. a synced Dropbox folder) in .bob/sync.json")
-    sync_parser.add_argument("--pull", action="store_true", help="pull teammates' changes only (no push)")
-    sync_parser.add_argument("--push", action="store_true", help="push your changes only (no pull)")
-    sync_parser.add_argument("--dry-run", action="store_true", help="show what would sync; change nothing")
-    sync_parser.set_defaults(func=sync)
 
     snapshot_parser = sub.add_parser("snapshot-pull", help="pull a safe VM data snapshot for local inspection")
     snapshot_parser.add_argument("--ssh-host", help="SSH target, e.g. user@vm-host")
@@ -344,11 +303,8 @@ def build_parser() -> argparse.ArgumentParser:
 _COMMAND_MAP = """Bob — Performance Marketing Analyst CLI
 
 SETUP
-  onboard                       First-run setup for a new Google Ads account
-  switch-account                Change active account (positional ID or name supported)
   list-accounts                 Show registered accounts
   check-config                  Verify Google Ads credentials
-  repair-setup                  Reinstall local dependencies if setup didn't take
   setup-write-credentials       One-time OAuth for bid/budget mutation credentials
 
 PACKAGES
@@ -390,7 +346,6 @@ UTILITIES
   log-signal                    Record a self-improvement signal (a friction moment)
   session-debrief               Record a batch of friction signals at a session success beat
   self-improve                  Summarise signals for a self-improvement pass
-  sync                          Share wiki + signals with the team (via a shared folder, no git)
   snapshot-pull                 Pull a safe VM data snapshot for local inspection (on demand)
 
 For any subcommand: ./bob <name> --help
