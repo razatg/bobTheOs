@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, base64, hashlib, json, logging, os, re, secrets, shlex, shutil, signal, time
+import asyncio, base64, hashlib, json, logging, os, re, secrets, shlex, shutil, signal, sqlite3, time
 from datetime import datetime, timezone, timedelta
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -262,7 +262,8 @@ class AccountSelectIn(BaseModel): account_id: str  # a resource id
 class BaseUrlIn(BaseModel): base_url: str
 class PasswordIn(BaseModel): current_password: str; new_password: str
 class ClientIn(BaseModel):
-    name: str; slug: str | None = None; identifier: str; password: str = ''  # ignored for an existing user
+    name: str; slug: str | None = None; identifier: str; password: str = ''  # ignored for an existing user or a Google client
+    sign_in: str = 'password'; sign_in_domain: str = ''
     codex_model: str | None = None
     scheduling_timezone: str = 'Asia/Kolkata'
 class RuntimeSettingsIn(BaseModel): thread_handoff_input_tokens: int
@@ -288,7 +289,7 @@ def provision_environment_admin(store):
     if store.one('SELECT id FROM users WHERE email_or_identifier=?',(identifier,)): return
     existing_client=store.one('SELECT id FROM client_instances ORDER BY created_at LIMIT 1')
     cid=existing_client['id'] if existing_client else new_id(); uid=new_id(); t=now(); client_name=os.getenv('ADMIN_CLIENT_NAME','Bob Client').strip() or 'Bob Client'
-    store.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(password),'admin','approved',0,t,None))
+    store.run('INSERT INTO users (id,email_or_identifier,password_hash,role,status,password_must_change,created_at,last_login_at) VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(password),'admin','approved',0,t,None))
     if not existing_client: store.run('INSERT INTO client_instances (id,slug,display_name,worker_ref,status,created_at) VALUES (?,?,?,?,?,?)',(cid,client_name.lower().replace(' ','-'),client_name,cid,'active',t))
     store.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,cid,'admin','approved',uid,t))
 
@@ -321,6 +322,7 @@ from server.packages_api import router as packages_router
 from server.brains import router as brains_router
 from server import package_chat
 from server import brains
+from server import signin
 from kernel.memory.wiki import ABOUT as WIKI_ABOUT, INDEX as WIKI_INDEX, KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, front_matter as wiki_front_matter, migrate as migrate_wiki, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
@@ -331,6 +333,7 @@ from packages.google_ads import web as google_ads
 app.include_router(google_ads.router)
 app.include_router(packages_router)
 app.include_router(brains_router)
+app.include_router(signin.router)
 app.mount('/static', StaticFiles(directory=str(Path(__file__).with_name('static'))), name='static')
 
 @app.middleware('http')
@@ -565,11 +568,11 @@ async def health(): return {'status':'ok'}
 @app.get('/auth/session')
 async def session(request: Request):
     row = request.app.state.store.session_user(request.cookies.get('bob_session'))
-    if not row: return {'authenticated':False}
+    if not row: return {'authenticated':False,'google_sign_in':signin.google_ready(request.app.state.store)}
     client = membership(request.app.state.store, row, None)
     google_connected = bool(client and google_ads.connected(request.app.state.store,row['id'],client['client_instance_id']))
     has_account_access = bool(client and permitted_resource_ids(request.app.state.store, row, client['client_instance_id']))
-    return {'authenticated':True,'user':{'id':row['id'],'identifier':row['email_or_identifier'],'role':row['role'],'status':row['status']},'google_connected':google_connected,'has_account_access':has_account_access,'csrf':row['csrf_token']}
+    return {'authenticated':True,'user':{'id':row['id'],'identifier':row['email_or_identifier'],'role':row['role'],'status':row['status'],'sign_in':signin.account_method(row)},'google_connected':google_connected,'has_account_access':has_account_access,'csrf':row['csrf_token']}
 @app.post('/auth/bootstrap')
 async def bootstrap(body: Bootstrap, request: Request):
     s=request.app.state.store
@@ -577,13 +580,14 @@ async def bootstrap(body: Bootstrap, request: Request):
     expected=os.getenv('ADMIN_BOOTSTRAP_SECRET')
     if not expected or not secrets.compare_digest(body.secret,expected): raise HTTPException(403,'invalid bootstrap secret')
     uid,cid=new_id(),new_id(); t=now()
-    s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,body.identifier,hash_password(body.password),'admin','approved',1,t,None))
+    s.run('INSERT INTO users (id,email_or_identifier,password_hash,role,status,password_must_change,created_at,last_login_at) VALUES (?,?,?,?,?,?,?,?)',(uid,body.identifier,hash_password(body.password),'admin','approved',1,t,None))
     s.run('INSERT INTO client_instances (id,slug,display_name,worker_ref,status,created_at) VALUES (?,?,?,?,?,?)',(cid,body.client_name.lower().replace(' ','-'),body.client_name,cid,'active',t))
     s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,cid,'admin','approved',uid,t))
     sid,csrf_token=s.create_session(uid); out=JSONResponse({'ok':True,'csrf':csrf_token}); cookie(out,sid); return out
 @app.post('/auth/login')
 async def login(body: Credentials, request: Request):
     s=request.app.state.store; row=s.one('SELECT * FROM users WHERE email_or_identifier=?',(body.identifier,))
+    if row and signin.account_method(row)==signin.GOOGLE: raise HTTPException(401,'this account signs in with Google: use SIGN IN WITH GOOGLE')
     if not row or not check_password(body.password,row['password_hash']): raise HTTPException(401,'invalid credentials')
     if row['status']=='suspended': raise HTTPException(403,'account suspended')
     s.run('UPDATE users SET last_login_at=? WHERE id=?',(now(),row['id'])); sid,token=s.create_session(row['id']); out=JSONResponse({'ok':True,'csrf':token,'must_change':bool(row['password_must_change'])}); cookie(out,sid); return out
@@ -609,12 +613,13 @@ async def redeem(body: Redeem, request: Request):
     if s.one('SELECT id FROM users WHERE email_or_identifier=?',(identifier,)): raise HTTPException(409,'that email or identifier is already registered')
     client=s.one('SELECT id,display_name FROM client_instances WHERE id=? AND status="active"',(inv['client_instance_id'],))
     if not client: raise HTTPException(400,'workspace is no longer available')
+    if signin.client_method(s,inv['client_instance_id'])[0]==signin.GOOGLE: raise HTTPException(400,'this workspace signs in with Google: use CONTINUE WITH GOOGLE')
     accounts=s.all('SELECT id FROM resources WHERE client_instance_id=? AND is_active=1',(inv['client_instance_id'],))
     uid=new_id(); t=now()
     # Claim the code before creating the member so only one concurrent request can redeem it.
     claimed=s.run('UPDATE invites SET used_by=COALESCE(used_by,?),used_at=COALESCE(used_at,?),use_count=use_count+1 WHERE id=? AND use_count<max_uses',(uid,t,inv['id']))
     if claimed.rowcount!=1: raise HTTPException(400,'invalid invite')
-    s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(body.password),'member','approved',0,t,None))
+    s.run('INSERT INTO users (id,email_or_identifier,password_hash,role,status,password_must_change,created_at,last_login_at) VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(body.password),'member','approved',0,t,None))
     s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,inv['client_instance_id'],'member','approved',inv['created_by'],t))
     for account in accounts:
         s.run('''INSERT INTO resource_grants
@@ -625,6 +630,7 @@ async def redeem(body: Redeem, request: Request):
 @app.post('/api/profile/password')
 async def change_password(body: PasswordIn, request: Request):
     user=await csrf(request)
+    if signin.account_method(user)==signin.GOOGLE: raise HTTPException(400,'this account signs in with Google and has no Bob password')
     if len(body.new_password)<12: raise HTTPException(400,'password must be at least 12 characters')
     if not check_password(body.current_password,user['password_hash']): raise HTTPException(403,'current password is incorrect')
     request.app.state.store.run('UPDATE users SET password_hash=?,password_must_change=0 WHERE id=?',(hash_password(body.new_password),user['id'])); return {'ok':True}
@@ -884,28 +890,47 @@ async def admin_clients(request: Request):
           (SELECT COUNT(*) FROM resources r WHERE r.client_instance_id=c.id) resource_count,
           (SELECT COUNT(*) FROM client_memberships m2 WHERE m2.client_instance_id=c.id AND m2.role='member') user_count
           FROM client_instances c ORDER BY c.created_at''')]
+def new_client_method(method, domain):
+    method=(method or signin.PASSWORD).strip().lower()
+    if method not in signin.METHODS: raise HTTPException(400,'sign-in must be password or google')
+    return method,(signin.clean_domain(domain or '') if method==signin.GOOGLE else '')
+
+def create_account(s, uid, identifier, method, password, t):
+    """A new account of the client's method: a password account, or a Google account with no password."""
+    if method==signin.GOOGLE:
+        s.run('INSERT INTO users (id,email_or_identifier,password_hash,role,status,password_must_change,created_at,last_login_at,sign_in) VALUES (?,?,?,?,?,?,?,?,?)',
+              (uid,identifier,signin.NO_PASSWORD,'member','approved',0,t,None,signin.GOOGLE))
+    else:
+        s.run('INSERT INTO users (id,email_or_identifier,password_hash,role,status,password_must_change,created_at,last_login_at) VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(password),'member','approved',0,t,None))
+
 @app.post('/api/admin/clients')
 async def create_client(body: ClientIn, request: Request):
     user=await csrf(request); s=request.app.state.store
     if user['role']!='admin': raise HTTPException(403,'admin required')
     name=body.name.strip(); slug=(body.slug or name).strip().lower().replace(' ','-')
     identifier=body.identifier.strip()
-    # One person, one Bob login: an existing user joins the new client and keeps their password.
-    existing=s.one('SELECT id FROM users WHERE email_or_identifier=?',(identifier,)) if identifier else None
-    if not name or not slug or not identifier or (not existing and len(body.password)<12):
+    method,domain=new_client_method(body.sign_in,body.sign_in_domain)
+    if method==signin.GOOGLE: identifier=identifier.lower()
+    # One person, one Bob login: an existing user joins the new client and keeps how they sign in.
+    existing=s.one('SELECT * FROM users WHERE email_or_identifier=?',(identifier,)) if identifier else None
+    if method==signin.GOOGLE and (not existing and ('@' not in identifier or not signin.in_domain(identifier,domain))):
+        raise HTTPException(400,f"a Google client's first user needs a Google email{' at '+domain if domain else ''}")
+    if not name or not slug or not identifier or (method==signin.PASSWORD and not existing and len(body.password)<12):
         raise HTTPException(400,'client name, user identifier, and password (12+ characters) for a new user are required')
+    if existing and existing['role']!='admin' and signin.account_method(existing)!=method:
+        raise HTTPException(409,f"{identifier} has a {'Google' if signin.account_method(existing)==signin.GOOGLE else 'password'} account; this client signs in with {'Google' if method==signin.GOOGLE else 'a password'}")
     if s.one('SELECT id FROM client_instances WHERE slug=?',(slug,)): raise HTTPException(409,'client slug already exists')
     scheduling_timezone=validated_scheduling_timezone(body.scheduling_timezone)
     cid=new_id(); uid=existing['id'] if existing else new_id(); t=now()
     s.run('''INSERT INTO client_instances
-      (id,slug,display_name,worker_ref,status,created_at,codex_model,scheduling_timezone)
-      VALUES (?,?,?,?,?,?,?,?)''',(cid,slug,name,cid,'active',t,(body.codex_model or '').strip(),scheduling_timezone))
+      (id,slug,display_name,worker_ref,status,created_at,codex_model,scheduling_timezone,sign_in,sign_in_domain)
+      VALUES (?,?,?,?,?,?,?,?,?,?)''',(cid,slug,name,cid,'active',t,(body.codex_model or '').strip(),scheduling_timezone,method,domain))
     s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(user['id'],cid,'admin','approved',user['id'],t))
     if not existing:
-        s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(body.password),'member','approved',0,t,None))
+        create_account(s,uid,identifier,method,body.password,t)
     if uid!=user['id']:
         s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,cid,'member','approved',user['id'],t))
-    return {'ok':True,'client':{'id':cid,'slug':slug,'display_name':name,'scheduling_timezone':scheduling_timezone},
+    return {'ok':True,'client':{'id':cid,'slug':slug,'display_name':name,'scheduling_timezone':scheduling_timezone,'sign_in':method,'sign_in_domain':domain},
             'user':{'id':uid,'identifier':identifier,'existing':bool(existing)}}
 @app.get('/api/admin/clients/{client_id}')
 async def admin_client_detail(client_id: str, request: Request):
@@ -918,7 +943,7 @@ async def admin_client_detail(client_id: str, request: Request):
                for r in package_chat.res.list_resources(s,client_id) if r.package_name in enabled_now]
     enabled=package_chat.res.enabled_packages(s,client_id)
     users=[{**dict(x),'google_status':google_ads.user_status(s,x['id'],client_id) if 'google-ads' in enabled else None}
-           for x in s.all('''SELECT u.id,u.email_or_identifier,u.role,m.status
+           for x in s.all('''SELECT u.id,u.email_or_identifier,u.role,m.status,u.sign_in
       FROM users u JOIN client_memberships m ON m.user_id=u.id
       WHERE m.client_instance_id=? AND m.role='member' ORDER BY u.email_or_identifier''',(client_id,))]
     permissions=[{'user_id':g.user_id,'resource_id':g.resource_id,'permission':g.permission}
@@ -930,6 +955,7 @@ async def admin_client_detail(client_id: str, request: Request):
 class ClientUpdateIn(BaseModel):
     name: str; slug: str; codex_model: str | None = None
     scheduling_timezone: str | None = None
+    sign_in: str | None = None; sign_in_domain: str | None = None
 @app.patch('/api/admin/clients/{client_id}')
 async def update_client(client_id: str, body: ClientUpdateIn, request: Request):
     user=await csrf(request); s=request.app.state.store; client_for_user(s,user,client_id)
@@ -941,9 +967,19 @@ async def update_client(client_id: str, body: ClientUpdateIn, request: Request):
         body.scheduling_timezone if body.scheduling_timezone is not None else existing['scheduling_timezone'])
     if not name or not slug: raise HTTPException(400,'client name and slug are required')
     if s.one('SELECT id FROM client_instances WHERE slug=? AND id<>?',(slug,client_id)): raise HTTPException(409,'client slug already exists')
+    current_method,current_domain=signin.client_method(s,client_id)
+    method,domain=new_client_method(body.sign_in if body.sign_in is not None else current_method,
+                                    body.sign_in_domain if body.sign_in_domain is not None else current_domain)
+    # Nobody moves between password and Google: the client changes only when no one would be locked out.
+    others=signin.members_of_other_method(s,client_id,method)
+    outside=[] if method!=signin.GOOGLE else [x['email_or_identifier'] for x in s.all('''SELECT u.email_or_identifier FROM users u
+      JOIN client_memberships m ON m.user_id=u.id WHERE m.client_instance_id=? AND u.role<>'admin' ''',(client_id,))
+      if not signin.in_domain(x['email_or_identifier'],domain)]
+    if others or outside:
+        raise HTTPException(409,'remove these users first; they could not sign in to this client any more: '+', '.join(sorted(set(others+outside))))
     s.run('''UPDATE client_instances SET display_name=?,slug=?,codex_model=?,
-      scheduling_timezone=? WHERE id=?''',(name,slug,(body.codex_model or '').strip(),scheduling_timezone,client_id))
-    return {'ok':True,'client_id':client_id,'display_name':name,'slug':slug,'scheduling_timezone':scheduling_timezone}
+      scheduling_timezone=?,sign_in=?,sign_in_domain=? WHERE id=?''',(name,slug,(body.codex_model or '').strip(),scheduling_timezone,method,domain,client_id))
+    return {'ok':True,'client_id':client_id,'display_name':name,'slug':slug,'scheduling_timezone':scheduling_timezone,'sign_in':method,'sign_in_domain':domain}
 class UserCreateIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     identifier: str
@@ -955,20 +991,31 @@ async def add_client_user(client_id: str, body: UserCreateIn, request: Request):
     if admin['role']!='admin': raise HTTPException(403,'admin required')
     identifier=body.identifier.strip()
     if body.status not in {'approved','waitlisted'}: raise HTTPException(400,'invalid user status')
+    method,domain=signin.client_method(s,client_id)
+    if method==signin.GOOGLE: identifier=identifier.lower()
     existing=s.one('SELECT * FROM users WHERE email_or_identifier=?',(identifier,))
     t=now()
     if existing and s.one('SELECT 1 FROM client_memberships WHERE user_id=? AND client_instance_id=?',(existing['id'],client_id)):
         raise HTTPException(409,'this user is already in this client')
     if existing and s.one('SELECT 1 FROM client_memberships WHERE user_id=?',(existing['id'],)):
-        # Already in another client: join this one too, keeping their password.
+        # Already in another client: join this one too, keeping how they sign in (it must be this client's way).
+        signin.check_member(s,existing,client_id)
         s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(existing['id'],client_id,'member',body.status,admin['id'],t))
         return {'ok':True,'user':{'id':existing['id'],'identifier':identifier,'status':body.status},'reused_orphan':False,'joined_existing':True}
-    if not identifier or len(body.password)<12: raise HTTPException(400,'identifier and password (12+ characters) are required')
+    if method==signin.GOOGLE:
+        # They sign in with Google, so there's no password to set; their Google account must use this email.
+        if '@' not in identifier or not signin.in_domain(identifier,domain):
+            raise HTTPException(400,f"enter the person's Google email{' at '+domain if domain else ''}")
+    elif not identifier or len(body.password)<12: raise HTTPException(400,'identifier and password (12+ characters) are required')
     if existing:
+        # An account in no client any more (removed earlier, chats kept) comes back with this client's method.
         uid=existing['id']
-        s.run('UPDATE users SET password_hash=?,password_must_change=0 WHERE id=?',(hash_password(body.password),uid))
+        if method==signin.GOOGLE:
+            s.run('UPDATE users SET password_hash=?,password_must_change=0,sign_in=? WHERE id=?',(signin.NO_PASSWORD,signin.GOOGLE,uid))
+        else:
+            s.run('UPDATE users SET password_hash=?,password_must_change=0,sign_in=? WHERE id=?',(hash_password(body.password),signin.PASSWORD,uid))
     else:
-        uid=new_id(); s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',(uid,identifier,hash_password(body.password),'member','approved',0,t,None))
+        uid=new_id(); create_account(s,uid,identifier,method,body.password,t)
     s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(uid,client_id,'member',body.status,admin['id'],t))
     return {'ok':True,'user':{'id':uid,'identifier':identifier,'status':body.status},'reused_orphan':bool(existing)}
 class UserUpdateIn(BaseModel):
@@ -992,7 +1039,12 @@ async def remove_client_user(client_id: str, uid: str, request: Request):
     if not target or target['role']=='admin' or not member: raise HTTPException(404,'client user not found')
     package_chat.res.revoke_all(s,client_id,uid)
     s.run('DELETE FROM client_memberships WHERE user_id=? AND client_instance_id=?',(uid,client_id))
-    if not s.one('SELECT 1 FROM client_memberships WHERE user_id=?',(uid,)): s.run('DELETE FROM users WHERE id=?',(uid,))
+    if not s.one('SELECT 1 FROM client_memberships WHERE user_id=?',(uid,)):
+        # In no client any more: sign them out everywhere. The account itself goes only if nothing points to it
+        # (their chats and jobs do); a kept account opens nothing, and comes back if they're added again.
+        s.run('UPDATE sessions SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL',(now(),uid))
+        try: s.run('DELETE FROM users WHERE id=?',(uid,))
+        except sqlite3.IntegrityError: s.db.rollback()
     return {'ok':True,'user_id':uid,'client_id':client_id}
 async def set_user_status(uid: str, status: str, request: Request):
     user=await csrf(request)
@@ -1012,8 +1064,9 @@ class AdminPasswordIn(BaseModel):
 async def admin_reset_user_password(uid: str, body: AdminPasswordIn, request: Request):
     user=await csrf(request); s=request.app.state.store
     if user['role']!='admin': raise HTTPException(403,'admin required')
-    target=s.one('SELECT id FROM users WHERE id=?',(uid,))
+    target=s.one('SELECT id,sign_in FROM users WHERE id=?',(uid,))
     if not target: raise HTTPException(404,'user not found')
+    if signin.account_method(target)==signin.GOOGLE: raise HTTPException(400,'this account signs in with Google and has no Bob password')
     if len(body.password)<12: raise HTTPException(400,'password must be at least 12 characters')
     s.run('UPDATE users SET password_hash=?,password_must_change=0 WHERE id=?',(hash_password(body.password),uid))
     return {'ok':True,'user_id':uid}

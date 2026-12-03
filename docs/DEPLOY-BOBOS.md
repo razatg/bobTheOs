@@ -168,14 +168,40 @@ Both sign-ins live in volumes and survive rebuilds.
 1. Open `https://bob.example.com`, sign in as `superadmin`.
 2. **Google Ads App** (if used): base URL, redirect URI (same as `.env`), OAuth client id and secret,
    developer token. Register the same redirect URI in Google Cloud → Credentials → the OAuth client.
-3. **Clients:** create each client; set its brain.
-4. **USERS & ACCESS:** add users, approve them, tick **Can build plugins** / **Can schedule** for those who need it.
+3. **Clients:** create each client; set its brain and how its people sign in (below).
+4. **USERS & ACCESS:** add users (or send invite codes), approve them, tick **Can build plugins** / **Can schedule** for those who need it.
 5. **Plugins:** bring uploaded plugins again (chat: *"Add https://github.com/… as a plugin"*) and work
    through SETUP NEEDED; switch built-ins on per client.
 6. **Keys:** each plugin's CONNECTION per client (database URLs, the Meta system-user token, …), then
    resources such as Meta ad accounts, and READ access for users.
 7. Test as a normal user: a new chat, one real question per plugin, a follow-up in the same thread, and a
    user with NONE access being refused.
+
+### Signing in: password or Google, per client
+
+Each client signs in one way, chosen on **ADD CLIENT** or on the client's overview (**SIGN-IN**):
+
+- **Password** (the default): people join with an invite code, their email and a password, or the Admin adds
+  them with a temporary password.
+- **Google**: people sign in with their Google account and have no Bob password. They join with an invite code
+  and **CONTINUE WITH GOOGLE**, or the Admin adds their Google email on USERS & ACCESS (no password), after
+  which **SIGN IN WITH GOOGLE** works for them. Optionally set the **company email domain** (`yourco.com`) so
+  only those addresses get in, even with a forwarded invite.
+
+Each account is one or the other, from when the person joins; nobody moves between them, and a client
+changes method only when none of its members would be locked out (remove them first, then add them back:
+their account and chats come back with the new method). The superadmin always signs in with a password.
+
+**One-time Google setup** (Admin, before the first Google client):
+
+1. Google Cloud → APIs & Services → **OAuth consent screen**: *Internal* if everyone is in your Google
+   Workspace, else *External* with your app name. Scopes: only `openid` and `email` (no Google review).
+2. **Credentials → Create OAuth client ID → Web application.** Authorised redirect URI:
+   `https://bob.example.com/auth/google/callback` (the dashboard's **GOOGLE SIGN-IN** panel shows the exact
+   address). You can use the Google Ads OAuth client instead, by adding this as a second redirect URI.
+3. Paste the client ID and secret into **GOOGLE SIGN-IN** on the dashboard and SAVE.
+
+Google sign-in only tells Bob who the person is. Connecting their Google Ads stays a separate step in chat.
 
 ## 8. Push to deploy
 
@@ -299,6 +325,7 @@ docker image prune -f                                                        # o
 - [ ] Preflight table all passes, **sandbox included**
 - [ ] `https://…` loads with a valid certificate; port 8000 not reachable from outside
 - [ ] Claude (and/or Codex) signed in; each client's brain set
+- [ ] Each client's sign-in set; for Google clients, GOOGLE SIGN-IN ready and a test person signed in
 - [ ] Plugins approved, keys entered per client, users given access
 - [ ] One real question per plugin answered as a normal user; NONE access refused
 - [ ] A test JTBD job runs at its time

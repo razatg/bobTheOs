@@ -227,7 +227,7 @@ class AgentRunnerTests(unittest.TestCase):
             path = os.path.join(directory, 'metadata.sqlite3')
             store = Store(path)
             stamp = '2026-12-01T00:00:00+00:00'
-            store.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)', ('u', 'u@example.com', 'h', 'member', 'approved', 0, stamp, None))
+            store.run('INSERT INTO users (id,email_or_identifier,password_hash,role,status,password_must_change,created_at,last_login_at) VALUES (?,?,?,?,?,?,?,?)', ('u', 'u@example.com', 'h', 'member', 'approved', 0, stamp, None))
             store.run('INSERT INTO client_instances (id,slug,display_name,worker_ref,status,created_at) VALUES (?,?,?,?,?,?)',
                       ('c', 'c', 'C', 'c', 'active', stamp))
             for cid, brain in (('old-codex', 'codex'), ('claude', 'claude')):

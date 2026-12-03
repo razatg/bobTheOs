@@ -527,7 +527,7 @@ class GatewayTests(unittest.TestCase):
     def test_admin_can_readd_orphaned_user(self):
         csrf=self.bootstrap(); s=self.app.state.store
         client_id=s.one('SELECT id FROM client_instances')['id']; orphan='orphan@example.com'
-        s.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',('orphan-id',orphan,'old-hash','member','approved',0,'2026-01-01T00:00:00+00:00',None))
+        s.run('INSERT INTO users (id,email_or_identifier,password_hash,role,status,password_must_change,created_at,last_login_at) VALUES (?,?,?,?,?,?,?,?)',('orphan-id',orphan,'old-hash','member','approved',0,'2026-01-01T00:00:00+00:00',None))
         response=self.client.post(f'/api/admin/clients/{client_id}/users',headers={'X-CSRF-Token':csrf},json={'identifier':orphan,'password':'a-new-secure-password'})
         self.assertEqual(response.status_code,200,response.text)
         self.assertTrue(response.json()['reused_orphan'])
@@ -1138,7 +1138,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=62', html)
+        self.assertIn('/static/app.js?v=63', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1192,10 +1192,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=62')
+        bundle=self.client.get('/static/app.js?v=63')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=62',shell.text)
+        self.assertIn('/static/app.js?v=63',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 

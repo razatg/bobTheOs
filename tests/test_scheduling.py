@@ -58,7 +58,7 @@ class SchedulePersistenceTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.store = Store(Path(self.temp.name) / 'metadata.sqlite3')
         timestamp = '2026-10-11T00:00:00+00:00'
-        self.store.run('INSERT INTO users VALUES (?,?,?,?,?,?,?,?)',
+        self.store.run('INSERT INTO users (id,email_or_identifier,password_hash,role,status,password_must_change,created_at,last_login_at) VALUES (?,?,?,?,?,?,?,?)',
                        ('owner','owner@example.com','hash','member','approved',0,timestamp,None))
         self.store.run('''INSERT INTO client_instances
           (id,slug,display_name,worker_ref,status,created_at) VALUES (?,?,?,?,?,?)''',

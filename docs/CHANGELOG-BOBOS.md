@@ -75,11 +75,22 @@ everything else as **plugins**. Earlier history is in [CHANGELOG.md](CHANGELOG.m
   conversation carries over).
 - Scheduled runs act only on changes their prompt explicitly asks for, and say what they did on the first line.
 
+### Signing in
+
+- **Password or Google, per client.** A Google client's people sign in with their Google account (only their
+  email is asked for) and have no Bob password; it can be limited to the company's email domain. Invite codes
+  still bring people in: **CONTINUE WITH GOOGLE** for a Google client. Each account is one or the other, and a
+  client changes method only when no member would be locked out. Separate from connecting Google Ads.
+- Removing a user who had signed in no longer fails; their account and chats are kept, and come back if
+  they're added again.
+
 ### Chat and screens
 
 - New layout: threads on the left, Bob's panel on the right (**BOB // GROWTH OS**, plugins on one line with
   descriptions on hover and what's missing for each), phone drawers.
 - Tables in answers survive; generated media show inline; empty Artifacts and JTBD screens explain what to do.
+- **Files Bob makes can be shared:** each file attached to a saved page has its own link (and the page lists
+  them), and Bob can hand over a CSV under its answer as a download (open it in Excel).
 - Existing Bob users can be added to another client without a new password.
 
 ### Docs

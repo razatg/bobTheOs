@@ -36,6 +36,13 @@ class Store:
         from server.brains import COLUMNS as BRAIN_COLUMNS
         for column, definition in BRAIN_COLUMNS:
             self._ensure_column('client_instances', column, definition)
+        # Each client signs in with a password or with Google, and so does each account (server.signin).
+        from server import signin
+        self.db.executescript(signin.SCHEMA)
+        for column, definition in signin.CLIENT_COLUMNS:
+            self._ensure_column('client_instances', column, definition)
+        for column, definition in signin.USER_COLUMNS:
+            self._ensure_column('users', column, definition)
         self._once('codex-sessions-sandboxed',
                    # A resumed Codex session keeps the sandbox it started with, and sessions started under the
                    # old desktop bypass had none. Start them afresh; the next turn carries the conversation over.
@@ -69,7 +76,7 @@ class Store:
         return sid, csrf
     def session_user(self, sid):
         if not sid: return None
-        row = self.one('SELECT s.id AS session_id,s.user_id AS id,s.csrf_token,s.current_client_id,s.expires_at,s.created_at,s.revoked_at,u.email_or_identifier,u.password_hash,u.role,u.status,u.password_must_change,u.created_at AS user_created_at,u.last_login_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.revoked_at IS NULL AND s.expires_at>?',(sid,now()))
+        row = self.one('SELECT s.id AS session_id,s.user_id AS id,s.csrf_token,s.current_client_id,s.expires_at,s.created_at,s.revoked_at,u.email_or_identifier,u.password_hash,u.role,u.status,u.password_must_change,u.created_at AS user_created_at,u.last_login_at,u.sign_in FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.revoked_at IS NULL AND s.expires_at>?',(sid,now()))
         return row
     def event(self, job_id, event_type, payload):
         n = self.one('SELECT COALESCE(MAX(event_id),0)+1 n FROM job_events WHERE job_id=?',(job_id,))['n']
