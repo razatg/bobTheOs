@@ -1207,32 +1207,38 @@ def insert_assistant_message(store, conversation_id, content, assets=()):
     store.run('UPDATE conversations SET last_activity_at=? WHERE id=?',(timestamp,conversation_id))
     return message_id
 
+CHAT_FILES_PER_ANSWER = 5
+
 async def generated_chat_assets(store, text, workspace, row):
-    """Persist one safe, job-local media result as an assistant attachment."""
-    match=_CHAT_MEDIA_MARKER.search(text)
+    """Persist the job-local files a reply hands over ([[chat-media:...]]) as assistant attachments."""
+    names=list(dict.fromkeys(match.group(1) for match in _CHAT_MEDIA_MARKER.finditer(text)))
     clean=_CHAT_MEDIA_MARKER.sub('',text).strip()
-    if not match:
-        return clean,[]
     media_root=(workspace/'.chat-media').resolve()
-    name=match.group(1)
-    try:
-        if not _SAFE_CHAT_MEDIA_NAME.fullmatch(name):
-            raise ValueError
-        source=(media_root/name).resolve()
-        source.relative_to(media_root)
-        if source.is_symlink() or not source.is_file():
-            raise ValueError
-        asset_id=new_id()
-        stored=await store_generated_file(source,STATE_ROOT,row['client_instance_id'],asset_id,source.name)
-    except (AssetValidationError,OSError,ValueError):
-        return f'{clean}\n\nThe generated media could not be attached.',[]
-    store.run('''INSERT INTO client_assets
-      (id,client_instance_id,uploader_user_id,original_name,media_type,size_bytes,sha256,storage_relpath,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?)''',(
-        asset_id,row['client_instance_id'],row['user_id'],stored.original_name,stored.media_type,
-        stored.size_bytes,stored.sha256,stored.storage_relpath,now(),
-    ))
-    return clean,[store.one('SELECT * FROM client_assets WHERE id=?',(asset_id,))]
+    assets,failed=[],[]
+    for name in names[:CHAT_FILES_PER_ANSWER]:
+        try:
+            if not _SAFE_CHAT_MEDIA_NAME.fullmatch(name):
+                raise ValueError
+            source=(media_root/name).resolve()
+            source.relative_to(media_root)
+            if source.is_symlink() or not source.is_file():
+                raise ValueError
+            asset_id=new_id()
+            stored=await store_generated_file(source,STATE_ROOT,row['client_instance_id'],asset_id,source.name)
+        except (AssetValidationError,OSError,ValueError):
+            failed.append(name)
+            continue
+        store.run('''INSERT INTO client_assets
+          (id,client_instance_id,uploader_user_id,original_name,media_type,size_bytes,sha256,storage_relpath,created_at)
+          VALUES (?,?,?,?,?,?,?,?,?)''',(
+            asset_id,row['client_instance_id'],row['user_id'],stored.original_name,stored.media_type,
+            stored.size_bytes,stored.sha256,stored.storage_relpath,now(),
+        ))
+        assets.append(store.one('SELECT * FROM client_assets WHERE id=?',(asset_id,)))
+    failed+=names[CHAT_FILES_PER_ANSWER:]
+    if failed:
+        clean=f"{clean}\n\nThese files could not be attached: {', '.join(failed)}."
+    return clean,assets
 
 def publish_conversation_event(app_instance, conversation_id, payload):
     for queue in tuple(app_instance.state.conversation_subscribers.get(conversation_id,set())):
@@ -1640,10 +1646,12 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 s.run('UPDATE jobs SET brain=?,model=? WHERE id=?',(brain,brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),jid))
                 policy=ExecutionPolicy(model=brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),timeout_seconds=job_timeout_seconds(),environment=environment,job_id=jid,credentials=brains.brain_credentials(s,app.state.secrets,brain))
                 media_instruction = (
-                    f"CHAT MEDIA: If you create one user-facing PNG, JPEG, WebP, or MP4 that is not already "
-                    f"presented through an artifact, save the final file in {chat_media_root} and append "
-                    "[[chat-media:filename|caption]] to your final response. This marker is internal; never "
-                    "use it for JSON, prompts, metadata, or an existing artifact.\n\n"
+                    f"CHAT FILES: To hand the person a file you made (a CSV of results, or a PNG, JPEG, WebP or "
+                    f"MP4), save the final file in {chat_media_root} and append [[chat-media:filename|caption]] "
+                    f"to your final response, one marker per file, up to {CHAT_FILES_PER_ANSWER}. Each shows "
+                    "under your answer with a download; say a CSV opens in Excel or any spreadsheet app. Use it when "
+                    "the person asks for the data or a file; a page saved to the wiki has its own links "
+                    "instead. This marker is internal; never use it for prompts, metadata or scratch files.\n\n"
                 )
                 internal_prompt=attachment_context+prompt_for_selected_account(s,row,prompt)
                 fresh_start = bool(row.get('fresh_start_pending'))

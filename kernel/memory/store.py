@@ -7,7 +7,11 @@ from pathlib import Path
 
 from kernel.errors import die
 from kernel.memory.provenance import job_provenance
-from kernel.memory.wiki import KINDS, MemoryError, Page, Provenance, client_wiki, save_page, show_in_view
+from kernel.memory.wiki import (KINDS, VIEWABLE, MemoryError, Page, Provenance, attachment_path, client_wiki,
+                                save_page, show_in_view)
+FILE_NOTE = ("Each attached file has its own link in `files`: put the link for any file the person asked for in "
+             "your reply (a page link is not a file link). It opens the file with a DOWNLOAD button; say a CSV "
+             "opens in Excel or any spreadsheet app.")
 
 
 def save_from_turn(kind: str, title: str, body: str, *, period: str = "", resource: str = "",
@@ -28,9 +32,20 @@ def save_from_turn(kind: str, title: str, body: str, *, period: str = "", resour
     except MemoryError as exc:
         die(str(exc))
     _show(env, client_wiki(Path(root), client), path)
-    return {"saved": path, "title": title.strip(), "drew_on": [names.get(f, f) for f in provenance.folders],
-            "link": f"[[artifact:wiki/{path}|{title.strip()}]]",
-            "note": "Saved. Put the link in your reply; do not mention folders or paths."}
+    saved = {"saved": path, "title": title.strip(), "drew_on": [names.get(f, f) for f in provenance.folders],
+             "link": f"[[artifact:wiki/{path}|{title.strip()}]]",
+             "note": "Saved. Put the link in your reply; do not mention folders or paths."}
+    if page.files:
+        saved["files"] = file_links(path, [source.name for source in page.files])
+        saved["note"] += " " + FILE_NOTE
+    return saved
+
+
+def file_links(page: str, names: list[str]) -> dict[str, str]:
+    """A link to each file attached to a saved page, by name; files the viewer can't open say so."""
+    return {name: f"[[artifact:wiki/{attachment_path(page, name)}|{Path(name).name}]]"
+            if Path(name).suffix.lower() in VIEWABLE else "no link: the wiki can't open this type of file"
+            for name in names}
 
 
 def _about(provenance: Provenance, resource: str, names: dict[str, str]) -> Provenance:
@@ -74,8 +89,11 @@ def save_result(result: dict, result_dir: Path, provenance: Provenance, names: d
     wiki = client_wiki(Path(root), client)
     path = save_page(wiki, page, provenance, names)
     _show(environment, wiki, path)
-    files = f"wiki/{Path(path).with_suffix('.files').as_posix()}/" if attachments else ""
-    return {"saved": path, "title": title, "link": f"[[artifact:wiki/{path}|{title}]]", "files": files}
+    saved = {"saved": path, "title": title, "link": f"[[artifact:wiki/{path}|{title}]]"}
+    if attachments:
+        saved["folder"] = f"wiki/{Path(path).with_suffix('.files').as_posix()}/"
+        saved["files"] = file_links(path, list(attachments))
+    return saved
 
 
 def _inside(folder: Path, name: str) -> Path:

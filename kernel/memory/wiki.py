@@ -129,8 +129,8 @@ def save_page(wiki: Path, page: Page, provenance: Provenance, names: dict[str, s
     target.parent.mkdir(parents=True, exist_ok=True)
     superseded = _retire(target, page.kind)
     attachments = {**{source.name: source for source in page.files}, **page.attachments}
-    target.write_text(_header(page, provenance, superseded) + _link_attachments(_body(page), target, attachments),
-                      encoding="utf-8")
+    body = _list_attachments(_link_attachments(_body(page), target, attachments), target, attachments)
+    target.write_text(_header(page, provenance, superseded) + body, encoding="utf-8")
     if attachments:
         _attach(attachments, target.with_suffix(".files"))
     write_index(wiki, names or {})
@@ -212,6 +212,26 @@ def _inside_name(name: str) -> bool:
 
 
 _LINK = re.compile(r"(\]\()([^)\s]+)(\))")
+
+
+# The file types the wiki viewer opens (and offers to DOWNLOAD); the same list as server/app.py's artifact links.
+VIEWABLE = {".md", ".csv", ".png", ".jpg", ".jpeg", ".webp", ".mp4"}
+
+
+def attachment_path(page: str, name: str) -> str:
+    """Where a file attached to a saved page lives in the wiki, next to the page (`<page>.files/<name>`)."""
+    return f"{Path(page).with_suffix('.files').as_posix()}/{name}"
+
+
+def _list_attachments(body: str, target: Path, attachments: dict[str, Path]) -> str:
+    """End the page with a link to each attached file the body doesn't already link, so readers can open it."""
+    folder = target.with_suffix(".files").name
+    missing = [name for name in sorted(attachments) if f"]({folder}/{name})" not in body]
+    if not missing:
+        return body
+    links = "\n".join(f"- [{Path(name).name}]({folder}/{name})" if Path(name).suffix.lower() in VIEWABLE
+                      else f"- {Path(name).name}" for name in missing)
+    return f"{body.rstrip()}\n\n## Attached files\n\n{links}\n"
 
 
 def _link_attachments(body: str, target: Path, attachments: dict[str, Path]) -> str:

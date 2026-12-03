@@ -49,6 +49,22 @@ class ChatMediaRunner(FakeRunner):
             f'[[chat-media:{self.filename}|Generated media]]'
         )
 
+class ChatFilesRunner(FakeRunner):
+    """Hands over several files in one reply."""
+    def __init__(self, files):
+        self.files=files
+        self.calls=[]
+
+    async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
+        self.calls.append({'prompt':prompt})
+        for name,payload in self.files.items():
+            output=Path(workspace)/'.chat-media'/name
+            output.parent.mkdir(parents=True,exist_ok=True)
+            output.write_bytes(payload)
+        await emit({'type':'thread.started','thread_id':session_id or 'files-thread'})
+        markers='\n'.join(f'[[chat-media:{name}|{name}]]' for name in self.files)
+        return session_id or 'files-thread', f'Here are the cities. Open the CSV in Excel.\n\n{markers}'
+
 class FetchRunner(FakeRunner):
     async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
         await emit({'type':'bob.error','code':'GOOGLE_AUTH_REQUIRED'})
@@ -408,6 +424,23 @@ class GatewayTests(unittest.TestCase):
         import time; time.sleep(.05)
         attachment=self.client.get(f'/api/conversations/{conversation}').json()['messages'][-1]['attachments'][0]
         self.assertEqual(attachment['media_type'],'video/mp4')
+
+    def test_a_csv_and_a_chart_are_handed_over_as_downloads(self):
+        csrf=self.bootstrap()
+        csv=b'city,bucket,spend\nPune,A,1200\n'
+        self.app.state.runner=ChatFilesRunner({'cities.csv':csv,'chart.png':b'\x89PNG\r\n\x1a\nimage-bytes'})
+        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
+        sent=self.client.post(
+            f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},
+            json={'content':'Give me the city table as a file'},
+        )
+        self.assertEqual(sent.status_code,200,sent.text)
+        import time; time.sleep(.05)
+        reply=self.client.get(f'/api/conversations/{conversation}').json()['messages'][-1]
+        self.assertNotIn('chat-media:',reply['content'])
+        self.assertEqual([a['media_type'] for a in reply['attachments']],['text/csv','image/png'])
+        self.assertEqual(self.client.get(reply['attachments'][0]['download_url']).content,csv)
+        self.assertIn('CSV',self.app.state.runner.calls[-1]['prompt'])   # Bob is told it can hand over a CSV
 
     def test_generated_media_rejects_an_unsafe_marker_path(self):
         csrf=self.bootstrap()

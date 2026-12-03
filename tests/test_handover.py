@@ -141,6 +141,10 @@ class HandoverTests(unittest.TestCase):
                          (["4445556666"], ["./bob run maker make"], True))
         text = page.read_text()
         self.assertIn(f"]({page.stem}.files/outputs/a.png)", text)   # links point at the attached files
+        self.assertIn(f"outputs/a.png: [[artifact:wiki/4445556666/creatives/{page.stem}.files/outputs/a.png|a.png]]", out)
+        self.assertIn("creative.json: no link", out)                 # the viewer can't open JSON, and says so
+        self.assertIn("## Attached files\n\n- creative.json\n", text)  # listed by name; a.png is linked already
+        self.assertNotIn(f"- [a.png]", text)
         self.assertIn("Key ends 42", text)                          # the secret reached the run only
         self.assertTrue((page.with_suffix(".files") / "creative.json").exists())
         self.assertTrue((self.state / "wiki" / page.relative_to(self.wiki)).exists())  # shown to Bob at once

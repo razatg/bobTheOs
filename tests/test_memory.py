@@ -174,6 +174,17 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(saved["link"], f"[[artifact:wiki/{saved['saved']}|IRF by tier]]")
         page = Path(self.tmp.name) / "state" / "clients" / "c1" / "wiki" / saved["saved"]
         self.assertTrue((page.with_suffix(".files") / "out.csv").exists())
+        # The CSV has its own link (not the page's), and the page lists it for people reading the wiki.
+        file_link = saved["files"]["out.csv"]
+        self.assertEqual(file_link, f"[[artifact:wiki/{saved['saved'][:-3]}.files/out.csv|out.csv]]")
+        self.assertIn("a page link is not a file link", saved["note"])
+        self.assertIn(f"## Attached files\n\n- [out.csv]({page.stem}.files/out.csv)", page.read_text())
+        # The chat keeps the link as is, and the wiki viewer opens the file.
+        from server.app import CUSTOMER_ARTIFACT_SUFFIXES, _safe_artifact_marker, visible_artifact_path
+        self.assertEqual(set(CUSTOMER_ARTIFACT_SUFFIXES), wiki.VIEWABLE)   # one list of what the viewer opens
+        target = file_link[len("[[artifact:"):file_link.index("|")]
+        self.assertEqual(_safe_artifact_marker(target, "out.csv"), file_link)
+        self.assertTrue(visible_artifact_path(Path(target).relative_to("wiki")))
         about = save_from_turn("about", "IRF Old", "Older extract.", resource="IRF Old", environment=env)
         self.assertEqual(about["saved"], "irf-old/About.md")
         with self.assertRaises(CommandError):

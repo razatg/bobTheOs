@@ -141,8 +141,11 @@ def _save_result(manifest, command: str, resource_name: str, handed: handover.Ha
     except (MemoryError, OSError) as exc:
         raise handover.HandoverError(f"the result could not be saved to the wiki: {exc}") from exc
     print(f"\nSaved to the wiki: {saved['link']}")
-    if saved.get("files"):
-        print(f"Its files, for you to look at: {saved['files']}")
+    if saved.get("folder"):
+        print(f"Its files, for you to look at: {saved['folder']}")
+        print("Links to share them (a page link is not a file link; a CSV opens in Excel or any spreadsheet app):")
+        for name, link in saved["files"].items():
+            print(f"  {name}: {link}")
 
 
 def _packages() -> dict[str, dict] | None:
