@@ -50,6 +50,7 @@ ERRORS = {
     "domain": "This workspace only accepts Google accounts from its company domain.",
     "invite": "That invite code is not valid any more. Ask your Admin for a new one.",
     "suspended": "This account is suspended.",
+    "no_client": "You're not in any workspace any more. Ask your Admin.",
 }
 
 router = APIRouter()
@@ -140,6 +141,13 @@ def claim_invite(store, invite, user_id: str) -> bool:
     return claimed.rowcount == 1
 
 
+def in_no_client(store, user) -> bool:
+    """A person removed from every client keeps their account (and chats) but can't sign in. Admins always can.
+    A waitlisted or suspended membership still signs in: the app then tells them to ask their Admin."""
+    return user["role"] != "admin" and not store.one(
+        "SELECT 1 FROM client_memberships WHERE user_id=?", (user["id"],))
+
+
 def find_invite(store, code: str):
     from server.auth import same_code
     from server.models import now
@@ -218,6 +226,26 @@ async def put_keys(body: GoogleKeysIn, request: Request):
     return await get_keys(request)
 
 
+class InviteCheckIn(BaseModel):
+    code: str = ""
+
+
+@router.post("/auth/invite/check")
+async def check_invite(body: InviteCheckIn, request: Request):
+    """Which workspace an invite code is for and how it signs in, without using the code. Codes are long random
+    strings, so this tells nothing to someone without one; an expired or used-up code reads as invalid."""
+    store = request.app.state.store
+    invite = find_invite(store, body.code) if body.code.strip() else None
+    client = invite and store.one("SELECT display_name FROM client_instances WHERE id=? AND status='active'",
+                                  (invite["client_instance_id"],))
+    if not client:
+        raise HTTPException(400, ERRORS["invite"])
+    method, domain = client_method(store, invite["client_instance_id"])
+    if method == GOOGLE and not google_ready(store):
+        raise HTTPException(409, ERRORS["not_set_up"])
+    return {"client_name": client["display_name"], "sign_in": method, "domain": domain}
+
+
 @router.post("/auth/google/start")
 async def start(body: StartIn, request: Request):
     """Where to send the browser to sign in with Google; with an invite code, to join that invite's client."""
@@ -293,6 +321,8 @@ async def callback(request: Request):
     else:
         if not user:
             return fail("no_account")
+        if in_no_client(store, user):
+            return fail("no_client")
         current = None
     store.run("UPDATE users SET last_login_at=? WHERE id=?", (now(), user["id"]))
     sid, _ = store.create_session(user["id"])

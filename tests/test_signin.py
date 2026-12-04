@@ -129,6 +129,38 @@ class SignInTests(unittest.TestCase):
         self.assertEqual(back.json()["user"]["id"], uid)
         self.assertEqual(self.google("pat@beta.com")[1].headers["location"], "/?signed_in=google")
 
+    def test_an_invite_code_says_how_its_workspace_signs_in_without_being_used(self):
+        google = self.client("Acme", "google", "owner@acme.com", sign_in_domain="acme.com")
+        password = self.client("Beta", "password", "pat@beta.com", password="a-long-password-1")
+        code = self.invite(google)
+        visitor = TestClient(self.app)
+        for _ in range(3):                                              # checking never uses up a place
+            self.assertEqual(visitor.post("/auth/invite/check", json={"code": code}).json(),
+                             {"client_name": "Acme", "sign_in": "google", "domain": "acme.com"})
+        self.assertEqual(visitor.post("/auth/invite/check", json={"code": self.invite(password)}).json()["sign_in"],
+                         "password")
+        for bad in ("", "made-up-code"):
+            r = visitor.post("/auth/invite/check", json={"code": bad})
+            self.assertEqual(r.status_code, 400)
+            self.assertNotIn("Acme", r.text)
+        self.assertEqual(self.google("ana@acme.com", code)[1].headers["location"], "/?signed_in=google")
+
+    def test_someone_removed_from_every_client_cannot_sign_in(self):
+        google = self.client("Acme", "google", "owner@acme.com", sign_in_domain="acme.com")
+        password = self.client("Beta", "password", "pat@beta.com", password="a-long-password-1")
+        self.google("owner@acme.com")                                   # signed in once, so the account is kept
+        TestClient(self.app).post("/auth/login", json={"identifier": "pat@beta.com", "password": "a-long-password-1"})
+        for cid in (google, password):
+            for u in self.admin.get(f"/api/admin/clients/{cid}").json()["users"]:
+                self.admin.delete(f"/api/admin/clients/{cid}/users/{u['id']}", headers=self.h).raise_for_status()
+        self.assertEqual(self.google("owner@acme.com")[1].headers["location"], "/?sign_in_error=no_client")
+        r = TestClient(self.app).post("/auth/login", json={"identifier": "pat@beta.com", "password": "a-long-password-1"})
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("not in any workspace", r.json()["detail"])
+        # The superadmin is in no client's member list but always gets in.
+        r = TestClient(self.app).post("/auth/login", json={"identifier": "admin", "password": "a-secure-password"})
+        self.assertEqual(r.status_code, 200)
+
     def test_the_sign_in_screen_offers_google_only_when_set_up(self):
         self.assertTrue(TestClient(self.app).get("/auth/session").json()["google_sign_in"])
         keys = self.admin.get("/api/admin/sign-in").json()

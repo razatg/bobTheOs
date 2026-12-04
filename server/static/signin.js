@@ -14,6 +14,7 @@
     domain: 'THIS WORKSPACE ONLY ACCEPTS GOOGLE ACCOUNTS FROM ITS COMPANY DOMAIN.',
     invite: 'THAT INVITE CODE IS NOT VALID ANY MORE. ASK YOUR ADMIN FOR A NEW ONE.',
     suspended: 'THIS ACCOUNT IS SUSPENDED.',
+    no_client: "YOU'RE NOT IN ANY WORKSPACE ANY MORE. ASK YOUR ADMIN.",
   };
   const message = (text) => { const m = $('#auth-message'); if (m) m.textContent = text; };
 
@@ -27,6 +28,40 @@
     } catch (x) { message(String(x.message).toUpperCase()); }
   }
 
+  // The sign-in card shows one view at a time. Before anyone signs in Bob can't know their client, so returning
+  // people pick Google (or a password, behind a link); an invite code is entered first and decides the method.
+  let googleReady = false;
+  const startView = () => (googleReady ? 'choose' : 'password');
+  function show(view, text) {
+    if (view === 'start') view = startView();
+    document.querySelectorAll('[data-auth-view]').forEach((el) => { el.hidden = el.dataset.authView !== view; });
+    document.querySelectorAll('[data-google-only]').forEach((el) => { el.hidden = !googleReady; });
+    $('#auth-title').textContent = view === 'code' ? 'JOIN A WORKSPACE' : view.startsWith('join') ? $('#auth-title').textContent : 'SIGN IN';
+    message(text ?? (view === 'code' ? 'ENTER THE INVITE CODE YOUR ADMIN SENT YOU' : 'ACCESS YOUR BOB WORKSPACE'));
+    const first = document.querySelector(`[data-auth-view="${view}"] input`);
+    if (first && !window.matchMedia('(pointer: coarse)').matches) first.focus();   // no keyboard pop-up on phones
+  }
+
+  async function checkInvite(event) {
+    event.preventDefault();
+    const code = $('#invite-code').value.trim();
+    const button = $('#invite-check-form button.primary-button');
+    button.disabled = true;
+    try {
+      const r = await fetch('/auth/invite/check', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }) });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.detail || 'That invite code is not valid');
+      $('#auth-title').textContent = `JOIN ${body.client_name}`.toUpperCase();
+      if (body.sign_in === 'google') {
+        show('join-google', `${body.client_name} signs in with Google${body.domain ? ` (${body.domain} accounts)` : ''}.`.toUpperCase());
+      } else {
+        show('join-password', `Create your Bob account for ${body.client_name}.`.toUpperCase());
+      }
+    } catch (x) { message(String(x.message).toUpperCase()); }
+    finally { button.disabled = false; }
+  }
+
   async function mountSignInScreen() {
     const params = new URLSearchParams(window.location.search);
     const error = params.get('sign_in_error');
@@ -34,29 +69,17 @@
       params.delete('sign_in_error'); params.delete('signed_in');
       history.replaceState(null, '', window.location.pathname + (params.toString() ? `?${params}` : ''));
     }
+    document.querySelectorAll('[data-auth-go]').forEach((el) => { el.onclick = () => show(el.dataset.authGo); });
+    $('#invite-check-form')?.addEventListener('submit', checkInvite);
+    $('#google-sign-in')?.addEventListener('click', () => goToGoogle(''));
+    $('#google-invite')?.addEventListener('click', () => goToGoogle($('#invite-code').value.trim()));
+    $('#open-auth')?.addEventListener('click', () => show('start'));
     let session = {};
     try { session = await (await fetch('/auth/session')).json(); } catch { return; }
     if (session.authenticated) return;
-    if (error) { $('#auth-modal').hidden = false; message(ERRORS[error] || ERRORS.google); }
-    if (!session.google_sign_in || $('#google-sign-in')) return;
-    const login = $('#login-form');
-    const button = document.createElement('button');
-    button.type = 'button'; button.id = 'google-sign-in'; button.className = 'primary-button';
-    button.textContent = 'SIGN IN WITH GOOGLE'; button.style.marginTop = '8px';
-    button.onclick = () => goToGoogle('');
-    login?.after(button);
-    const redeem = $('#redeem-form');
-    if (redeem) {
-      const join = document.createElement('button');
-      join.type = 'button'; join.id = 'google-invite'; join.textContent = 'CONTINUE WITH GOOGLE';
-      join.title = 'For a workspace that signs in with Google: only the invite code is needed';
-      join.onclick = () => {
-        const code = $('#invite-code').value.trim();
-        if (!code) { message('ENTER THE INVITE CODE FIRST'); return; }
-        goToGoogle(code);
-      };
-      redeem.append(join);
-    }
+    googleReady = Boolean(session.google_sign_in);
+    show(['invite', 'domain', 'password_client'].includes(error) ? 'code' : 'start', error ? (ERRORS[error] || ERRORS.google) : undefined);
+    if (error) $('#auth-modal').hidden = false;
   }
 
   async function renderGlobal(root) {

@@ -83,6 +83,13 @@ everything else as **plugins**. Earlier history is in [CHANGELOG.md](CHANGELOG.m
   client changes method only when no member would be locked out. Separate from connecting Google Ads.
 - Removing a user who had signed in no longer fails; their account and chats are kept, and come back if
   they're added again.
+- **Simpler sign-in screen.** One view at a time: SIGN IN WITH GOOGLE first (a password behind a link, for the
+  superadmin and password clients). Joining starts with the invite code alone; Bob then shows that workspace's
+  name and only its method. Someone removed from every client can't sign in ("not in any workspace any more").
+- **Phones.** The landing page no longer slides off the left edge; the workspace header puts the tabs on their
+  own row; chat keeps most of the screen, with long links wrapping; admin settings stack one field per line,
+  table headings are hidden, and checkboxes sit beside their labels. Google accounts are no longer offered a
+  password reset in USERS & ACCESS.
 
 ### Chat and screens
 

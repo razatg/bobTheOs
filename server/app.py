@@ -590,6 +590,7 @@ async def login(body: Credentials, request: Request):
     if row and signin.account_method(row)==signin.GOOGLE: raise HTTPException(401,'this account signs in with Google: use SIGN IN WITH GOOGLE')
     if not row or not check_password(body.password,row['password_hash']): raise HTTPException(401,'invalid credentials')
     if row['status']=='suspended': raise HTTPException(403,'account suspended')
+    if signin.in_no_client(s,row): raise HTTPException(403,signin.ERRORS['no_client'])
     s.run('UPDATE users SET last_login_at=? WHERE id=?',(now(),row['id'])); sid,token=s.create_session(row['id']); out=JSONResponse({'ok':True,'csrf':token,'must_change':bool(row['password_must_change'])}); cookie(out,sid); return out
 @app.post('/auth/logout')
 async def logout(request: Request, response: Response):
