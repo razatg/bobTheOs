@@ -1,8 +1,10 @@
 services:
   web:
     build: .
-    cpus: "1.0"
-    mem_limit: 3g
+    # Sized for the e2-standard-2 VM (2 vCPU, 8 GB): both CPUs, with memory left for Docker and the OS.
+    # A load test of 5 chat turns at once peaked at 1.15 GB; CPU was the limit (see BOB_MAX_CONCURRENT_JOBS).
+    cpus: "2.0"
+    mem_limit: 4g
     env_file:
       - .env
     ports: ["${BOB_PORT:-8000}:8000"]

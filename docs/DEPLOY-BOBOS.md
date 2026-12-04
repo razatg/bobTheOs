@@ -80,9 +80,14 @@ BOB_PUBLIC_BASE_URL=https://bob.example.com
 GOOGLE_OAUTH_REDIRECT_URI=https://bob.example.com/api/google-ads/oauth/callback
 BOB_CODEX_MODEL=gpt-5.6-luna
 BOB_JOB_TIMEOUT_SECONDS=2400          # a whole chat turn; the default 600 cuts off plugins allowed 30 minutes
-BOB_MAX_CONCURRENT_JOBS=1
+BOB_MAX_CONCURRENT_JOBS=3             # chat turns at once; more wait their turn (see below)
 BOB_DEBUG_LOGGING=false
 ```
+
+- **How many chats at once.** With the container on both CPUs (`docker-compose.yml`), 3 turns run at
+  once and the rest wait briefly ("waiting for the next available worker"). In a test of 5 turns at once on
+  one CPU, every turn finished but each took 1.5–2.3 minutes with the CPU pinned, and memory peaked at
+  1.15 GB. Raise this only with more vCPUs; scheduled jobs share the same slots.
 
 - **Always set `ADMIN_PASSWORD`.** Without it, `docker-compose.yml` falls back to a default that is public
   in the repository.

@@ -547,6 +547,13 @@ def _write_bob_launcher() -> None:
         '    exit 1\n'
         'fi\n'
         'if [ ! -x "$UV_BIN" ]; then UV_BIN="$(command -v uv)"; fi\n'
+        '# Inside the brain\'s sandbox the home folder is read-only, and uv stops if it cannot write its cache.\n'
+        'if [ -z "${UV_CACHE_DIR:-}" ]; then\n'
+        '    UV_HOME_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/uv"\n'
+        '    if ! { mkdir -p "$UV_HOME_CACHE" && [ -w "$UV_HOME_CACHE" ]; } 2>/dev/null; then\n'
+        '        export UV_CACHE_DIR="${TMPDIR:-/tmp}/bob-uv-cache"\n'
+        '    fi\n'
+        'fi\n'
         'exec "$UV_BIN" run --project "$DIR" --python 3.12 python "$DIR/lib/datapull.py" "$@"\n'
     )
     launcher.chmod(0o755)

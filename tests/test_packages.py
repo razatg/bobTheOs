@@ -6,7 +6,9 @@ import json
 import yaml
 import os
 import sqlite3
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -385,6 +387,48 @@ class RunTests(unittest.TestCase):
         self.assertTrue((self.resource.data / "processed" / "total.json").exists())
         log = json.loads(self.resource.run_log.read_text().splitlines()[-1])
         self.assertEqual((log["package"], log["command"], log["exit_code"]), ("sales", "summarise", 0))
+
+
+class SandboxMountTests(unittest.TestCase):
+    """A plugin that takes no uploads (Meta Ads, Creative Studio) has a resource with no inputs folder; the
+    sandbox mounts that folder, and bwrap refuses to start when a mounted folder is missing."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.pkg = root / "pkg"
+        (self.pkg / "tools").mkdir(parents=True)
+        (self.pkg / "tools" / "hello.py").write_text("print('hello from the sandbox')\n")
+        self.manifest = load_manifest_text(textwrap.dedent("""\
+            name: hello
+            version: 1
+            owner: test
+            use_when: Says hello; takes no uploads.
+            commands:
+              hello: python tools/hello.py
+            """))
+        self.resource = ResourcePaths(root / "resource")          # brand new: no inputs, no data
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_every_folder_the_sandbox_mounts_exists_when_the_run_starts(self):
+        seen = {}
+
+        def fake_run(argv, **_):
+            sources = [argv[i + 1] for i, a in enumerate(argv) if a in ("--bind", "--ro-bind")]
+            seen["missing"] = [s for s in sources if not Path(s).exists()]
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with patch("kernel.runtime.run.subprocess.run", fake_run):
+            run_command(self.manifest, self.pkg, self.resource, "hello", python=sys.executable, sandbox="bwrap")
+        self.assertEqual(seen["missing"], [])
+
+    @unittest.skipUnless(shutil.which("bwrap"), "bwrap is not installed here (it is in Bob's container)")
+    def test_a_plugin_with_no_inputs_runs_in_the_real_sandbox(self):
+        result = run_command(self.manifest, self.pkg, self.resource, "hello", python=sys.executable, sandbox="bwrap")
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertIn("hello from the sandbox", result.stdout)
 
 
 class ResourceAccessTests(unittest.TestCase):

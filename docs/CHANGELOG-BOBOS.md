@@ -90,6 +90,15 @@ everything else as **plugins**. Earlier history is in [CHANGELOG.md](CHANGELOG.m
   own row; chat keeps most of the screen, with long links wrapping; admin settings stack one field per line,
   table headings are hidden, and checkboxes sit beside their labels. Google accounts are no longer offered a
   password reset in USERS & ACCESS.
+- **More people at once.** The container now uses both of the VM's CPUs and up to 4 GB, and 3 chat turns
+  run at once (`BOB_MAX_CONCURRENT_JOBS=3`; it was 1, so everyone queued behind one turn). Set from a load
+  test of 5 turns at once: CPU was the limit, memory peaked at 1.15 GB.
+- **Plugins run again on hosted Bob.** Since the sandbox became always-on, every plugin run through
+  `bob_plugin_run` failed in Docker (Meta Ads, Creative Studio, uploaded and personal plugins; Google Ads was
+  not affected): the sandbox mounted an inputs folder that a plugin without uploads never had, and Docker
+  refuses a fresh `/proc`. Both are fixed (inside Docker the sandbox gets an empty `/proc`, never the
+  container's own), with a test that runs the real sandbox in the container. `./bob` also no longer fails on
+  its first try in the brain's sandbox (uv's cache falls back to a temporary folder).
 
 ### Chat and screens
 

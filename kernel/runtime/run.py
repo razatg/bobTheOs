@@ -6,6 +6,7 @@ and a minimal environment. It never receives Bob's environment, credentials or o
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shlex
@@ -115,7 +116,10 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
                 timeout: int | None = None, extras: RunExtras | None = None) -> RunResult:
     extras = extras or RunExtras()
     timeout = timeout or manifest.timeout or RUN_TIMEOUT_SECONDS
+    # Both folders are mounted into the sandbox, and bwrap refuses to mount one that doesn't exist: a plugin
+    # that takes no uploads (Meta Ads, Creative Studio) never gets an inputs folder otherwise.
     resource.data.mkdir(parents=True, exist_ok=True)
+    resource.inputs.mkdir(parents=True, exist_ok=True)
     argv = build_argv(manifest, command, resource, python, list(extra_args or []))
     if sandbox == "bwrap":
         argv = _bwrap(argv, package_dir, resource, Path(python), extras)
@@ -177,6 +181,18 @@ def _minimal_env(resource: ResourcePaths, python: str) -> dict[str, str]:
     }
 
 
+@functools.cache
+def _proc_mount() -> list[str]:
+    """A fresh /proc for the sandbox where the kernel allows it. Inside Docker it refuses that mount, so /proc is
+    left empty instead: never the container's own, which would show the plugin other runs' processes."""
+    try:
+        probe = subprocess.run(["bwrap", "--ro-bind", "/", "/", "--proc", "/proc", "--unshare-all", "true"],
+                               capture_output=True, timeout=10)
+        return ["--proc", "/proc"] if probe.returncode == 0 else ["--tmpfs", "/proc"]
+    except (OSError, subprocess.TimeoutExpired):
+        return ["--tmpfs", "/proc"]
+
+
 def _bwrap(argv: list[str], package_dir: Path, resource: ResourcePaths, python: Path,
            extras: RunExtras | None = None) -> list[str]:
     """Whole filesystem read-only, Bob's state hidden, only this resource writable; network only when the
@@ -184,7 +200,7 @@ def _bwrap(argv: list[str], package_dir: Path, resource: ResourcePaths, python: 
     at upload)."""
     extras = extras or RunExtras()
     state_mounts = [str(p) for p in (Path("/data"), Path(os.getenv("BOB_STATE_ROOT", "/data/client"))) if p.exists()]
-    args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+    args = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", *_proc_mount(), "--tmpfs", "/tmp",
             "--unshare-all", "--die-with-parent", *(["--share-net"] if extras.network else [])]
     for mount in state_mounts:
         args += ["--tmpfs", mount]
