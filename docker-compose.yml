@@ -28,9 +28,12 @@ services:
     # Docker's default seccomp profile plus only the namespace calls bubblewrap needs, so Bob's sandboxes
     # (Codex's and Claude's shells, plugin runs) can start without extra capabilities. See
     # docker/make_seccomp_profile.py. Never replace this with seccomp=unconfined or --privileged.
+    # Docker's default AppArmor profile (on Debian and Ubuntu hosts) denies every mount, and bubblewrap's
+    # first step is one: "Failed to make / slave: Permission denied". Hosts without AppArmor ignore this.
     security_opt:
       - no-new-privileges:true
       - seccomp=./docker/seccomp-bwrap.json
+      - apparmor=unconfined
 volumes:
   bob-data:
   codex-data:
