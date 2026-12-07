@@ -412,7 +412,7 @@ def scope_wrapped_prompt(prompt, account_context=None, account_permission='read'
             "Use registered Bob MCP data tools during normal investigations, including performance, bids and creative diagnoses. Baseline recipes do not restrict follow-up analysis. Materialize only the prepared tables, use the Codex sandbox only for a temporary Pandas analysis in .wings-it, then call the registered verifier before presenting a result. Do not reuse a legacy CLI fetch plan from earlier native-thread context.\n\n"
             "When the user says a previous blocker or code has been fixed, or asks to retry or recheck, verify the affected capability now with its safe registered tool or data check. Do not repeat a prior failure solely from native-thread context.\n\n"
             "Scheduling is the Scheduler plugin's, through its bob_schedule_* tools (see AGENTS.md). Never create, update, pause, resume, or delete a native Codex, ChatGPT, Page, Space, operating-system cron job, or other external automation.\n\n"
-            "Hosted setup is Admin-owned: never ask the user for a Google Ads developer token, customer ID, MCC ID, account name, campaign type, currency, or account configuration. Never run local CLI onboarding. If Google authorization is missing, ask the user to say ‘Set me up again’; the gateway supplies the authorization link.\n\n"
+            "Hosted setup is Admin-owned: never ask the user for a Google Ads developer token, customer ID, MCC ID, account name, campaign type, currency, or account configuration. Never run local CLI onboarding. If Google authorization is missing, tell the user to click google-ads (auth required) under PLUGINS in the Agent Info panel; never write or promise an authorization link yourself.\n\n"
             + kt_guidance
             + f"Current selected account: {account_context or 'none'}. Account permission: {account_permission}. Google Ads connection: {'connected' if google_connected else 'not connected'}. Saved data and wiki analysis are allowed without a Google connection. Only a deterministic GOOGLE_AUTH_REQUIRED tool error means setup is required. READ permission may analyze data and prepare plans but cannot apply changes; READ & WRITE permission may apply explicitly approved changes. Always answer using this selected account. Ignore account names in the user message; they must not change the selected account and must not trigger an account clarification question.\n\n"
             + continuity + media_instruction
@@ -550,14 +550,6 @@ def resource_permission(store, user_id, client_instance_id, resource_id):
 def user_client(store, user):
     row = membership(store, user)
     return row['client_instance_id'] if row else ''
-
-def is_google_setup_request(text):
-    normalized=re.sub(r'[^a-z0-9]+',' ',text.casefold()).strip()
-    return (
-        'set me up' in normalized or 'set up' in normalized or normalized in {'setup','onboard me','onboard me bob'}
-        or ('connect' in normalized and any(term in normalized for term in ('google','ads','access','account')))
-        or ('authoriz' in normalized and any(term in normalized for term in ('google','ads','access','account')))
-    )
 
 def cookie(response, sid): response.set_cookie('bob_session',sid,httponly=True,secure=os.getenv('BOB_SECURE_COOKIES','0')=='1',samesite='lax',max_age=86400)
 
@@ -1374,6 +1366,13 @@ async def switch_client(body: CurrentClientIn, request: Request):
     s.run('UPDATE sessions SET current_client_id=? WHERE id=?',(body.client_id,user['session_id']))
     return {'ok':True,'current':body.client_id}
 
+# Plugins that need each user's own sign-in: name -> (store, user, client) -> {label, start} or None.
+SIGN_IN={'google-ads': google_ads.sign_in}
+
+def plugin_sign_in(store, user, client, name, items):
+    found=SIGN_IN[name](store,user,client) if name in SIGN_IN and items else None
+    return {'sign_in':found} if found else {}
+
 @app.get('/api/packages')
 async def my_packages(request: Request):
     """Packages in use for the current client, with the resources this user may open in each."""
@@ -1398,7 +1397,8 @@ async def my_packages(request: Request):
         items=grouped.get(name,[])
         given=name not in chosen or user['role']=='admin' or user['id'] in chosen[name]
         state='ready' if items else 'not_live' if name not in builtin and not live else ('everyone' if given else 'no_access') if name in resourceless else 'no_resource' if name not in any_resource else 'no_access'
-        out.append({'name':name,'label':labels.get(name,name),'use_when':' '.join(str(use_when).split()),'resources':items,'state':state})
+        out.append({'name':name,'label':labels.get(name,name),'use_when':' '.join(str(use_when).split()),'resources':items,'state':state,
+                    **plugin_sign_in(s,user,client,name,items)})
     return out
 
 @app.get('/api/accounts')
@@ -1462,11 +1462,6 @@ async def message(cid: str, body: MessageIn, request: Request):
     if active:
         raise HTTPException(409, 'Bob is still working on this conversation. Please wait for the current job or stop it before sending another prompt.')
     assets=validated_message_assets(s,user,row,body.attachment_ids)
-    if is_google_setup_request(body.content) and not package_chat.is_package_conversation(s,row):
-        mid,_=insert_user_message(s,cid,body.content,assets)
-        reply=google_ads.setup_reply(s,app.state.secrets,user,row['client_instance_id'],f'{google_ads.request_origin(request)}/?conversation={cid}')
-        insert_assistant_message(s,cid,reply)
-        return {'job_id':None,'message_id':mid,'immediate_response':reply}
     allowed,_reason = is_obviously_bob_scope(s, row, body.content)
     if not allowed and not assets:
         mid,_=insert_user_message(s,cid,body.content,assets)

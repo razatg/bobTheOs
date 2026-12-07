@@ -51,7 +51,8 @@ bounded actions; you investigate and exercise judgement.
 
 ## Hosted setup and output
 
-- Missing Google authorization: ask the user to say "Set me up again"; the gateway supplies the link.
+- Missing Google authorization: tell the user to click google-ads (auth required) under PLUGINS in the Agent Info panel.
+  Never write or promise a sign-in link yourself.
   Missing Admin configuration: ask their Admin. Never run local onboarding in a hosted conversation.
 - Link the readable proposal or review artifact, never an internal YAML plan. Wiki tables are complete
   and padded, numeric columns right-aligned. Keep account outputs under that account's folder.

@@ -26,9 +26,21 @@
     // One line, comma separated; a plugin not ready yet says why, and hovering shows what it is for and its data.
     const note = (p) => (p.resources.length || p.state === 'everyone' ? '' : ` <small>(${esc(why[p.state] || '')})</small>`);
     const hover = (p) => [p.use_when, p.resources.map((r) => r.name).join(' · ')].filter(Boolean).join(' — ');
-    target.innerHTML = packages.length ? `<span class="panel-packages">${packages.map((p) =>
-        `<span class="panel-plugin" tabindex="0" title="${esc(hover(p))}">${esc(p.label || p.name)}</span>${note(p)}`).join(', ')}</span>`
+    // A plugin that needs this user's own sign-in (e.g. Google Ads) shows it as a link that starts the sign-in.
+    const signIn = (p, i) => (p.sign_in ? ` <a href="#" class="panel-sign-in" data-sign-in="${i}">(${esc(p.sign_in.label)})</a>` : note(p));
+    target.innerHTML = packages.length ? `<span class="panel-packages">${packages.map((p, i) =>
+        `<span class="panel-plugin" tabindex="0" title="${esc(hover(p))}">${esc(p.label || p.name)}</span>${signIn(p, i)}`).join(', ')}</span>`
       : 'None yet — ask your Admin';
+    target.querySelectorAll('[data-sign-in]').forEach((link) => {
+      link.onclick = async (e) => {
+        e.preventDefault();
+        const id = window.BobApp.conversation;
+        const back = encodeURIComponent(id ? `/?conversation=${id}` : '/');
+        const { start } = packages[Number(link.dataset.signIn)].sign_in;
+        const reply = await api(`${start}${start.includes('?') ? '&' : '?'}return_path=${back}`, { method: 'POST' });
+        window.location.assign(reply.authorization_url);
+      };
+    });
   }
 
   async function render() {

@@ -47,17 +47,6 @@ def picker_entries(store, user, client_instance_id: str) -> list[dict[str, objec
             for r in res.permitted_resources(store, user["id"], user["role"], client_instance_id)]
 
 
-def is_package_conversation(store, row) -> bool:
-    """True when the chat's focus is a resource of an uploaded package."""
-    if not row.get("resource_id"):
-        return False
-    try:
-        resource = res.get_resource(store, row["client_instance_id"], row["resource_id"])
-    except res.AccessError:
-        return False
-    return resource.package_name not in BUILT_IN_CHAT
-
-
 def resource_label(store, client_instance_id: str, resource_id: str | None) -> str | None:
     if not resource_id:
         return None

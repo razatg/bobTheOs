@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
 
+from packages.google_ads import web as google_ads
 from tests.google_fixtures import add_google_account, configure_google_app, connect_google, grant
 
 class FakeRunner:
@@ -994,7 +995,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(connection(store,client_id,'creative-studio').secrets,{'api_key':ref})
         self.assertEqual(self.client.get(f'/api/admin/clients/{client_id}/creative-config').status_code,404)
 
-    def test_set_me_up_is_a_chat_response_with_google_url(self):
+    def test_set_me_up_in_chat_goes_to_bob_not_a_sign_in_link(self):
         admin_csrf=self.bootstrap()
         self.configure_google(admin_csrf,{
             'developer_token':'dev-token','client_id':'client-id','client_secret':'client-secret','mcc_id':'1234567890'})
@@ -1005,9 +1006,8 @@ class GatewayTests(unittest.TestCase):
         member_csrf=member.json()['csrf']; conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':member_csrf}).json()['id']
         response=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':member_csrf},json={'content':'Connect the Google Ads read access for this client.'})
         self.assertEqual(response.status_code,200,response.text)
-        self.assertIsNone(response.json()['job_id'])
-        self.assertIn('https://accounts.google.com/o/oauth2/v2/auth',response.json()['immediate_response'])
-        self.assertEqual(self.app.state.store.one('SELECT COUNT(*) n FROM oauth_transactions')['n'],1)
+        self.assertIsNotNone(response.json()['job_id'])  # sign-in lives in the Agent Info panel, not the chat
+        self.assertEqual(self.app.state.store.one('SELECT COUNT(*) n FROM oauth_transactions')['n'],0)
 
     def test_queries_without_google_auth_can_use_saved_context(self):
         admin_csrf=self.bootstrap(); invite=self.client.post('/api/admin/invites',headers={'X-CSRF-Token':admin_csrf},json={}).json()['code']
@@ -1059,11 +1059,12 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(client_login.status_code,200,client_login.text)
         client_csrf=client_login.json()['csrf']
         conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':client_csrf}).json()['id']
-        response=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':client_csrf},json={'content':'hey set me up'})
+        google=next(p for p in self.client.get('/api/packages').json() if p['name']=='google-ads')
+        self.assertEqual(google['sign_in']['label'],'auth required')
+        response=self.client.post(google['sign_in']['start'],headers={'X-CSRF-Token':client_csrf},params={'return_path':f'/?conversation={conversation}'})
         self.assertEqual(response.status_code,200,response.text)
-        self.assertIsNone(response.json()['job_id'])
-        self.assertIn('https://accounts.google.com/o/oauth2/v2/auth',response.json()['immediate_response'])
-        state=parse_qs(urlparse(response.json()['immediate_response']).query)['state'][0]
+        self.assertIn('https://accounts.google.com/o/oauth2/v2/auth',response.json()['authorization_url'])
+        state=parse_qs(urlparse(response.json()['authorization_url']).query)['state'][0]
         from server import app as app_module
         with patch('packages.google_ads.web.exchange_code',return_value={'refresh_token':'beta-refresh','scope':'https://www.googleapis.com/auth/adwords'}):
             callback=self.client.get('/api/packages/google-ads/oauth/callback',params={'code':'auth-code','state':state})
@@ -1071,6 +1072,8 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(self.client.get('/auth/session').json()['google_connected'])
         messages=self.client.get(f'/api/conversations/{conversation}').json()['messages']
         self.assertEqual(messages[-1]['content'],"You’re all set, mate. Your Google Ads account is connected. What would you like to check first?")
+        google=next(p for p in self.client.get('/api/packages').json() if p['name']=='google-ads')
+        self.assertNotIn('sign_in',google)
 
     def test_multi_client_admin_console_is_client_scoped(self):
         admin_csrf=self.bootstrap()
@@ -1497,7 +1500,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIsNotNone(response.json()['job_id'])
         import time; time.sleep(.1)
         messages=self.client.get(f"/api/conversations/{conversation['id']}").json()['messages']
-        self.assertEqual(messages[-1]['content'],"You need to log in to your Google account before I can pull live data. Just say ‘Set me up again.’")
+        self.assertEqual(messages[-1]['content'],google_ads.SETUP_HANDOFF)
         job=self.client.get(f"/api/jobs/{response.json()['job_id']}").json()
         self.assertEqual(job['status'],'completed')
         events=s.all('SELECT payload FROM job_events WHERE job_id=?',(response.json()['job_id'],))
@@ -1520,7 +1523,7 @@ class GatewayTests(unittest.TestCase):
         response=self.client.post(f"/api/conversations/{conversation['id']}/messages",headers={'X-CSRF-Token':csrf},json={'content':'What happened last week?'})
         import time; time.sleep(.1)
         messages=self.client.get(f"/api/conversations/{conversation['id']}").json()['messages']
-        self.assertEqual(messages[-1]['content'],"You need to log in to your Google account again. Just say ‘Set me up again.’")
+        self.assertEqual(messages[-1]['content'],google_ads.REAUTH_HANDOFF)
 
     def test_command_name_does_not_turn_unrelated_failure_into_google_setup(self):
         csrf=self.bootstrap(); self.app.state.runner=UnrelatedFetchFailureRunner()

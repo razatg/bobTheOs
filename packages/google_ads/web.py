@@ -53,8 +53,8 @@ SETTING_DEFAULTS: dict[str, object] = {
     "creative_lookback_days": 15, "creative_min_impressions": 50000, "cac_ceiling": 200.0,
     "bid_budget_change_pct": 10.0, "bid_budget_cooldown_days": 14,
 }
-SETUP_HANDOFF = "You need to log in to your Google account before I can pull live data. Just say ‘Set me up again.’"
-REAUTH_HANDOFF = "You need to log in to your Google account again. Just say ‘Set me up again.’"
+SETUP_HANDOFF = "You need to sign in to Google Ads before I can pull live data. Click google-ads (auth required) under PLUGINS in the Agent Info panel."
+REAUTH_HANDOFF = "You need to sign in to Google Ads again. Click google-ads (sign in again) under PLUGINS in the Agent Info panel."
 OAUTH_SUCCESS_MESSAGE = "You’re all set, mate. Your Google Ads account is connected. What would you like to check first?"
 
 router = APIRouter()
@@ -219,17 +219,14 @@ def auth_handoff(store, user_id: str, client_instance_id: str) -> str:
     return REAUTH_HANDOFF if state == "reauth_required" else SETUP_HANDOFF
 
 
-def setup_reply(store, vault, user, client_instance_id: str, return_path: str) -> str:
+def sign_in(store, user, client_instance_id: str) -> dict[str, str] | None:
+    """What the Agent Info panel shows when this user still has to sign in to Google Ads, else None."""
     state = connection_state(store, user, client_instance_id)
-    if state == "connected":
-        return "You’re already connected to Google Ads with your own Google account. Ask me what you’d like to check."
-    if state == "admin_configuration_required":
-        return "Your Admin needs to configure Google Ads and add an active account for this client before you can connect."
-    if state == "account_access_required":
-        return "Your Admin needs to grant you access to an active Google Ads account before you can connect."
-    url, _ = start_authorization(store, vault, user, client_instance_id, return_path)
-    return ("Righto — open this Google Ads authorization link and sign in with your own Google account:\n\n" + url
-            + "\n\nOnce Google sends you back, I’ll confirm the connection here.")
+    labels = {"authorization_required": "auth required", "reauth_required": "sign in again"}
+    if state not in labels:
+        return None
+    return {"label": labels[state],
+            "start": "/api/packages/google-ads/oauth/start?" + urlencode({"client_instance_id": client_instance_id})}
 
 
 def start_authorization(store, vault, user, client_instance_id: str, return_path: str = "/") -> tuple[str, str]:

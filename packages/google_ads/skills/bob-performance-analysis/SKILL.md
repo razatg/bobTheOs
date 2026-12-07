@@ -46,7 +46,7 @@ Record consequential recommendations, immutable evidence and a prediction with `
 
 ## Intent Routing
 
-**Account setup is not a chat task.** "Set me up" (Google sign-in) is handled by the web app; adding accounts and access is the Admin's job (the client's PLUGINS → google-ads page, USERS & ACCESS). Say so and stop.
+**Account setup is not a chat task.** Google sign-in is the google-ads (auth required) link under PLUGINS in the Agent Info panel; adding accounts and access is the Admin's job (the client's PLUGINS → google-ads page, USERS & ACCESS). Say so and stop.
 
 **Multiple accounts:** Whenever context is ambiguous (e.g. user asks "what happened yesterday" with 2+ accounts registered), always clarify by account name first: "Which account — {name1} or {name2}?" Never assume silently.
 
