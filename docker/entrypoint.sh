@@ -42,6 +42,7 @@ for path in .bob data garf/outputs logs wiki validation; do
     echo "refusing to replace non-symlink state path: $link" >&2
     exit 1
   fi
+  mkdir -p "$(dirname "$link")"      # garf/ isn't in git, so a fresh clone's image has no /app/garf
   ln -sfn "$target" "$link"
 done
 
