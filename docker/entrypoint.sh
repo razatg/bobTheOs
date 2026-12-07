@@ -14,7 +14,8 @@ fi
 if ! sandbox_error=$(bwrap --ro-bind / / --unshare-all --die-with-parent true 2>&1); then
   echo "Bob's sandbox (bwrap) cannot start in this container: $sandbox_error" >&2
   echo "Start Bob with docker-compose.yml as is: it sets the seccomp profile docker/seccomp-bwrap.json." >&2
-  echo "On a server, see docs/DEPLOY-BOBOS.md, 'If the sandbox check fails'." >&2
+  echo "Check that SecurityOpt lists seccomp=: docker inspect <container> --format '{{json .HostConfig.SecurityOpt}}'" >&2
+  echo "On Debian or Ubuntu hosts, AppArmor can also block it: sudo dmesg | grep -i 'apparmor.*denied'" >&2
   exit 1
 fi
 

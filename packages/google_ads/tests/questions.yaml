@@ -1,4 +1,4 @@
-# The five standard questions (docs/rebuild-plan-changed.md). Expected facts are recorded from a
+# The five standard questions. Expected facts are recorded from a
 # reference run on real account data before they are enforced; until then they are asked in chat
 # and the answers compared with BobFrmMktg by a person.
 questions:

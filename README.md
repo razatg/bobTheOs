@@ -46,18 +46,6 @@ folders that already work on their machines.
 
 ---
 
-## Docs
-
-| For | Read |
-|---|---|
-| People bringing a plugin | [docs/plugin-sop-user.md](docs/plugin-sop-user.md) |
-| Admins: plugins end to end | [docs/plugin-sop.md](docs/plugin-sop.md) |
-| Deploying on a Google Cloud VM | [docs/DEPLOY-BOBOS.md](docs/DEPLOY-BOBOS.md) |
-| What got built | [docs/CHANGELOG-BOBOS.md](docs/CHANGELOG-BOBOS.md) |
-| Testing plugins on a locked-down server | [docs/HOSTED-PLUGIN-TEST.md](docs/HOSTED-PLUGIN-TEST.md) |
-
----
-
 ## Run it on your machine (UAT)
 
 Needs Docker Desktop. Copy `.env.example` to `.env` (local values are already there), then:
@@ -68,7 +56,7 @@ docker compose -p bobtheos-uat up -d --build
 
 Open http://127.0.0.1:8000 and sign in with `ADMIN_IDENTIFIER` / `ADMIN_PASSWORD` from `.env`. It runs
 exactly as on a server: Codex's and Claude's shells and plugin runs are sandboxed with `bwrap`, and Bob
-won't start if the sandbox can't ([deploy guide](docs/DEPLOY-BOBOS.md)).
+won't start if the sandbox can't.
 
 ---
 
