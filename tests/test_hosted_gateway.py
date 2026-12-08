@@ -1505,6 +1505,14 @@ class GatewayTests(unittest.TestCase):
         from server.app import SANDBOX_BROKEN_REPLY
         messages=self.client.get(f"/api/conversations/{conversation['id']}").json()['messages']
         self.assertEqual(messages[-1]['content'],SANDBOX_BROKEN_REPLY)
+        # The Admin sees it without SSH: the turn's error in Sessions, and the dashboard state.
+        from server.app import SANDBOX_BROKEN_ERROR
+        admin_csrf=self.client.post('/auth/login',json={'identifier':'admin','password':'a-secure-password'}).json()['csrf']
+        job=next(j for j in self.client.get('/api/admin/codex-sessions',headers={'X-CSRF-Token':admin_csrf}).json() if j['job_id']==response.json()['job_id'])
+        self.assertEqual(job['error'],SANDBOX_BROKEN_ERROR)
+        live=self.client.get('/api/admin/observability',headers={'X-CSRF-Token':admin_csrf}).json()
+        self.assertEqual(live['state'],'SANDBOX BROKEN')
+        self.assertIn('could not run shell commands',live['diagnosis'])
 
     def test_live_fetch_without_google_auth_gets_setup_handoff(self):
         admin_csrf=self.bootstrap(); s=self.app.state.store

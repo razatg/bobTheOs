@@ -22,6 +22,7 @@ STATE_ROOT = Path(os.getenv('BOB_STATE_ROOT', str(ROOT / 'data' / 'client'))).ex
 OFF_SCOPE_SENTINEL = '[[BOB_OUT_OF_SCOPE]]'
 SANDBOX_BROKEN_REPLY = ("Bob’s workspace isn’t working right now, so I couldn’t finish this. "
                         "Please ask your Admin to check Bob’s sandbox; nothing was changed.")
+SANDBOX_BROKEN_ERROR = "Bob’s sandbox couldn’t run commands in this turn (see its events for the bwrap error)"
 OFF_SCOPE_REPLY = "That’s outside this Bob workspace, mate. I’m here for the ads accounts, reports, wiki, setup, and related project work."
 runtime_logger = logging.getLogger('bob.runtime')
 
@@ -697,7 +698,14 @@ async def admin_observability(request: Request):
     if active and active['job_id'] in registry:
         p=registry[active['job_id']]; processes=process_snapshot(p['pid'],p['process_group_id'],p['started_monotonic']); largest=processes[0] if processes else None
     percent=round(memory['current_bytes']/memory['limit_bytes']*100,1) if memory['current_bytes'] is not None and memory['limit_bytes'] else None
-    if memory['oom_kill_count']:
+    sandbox_failed=sandbox_check.broken(await asyncio.to_thread(sandbox_check.startup_checks))
+    dead_turns=s.one('SELECT COUNT(*) n FROM jobs WHERE error=? AND completed_at>=?',
+                     (SANDBOX_BROKEN_ERROR,(datetime.now(timezone.utc)-timedelta(days=1)).isoformat()))['n']
+    if sandbox_failed or dead_turns:
+        state='SANDBOX BROKEN'
+        diagnosis=('; '.join(f'{name}: {error}' for name,error in sandbox_failed.items()) if sandbox_failed
+                   else f'{dead_turns} chat turn(s) in the last 24 hours could not run shell commands; see Sessions.')
+    elif memory['oom_kill_count']:
         state='OOM KILLED'; diagnosis='The container has killed a process for exceeding its memory limit.'
     elif percent is not None and percent>=90:
         state='NEAR LIMIT'; diagnosis=f'Memory is at {percent}% of the container limit.'
@@ -1767,6 +1775,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     s.run('''UPDATE jobs SET status='completed',completed_at=?,input_tokens_estimate=?,cached_input_tokens_estimate=?,output_tokens_estimate=? WHERE id=?''',(now(),estimates['input_tokens'],estimates['cached_input_tokens'],estimates['output_tokens'],jid))
                 else:
                     s.run('UPDATE jobs SET status="completed",completed_at=? WHERE id=?',(now(),jid))
+                if sandbox_broken:
+                    s.run('UPDATE jobs SET error=? WHERE id=?',(SANDBOX_BROKEN_ERROR,jid))  # shows in Admin → Sessions
                 s.event(jid,'terminal',{'status':'COMPLETED','message_id':assistant_message_id})
                 if scheduled:
                     finish_scheduled_job(s,jid,final,artifact_path,needs_attention=bool(blocked))
@@ -1794,7 +1804,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     if blocked:
                         final = blocked
                         s.run('UPDATE conversations SET agent_session_id=?,last_activity_at=? WHERE id=?',(sid if 'sid' in locals() else row.get('agent_session_id'),now(),cid))
-                        s.run('UPDATE jobs SET status="completed",completed_at=?,error=NULL WHERE id=?',(now(),jid))
+                        s.run('UPDATE jobs SET status="completed",completed_at=?,error=? WHERE id=?',(now(),SANDBOX_BROKEN_ERROR if sandbox_broken else None,jid))
                         assistant_message_id=insert_assistant_message(s,cid,final)
                         s.event(jid,'terminal',{'status':'COMPLETED','message_id':assistant_message_id})
                         if scheduled: finish_scheduled_job(s,jid,final,needs_attention=True)
