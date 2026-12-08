@@ -42,6 +42,13 @@ bounded actions; you investigate and exercise judgement.
 - Review predictions with `./bob decision review` after the observation window and conversion
   maturity: supported, contradicted or inconclusive.
 
+## Making changes live
+
+- Every apply command (`creative-copy-apply`, `bid-budget-apply`, `static-variants-apply`) runs through the
+  `bob_apply` tool (plugin `google-ads`, the command and its options as written below), never `./bob` in the
+  shell: the shell has no internet. Set `user_approved` only when the user's own message approved the exact
+  changes shown. Proposing, validating and `--dry-run` stay in the shell.
+
 ## Creative work
 
 - Google Ads chooses static images (`bob-static-images`) and publishes approved ones; making images

@@ -54,22 +54,16 @@ See `references/creative-copy-suggest.md` for the full workflow.
 
 Then follow the `bob-static-images` skill: hand the printed image set to a creative plugin for review-only edits. Generation must not upload or replace Google Ads assets.
 
-After the user explicitly approves a preview to make live, use:
-```bash
-./bob static-variants-apply --creative wiki/<creative page>.files/creative.json
-```
-
-The apply command has its own approval table and waits for `y` before uploading the image asset or updating the app ad.
+After the user explicitly approves a preview to make live, call the `bob_apply` tool (plugin `google-ads`, never the shell) with `user_approved` true and:
+`static-variants-apply --creative wiki/<creative page>.files/creative.json`
 
 **Step 5 (after agent fills suggestions and user approves) — Apply text changes only:**
-```bash
-./bob creative-copy-apply \
-  --plan wiki/action-items/creative-copy-YYYY-MM-DD.yaml \
-  --suggestions '[{"id":1,"text":"..."},...]'
-# CLI shows approval table; user confirms y/n before anything is pushed to Google Ads
+Call the `bob_apply` tool (plugin `google-ads`, never the shell) with `user_approved` true and:
+```
+creative-copy-apply --plan wiki/action-items/creative-copy-YYYY-MM-DD.yaml --suggestions '[{"id":1,"text":"..."},...]'
 ```
 
-Never call `creative-copy-apply` without explicit user approval at the interactive prompt.
+Never call it without the user's explicit approval of the changes shown in chat.
 
 ## What `slice-creatives` Does
 

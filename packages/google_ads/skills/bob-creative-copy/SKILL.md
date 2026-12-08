@@ -108,17 +108,19 @@ Hosted Bob uses the connected Google OAuth runtime authorization for apply. A ma
 
 Keep the combined JSON from Step 2 internal. Give the user a concise change summary for approval, then write the JSON to a working file (use the Write tool) and run apply:
 
+Run it with the `bob_apply` tool (plugin `google-ads`, `command` = the line below without `./bob`), never in the shell.
+
 ```bash
 # Write combined suggestions to a file first (avoids shell arg-length limits)
 # Use the Write tool to write the JSON array to:
 #   wiki/<customer_id>/action-items/creative-copy-YYYY-MM-DD-suggestions.json
 
-./bob creative-copy-apply \
+creative-copy-apply \
   --plan wiki/<customer_id>/action-items/creative-copy-YYYY-MM-DD.yaml \
   --suggestions "$(cat wiki/<customer_id>/action-items/creative-copy-YYYY-MM-DD-suggestions.json)"
 ```
 
-The CLI prints a per-asset approval table. Wait for explicit user confirmation ("yes", "apply", "go ahead") before proceeding. The user may type `edit N` to revise individual suggestions at the prompt.
+Show the user the per-asset changes and wait for explicit confirmation ("yes", "apply", "go ahead") before calling `bob_apply` with `user_approved` true. To revise a suggestion, change it and show the table again first.
 
 Creative apply is operation-level partial-safe: valid ads go live while ads rejected by local or
 Google validation remain pending. Report the exact applied and failed counts and the reason for each

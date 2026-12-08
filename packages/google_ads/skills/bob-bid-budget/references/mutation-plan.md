@@ -37,7 +37,7 @@ State the holds and skips with reasons. Bob should call out the 1-2 campaigns th
 ## Step 3 — Apply (Only After Explicit Approval)
 
 ```bash
-./bob bid-budget-apply --approval-hash APPROVED_HASH --plan wiki/{customer_id}/action-items/bid-budget-YYYY-MM-DD.yaml
+bid-budget-apply --approval-hash APPROVED_HASH --plan wiki/{customer_id}/action-items/bid-budget-YYYY-MM-DD.yaml
 ```
 
 The command:

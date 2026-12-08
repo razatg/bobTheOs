@@ -1206,6 +1206,7 @@ def job_commands(store, job_id):
         except (TypeError,ValueError): continue
         item=payload.get('item') or {}
         if payload.get('type')!='item.completed' or item.get('exit_code') not in (None,0): continue
+        if str(item.get('status') or '').lower() in {'failed','error'}: continue   # a tool call that errored
         if item.get('tool')=='bob' and item.get('subcommand'):
             found.add(' '.join(filter(None,(item['subcommand'],item.get('action')))))
         elif item.get('type') in {'mcp_tool_call','mcp_call'} and item.get('tool'):

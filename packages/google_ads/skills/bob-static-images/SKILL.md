@@ -49,8 +49,10 @@ Only after an explicit chat instruction such as "make all live" or "make <name> 
 
 ```bash
 ./bob static-variants-apply --creative wiki/<page>.files/creative.json --dry-run
-./bob static-variants-apply --creative wiki/<page>.files/creative.json
 ```
+
+Then publish with the `bob_apply` tool (plugin `google-ads`, never in the shell), `user_approved` true:
+`static-variants-apply --creative wiki/<page>.files/creative.json`
 
 "Make all live" means every `ready` output of the latest creative presented for this account; a named
 instruction applies only that output. The command builds the plan from the creative's outputs and this
