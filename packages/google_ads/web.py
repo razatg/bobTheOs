@@ -157,7 +157,7 @@ def account_view(resource: res.Resource) -> dict[str, object]:
 
 
 def account_goals(resource: res.Resource) -> dict[str, object]:
-    from lib.bob.platform.goals import account_goals as normalized_goals
+    from packages.google_ads.apply.goals import account_goals as normalized_goals
 
     return normalized_goals({**SETTING_DEFAULTS, **resource.settings, "goals": resource.goals})
 
@@ -489,7 +489,7 @@ async def update_account(client_id: str, resource_id: str, body: AccountUpdateIn
     supplied = body.model_dump(exclude_unset=True)
     settings = validated_settings({**resource.settings, **{k: v for k, v in supplied.items() if k in SETTING_DEFAULTS}})
     goals = dict(account_goals(resource))
-    from lib.bob.platform.goals import APPROACH_FIELDS
+    from packages.google_ads.apply.goals import APPROACH_FIELDS
 
     for key, (legacy, _) in APPROACH_FIELDS.items():
         if legacy in supplied:

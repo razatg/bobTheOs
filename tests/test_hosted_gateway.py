@@ -235,7 +235,7 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(profile['goals']['usual_approach'], goals['usual_approach'])
             self.assertEqual((profile['primary_goal'], profile['cac_ceiling']), ('installs', 75))
 
-        from lib.bob.platform.goals import with_goal_aliases
+        from packages.google_ads.apply.goals import with_goal_aliases
         profile['goals']['usual_approach']['typical_change_pct'] = 15
         self.assertEqual(with_goal_aliases(profile)['bid_budget_change_pct'], 15)
 

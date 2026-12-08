@@ -347,7 +347,7 @@ def creative_copy_apply(args: argparse.Namespace) -> None:
         print("Aborted — no changes applied.")
         return
 
-    from packages.google_ads.tools.bid_budget.guards import plan_hash
+    from kernel.runtime.make_live import plan_hash
     approved_hash = plan_hash({"customer_id": plan.get("customer_id"), "changes": [
         {key: change.get(key) for key in ("ad_group_id", "asset_id", "current_text", "suggested_text", "field_type", "action")}
         for _, change in actionable]})

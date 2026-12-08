@@ -529,7 +529,7 @@ def static_variants_apply(args: argparse.Namespace) -> None:
         print("Aborted — no changes applied.")
         return
 
-    from packages.google_ads.tools.bid_budget.guards import plan_hash
+    from kernel.runtime.make_live import plan_hash
     import hashlib
     plan['approved_hash'] = plan_hash({'customer_id': customer_id, 'changes': [
         {'old_asset': item['old_asset_resource'], 'ad_group_id': item['ad_group_id'], 'ad_id': item['ad_id'],

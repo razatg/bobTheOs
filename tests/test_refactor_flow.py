@@ -266,7 +266,7 @@ class EvidenceFlowTests(unittest.TestCase):
         self.assertNotIn('approved_hash', saved)
 
     def test_goals_carry_legacy_values_without_overriding_saved_preferences(self):
-        from lib.bob.platform.goals import account_goals, with_goal_aliases
+        from packages.google_ads.apply.goals import account_goals, with_goal_aliases
         profile = {'cac_ceiling': 75, 'bid_budget_change_pct': 5, 'bid_budget_cooldown_days': 3}
         goals = account_goals(profile)
         self.assertEqual(goals['usual_approach'], {'cac_reference': 75, 'typical_change_pct': 5, 'preferred_wait_days': 3})
