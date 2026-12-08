@@ -19,6 +19,7 @@ GOOGLE_ADS_ENTRY_POINTS = {
     "lib/datapull.py": "compatibility facade for ./bob",
     "lib/bob/cli.py": "registers the package's ./bob commands",
     "lib/bob/mcp/server.py": "MCP analysis tools over Google Ads datasets (moves with the package later)",
+    "lib/bob/platform/core.py": "load_profile reads a Google Ads account profile and adds its goal aliases",
     "server/app.py": "mounts the package's web routes and asks it for runtime config and sign-in state",
 }
 GOOGLE_TERMS = re.compile(r"garf|google|customer_id|in_app_conversions|installs|campaign", re.IGNORECASE)
@@ -46,7 +47,34 @@ def imported_modules(path: Path) -> set[str]:
     return modules
 
 
+def module_exists(module: str) -> bool:
+    base = ROOT.joinpath(*module.split("."))
+    return base.with_suffix(".py").is_file() or (base / "__init__.py").is_file() or base.is_dir()
+
+
+def own_imports(path: Path) -> set[str]:
+    """Every module of Bob's own this file imports, lazy ones inside functions included, with relative
+    imports resolved against the file's package."""
+    package = path.relative_to(ROOT).parent.parts
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            base = package[:len(package) - node.level + 1]
+            found.add(".".join(base + tuple((node.module or "").split(".") if node.module else ())))
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module)
+        elif isinstance(node, ast.Import):
+            found.update(alias.name for alias in node.names)
+    return {m for m in found if m.split(".")[0] in {"kernel", "lib", "server", "packages"}}
+
+
 class BoundaryTests(unittest.TestCase):
+    def test_every_import_of_bobs_own_code_names_a_module_that_exists(self):
+        missing = [f"{path.relative_to(ROOT)} imports {module}"
+                   for folder in ("kernel", "lib", "server", "packages") for path in python_files(folder)
+                   for module in own_imports(path) if not module_exists(module)]
+        self.assertEqual(missing, [])
+
     def test_kernel_imports_no_package_and_no_legacy_code_beyond_named_exceptions(self):
         offenders = []
         for path in python_files("kernel"):

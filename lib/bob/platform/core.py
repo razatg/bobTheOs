@@ -346,7 +346,7 @@ def load_profile(required: bool = True) -> dict[str, Any]:
             die(f"Account profile missing: {acct_profile}. Ask your Admin to check the account on the client's PLUGINS → google-ads page.")
         return {}
     with acct_profile.open() as f:
-        from .goals import with_goal_aliases
+        from packages.google_ads.apply.goals import with_goal_aliases
         return with_goal_aliases(json.load(f))
 
 
