@@ -71,6 +71,11 @@ class FetchRunner(FakeRunner):
         await emit({'type':'bob.error','code':'GOOGLE_AUTH_REQUIRED'})
         raise RuntimeError('Google Ads authorization is required')
 
+class BrokenSandboxRunner(FakeRunner):
+    async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
+        await emit({'type':'bob.error','code':'SANDBOX_BROKEN'})
+        return session_id or 'sandbox-thread', 'I can only see a truncated preview; please upload the CSV again.'
+
 class UnrelatedFetchFailureRunner(FakeRunner):
     async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
         await emit({'type':'item.completed','item':{'type':'command_execution','command':'./bob fetch --query account_daily && git push && printf write apply','status':'failed'}})
@@ -317,7 +322,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn(digest, sanitize_user_response(answer, customer_id='1112223333', technical=True))
 
     def test_health_and_bootstrap_login(self):
-        self.assertEqual(self.client.get('/api/health').json(),{'status':'ok'})
+        self.assertEqual(self.client.get('/api/health').json()['status'],'ok')
         csrf=self.bootstrap(); self.assertTrue(csrf)
         self.assertTrue(self.client.get('/auth/session').json()['authenticated'])
         self.client.post('/auth/logout',headers={'X-CSRF-Token':csrf})
@@ -1483,6 +1488,23 @@ class GatewayTests(unittest.TestCase):
         self.assertNotIn('BOB_GOOGLE_ADS_RUNTIME_CONFIG',call['environment'])
         self.assertIn('Account permission: read',call['prompt'])
         self.assertIn('Google Ads connection: not connected',call['prompt'])
+
+    def test_turn_whose_shell_cannot_start_gets_the_fixed_reply(self):
+        admin_csrf=self.bootstrap(); s=self.app.state.store
+        client_id=s.one('SELECT id FROM client_instances')['id']
+        add_google_account(s,client_id,'sandbox-account','1234567890','Sandbox account',active=1)
+        added=self.client.post(f'/api/admin/clients/{client_id}/users',headers={'X-CSRF-Token':admin_csrf},json={'identifier':'sandbox-reader@example.com','password':'reader-password'})
+        user_id=added.json()['user']['id']
+        self.client.post(f'/api/admin/clients/{client_id}/resources/sandbox-account/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':user_id,'permission':'read'})
+        csrf=self.client.post('/auth/login',json={'identifier':'sandbox-reader@example.com','password':'reader-password'}).json()['csrf']
+        self.app.state.runner=BrokenSandboxRunner()
+        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()
+        response=self.client.post(f"/api/conversations/{conversation['id']}/messages",headers={'X-CSRF-Token':csrf},json={'content':'Add a column to the CSV you shared'})
+        self.assertIsNotNone(response.json()['job_id'])
+        import time; time.sleep(.1)
+        from server.app import SANDBOX_BROKEN_REPLY
+        messages=self.client.get(f"/api/conversations/{conversation['id']}").json()['messages']
+        self.assertEqual(messages[-1]['content'],SANDBOX_BROKEN_REPLY)
 
     def test_live_fetch_without_google_auth_gets_setup_handoff(self):
         admin_csrf=self.bootstrap(); s=self.app.state.store

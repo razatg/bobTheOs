@@ -62,6 +62,10 @@ def normalized_bob_error(event):
     output = '\n'.join(str(item.get(key) or '') for key in ('aggregated_output', 'output', 'stderr', 'text'))
     if re.search(r'(?m)^BOB_ERROR_CODE=GOOGLE_AUTH_REQUIRED\s*$', output):
         return {'type': 'bob.error', 'code': 'GOOGLE_AUTH_REQUIRED'}
+    # The brain's own sandbox could not start the command at all (e.g. "bwrap: Can't mount proc on /proc"):
+    # its shell is unusable for the rest of the turn, whatever the command was.
+    if re.search(r'(?m)^bwrap: ', output):
+        return {'type': 'bob.error', 'code': 'SANDBOX_BROKEN'}
     return None
 
 def custom_analysis_marker(event):

@@ -9,13 +9,9 @@ if [ ! -x "$APP_ROOT/bob" ]; then
   exit 1
 fi
 
-# Codex's and Claude's shells and plugin runs all run inside bubblewrap. There is no unsandboxed mode, so
-# refuse to start rather than fail halfway through a chat.
-if ! sandbox_error=$(bwrap --ro-bind / / --unshare-all --die-with-parent true 2>&1); then
-  echo "Bob's sandbox (bwrap) cannot start in this container: $sandbox_error" >&2
-  echo "Start Bob with docker-compose.yml as is: it sets the seccomp profile docker/seccomp-bwrap.json." >&2
-  echo "Check that SecurityOpt lists seccomp=: docker inspect <container> --format '{{json .HostConfig.SecurityOpt}}'" >&2
-  echo "On Debian or Ubuntu hosts, AppArmor can also block it: sudo dmesg | grep -i 'apparmor.*denied'" >&2
+# Codex's and Claude's shells and plugin runs all run inside bubblewrap, each set up its own way. There is no
+# unsandboxed mode, so test the real sandboxes and refuse to start rather than fail halfway through a chat.
+if ! (cd "$APP_ROOT" && uv run --no-sync python -m server.sandbox_check); then
   exit 1
 fi
 

@@ -95,6 +95,13 @@ class AgentRunnerTests(unittest.TestCase):
         event['item']['aggregated_output'] = 'error: GOOGLE_AUTH_REQUIRED was mentioned in prose'
         self.assertIsNone(normalized_bob_error(event))
 
+    def test_sandbox_that_cannot_start_a_command_becomes_typed_event(self):
+        event = {'type':'item.completed','item':{'type':'command_execution','status':'failed','command':'echo ok',
+                 'aggregated_output':"bwrap: Can't mount proc on /proc: Operation not permitted\n"}}
+        self.assertEqual(normalized_bob_error(event), {'type':'bob.error','code':'SANDBOX_BROKEN'})
+        event['item']['aggregated_output'] = 'grep: no such file (mentions bwrap: in prose)'
+        self.assertIsNone(normalized_bob_error(event))
+
     def test_jsonl_reader_emits_raw_command_then_typed_bob_error(self):
         async def exercise():
             stream = asyncio.StreamReader()

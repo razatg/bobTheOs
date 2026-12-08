@@ -20,6 +20,8 @@ from .scheduling import ScheduleRepository, Scheduler, display_schedule
 ROOT = Path(__file__).resolve().parent.parent
 STATE_ROOT = Path(os.getenv('BOB_STATE_ROOT', str(ROOT / 'data' / 'client'))).expanduser().resolve()
 OFF_SCOPE_SENTINEL = '[[BOB_OUT_OF_SCOPE]]'
+SANDBOX_BROKEN_REPLY = ("Bob’s workspace isn’t working right now, so I couldn’t finish this. "
+                        "Please ask your Admin to check Bob’s sandbox; nothing was changed.")
 OFF_SCOPE_REPLY = "That’s outside this Bob workspace, mate. I’m here for the ads accounts, reports, wiki, setup, and related project work."
 runtime_logger = logging.getLogger('bob.runtime')
 
@@ -323,6 +325,7 @@ from server.brains import router as brains_router
 from server import package_chat
 from server import brains
 from server import signin
+from server import sandbox_check
 from kernel.memory.wiki import ABOUT as WIKI_ABOUT, INDEX as WIKI_INDEX, KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, front_matter as wiki_front_matter, migrate as migrate_wiki, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
@@ -556,7 +559,10 @@ def cookie(response, sid): response.set_cookie('bob_session',sid,httponly=True,s
 @app.get('/')
 async def index(): return FileResponse(Path(__file__).with_name('static')/'index.html')
 @app.get('/api/health')
-async def health(): return {'status':'ok'}
+async def health():
+    """Up, and whether every sandbox Bob uses can run a command (server/sandbox_check.py)."""
+    results=await asyncio.to_thread(sandbox_check.startup_checks)
+    return {'status':'sandbox_broken' if sandbox_check.broken(results) else 'ok','sandbox':results}
 @app.get('/auth/session')
 async def session(request: Request):
     row = request.app.state.store.session_user(request.cookies.get('bob_session'))
@@ -1623,6 +1629,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 runtime_log('job_cancelled',job_id=jid,conversation_id=cid); return
             started=time.monotonic(); s.run('UPDATE jobs SET status="running",started_at=? WHERE id=?',(now(),jid)); s.event(jid,'status',{'status':'THINKING'}); runtime_log('job_started',job_id=jid,conversation_id=cid,user_id=row['user_id'],client_instance_id=row['client_instance_id'],resource_id=row.get('resource_id'),timeout_seconds=job_timeout_seconds())
             auth_required = False
+            sandbox_broken = False
             reported_usage = None
             analysis_marked = False
             job_secret_dir = job_secret_root(app_instance) / jid
@@ -1630,10 +1637,13 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
             seen_session = None  # the harness session this turn ran in, kept even if the user stops it
             try:
                 async def emit(event):
-                    nonlocal auth_required, reported_usage, analysis_marked, seen_session
+                    nonlocal auth_required, sandbox_broken, reported_usage, analysis_marked, seen_session
                     if event.get('type') == 'thread.started' and event.get('thread_id'):
                         seen_session = event['thread_id']
                     auth_required = auth_required or (event.get('type') == 'bob.error' and event.get('code') == 'GOOGLE_AUTH_REQUIRED')
+                    if event.get('type') == 'bob.error' and event.get('code') == 'SANDBOX_BROKEN' and not sandbox_broken:
+                        sandbox_broken = True
+                        runtime_log('sandbox_broken',job_id=jid,conversation_id=cid)
                     usage = codex_usage(event)
                     if usage:
                         reported_usage = usage
@@ -1645,6 +1655,11 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     schedule_tool = schedule_tool_marker(event)
                     if schedule_tool:
                         handle_schedule_tool_completion(app_instance,jid,schedule_tool)
+                def blocked_reply():
+                    """The fixed reply when the turn could not really run: a dead shell, or Google sign-in missing."""
+                    if sandbox_broken:
+                        return SANDBOX_BROKEN_REPLY
+                    return google_ads.auth_handoff(s,row['user_id'],row['client_instance_id']) if auth_required else None
                 scope = package_chat.conversation_scope(s,row,STATE_ROOT,ROOT)
                 if scope.has_google:
                     workspace, state_root = prepare_conversation_runtime(row['workspace_id'])
@@ -1727,8 +1742,9 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     learned.add(normalize_scope_prompt(prompt))
                     save_learned_offscope(learned)
                     final = final[len(OFF_SCOPE_SENTINEL):].strip() or OFF_SCOPE_REPLY
-                if auth_required:
-                    final = google_ads.auth_handoff(s,row['user_id'],row['client_instance_id'])
+                blocked = blocked_reply()
+                if blocked:
+                    final = blocked
                 final,generated_assets=await generated_chat_assets(s,final,workspace,row)
                 final = sanitize_user_response(
                     final,
@@ -1736,7 +1752,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     customer_id=selected_account['customer_id'] if selected_account else None,
                     wiki=wiki_view[1],
                 )
-                artifact_path=scheduled_artifact(final) if scheduled and not auth_required else None
+                artifact_path=scheduled_artifact(final) if scheduled and not blocked else None
                 estimates = estimate_usage(reported_usage, prior_usage)
                 lifetime = int(row.get('thread_input_tokens_estimate') or 0) + (estimates['input_tokens'] if estimates else 0)
                 threshold = thread_handoff_input_tokens(s)
@@ -1753,7 +1769,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     s.run('UPDATE jobs SET status="completed",completed_at=? WHERE id=?',(now(),jid))
                 s.event(jid,'terminal',{'status':'COMPLETED','message_id':assistant_message_id})
                 if scheduled:
-                    finish_scheduled_job(s,jid,final,artifact_path,needs_attention=auth_required)
+                    finish_scheduled_job(s,jid,final,artifact_path,needs_attention=bool(blocked))
                     publish_conversation_event(app_instance,cid,{'type':'refresh','job_id':jid})
                 if handoff:
                     runtime_log('thread_handoff_scheduled',job_id=jid,conversation_id=cid,input_tokens_estimate=lifetime,threshold=threshold)
@@ -1774,15 +1790,16 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     if scheduled: publish_conversation_event(app_instance,cid,{'type':'refresh','job_id':jid})
                     runtime_log('job_cancelled',job_id=jid,conversation_id=cid,duration_seconds=round(time.monotonic()-started,2)); runtime_log('job_resource_summary',job_id=jid,conversation_id=cid,status='cancelled',duration_seconds=round(time.monotonic()-started,2),**resource_summary()['resource_summary'])
                 else:
-                    if auth_required:
-                        final = google_ads.auth_handoff(s,row['user_id'],row['client_instance_id'])
+                    blocked = blocked_reply() if 'blocked_reply' in locals() else None
+                    if blocked:
+                        final = blocked
                         s.run('UPDATE conversations SET agent_session_id=?,last_activity_at=? WHERE id=?',(sid if 'sid' in locals() else row.get('agent_session_id'),now(),cid))
                         s.run('UPDATE jobs SET status="completed",completed_at=?,error=NULL WHERE id=?',(now(),jid))
                         assistant_message_id=insert_assistant_message(s,cid,final)
                         s.event(jid,'terminal',{'status':'COMPLETED','message_id':assistant_message_id})
                         if scheduled: finish_scheduled_job(s,jid,final,needs_attention=True)
                         if scheduled: publish_conversation_event(app_instance,cid,{'type':'refresh','job_id':jid})
-                        runtime_log('job_completed',job_id=jid,conversation_id=cid,duration_seconds=round(time.monotonic()-started,2),authorization_required=True)
+                        runtime_log('job_completed',job_id=jid,conversation_id=cid,duration_seconds=round(time.monotonic()-started,2),authorization_required=auth_required,sandbox_broken=sandbox_broken)
                         return
                     detail=str(exc).strip() or f'{type(exc).__name__} (no message)'; safe_detail=redact_event_text(detail,1000); s.run('UPDATE jobs SET status="failed",error=?,completed_at=? WHERE id=? AND status IN ("queued","running")',(safe_detail,now(),jid)); s.event(jid,'terminal',{'status':'FAILED','error':safe_detail})
                     if scheduled:

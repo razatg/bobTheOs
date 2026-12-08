@@ -30,10 +30,15 @@ services:
     # docker/make_seccomp_profile.py. Never replace this with seccomp=unconfined or --privileged.
     # Docker's default AppArmor profile (on Debian and Ubuntu hosts) denies every mount, and bubblewrap's
     # first step is one: "Failed to make / slave: Permission denied". Hosts without AppArmor ignore this.
+    # Docker also covers parts of /proc inside the container, and the kernel then refuses a sandbox its own
+    # fresh /proc, which Codex's shell always mounts: "Can't mount proc on /proc". systempaths=unconfined
+    # leaves /proc uncovered; Bob still runs as the unprivileged bob user, so /proc/sys stays read-only to it.
+    # server/sandbox_check.py tests every sandbox at start and the container stops if one can't run.
     security_opt:
       - no-new-privileges:true
       - seccomp=./docker/seccomp-bwrap.json
       - apparmor=unconfined
+      - systempaths=unconfined
 volumes:
   bob-data:
   codex-data:
