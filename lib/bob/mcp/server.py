@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import functools
 import re
@@ -278,6 +279,28 @@ def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
         code = cli.run_package_command(argparse.Namespace(package_name=plugin, package_command=words[0],
                                                           list=False, args=words[1:]))
     return {"exit_code": code, "output": out.getvalue()[-20000:], "error": err.getvalue()[-8000:]}
+
+
+@server.tool(name="bob_make_live", structured_output=True)
+def bob_make_live(plugin: str, command: str, plan: str, approval_hash: str, resource: str = "") -> dict[str, object]:
+    """Make an approved proposal live on its platform (any plugin that changes things). Call it only after the
+    user's own message approved the exact changes you showed them. command: the plugin's apply command, e.g.
+    bid-budget-apply. plan: the proposal file in this conversation. approval_hash: the plan_hash its propose or
+    validate step printed for those exact changes. resource: the account, when the plugin has several here.
+    Bob checks the approval and the user's permission, runs the plugin with the user's own sign-in, and records
+    each change's receipt in the plan and on its decision. Report the receipts as they are: live, held or failed."""
+    import os
+    from pathlib import Path
+
+    from kernel.runtime.make_live import MakeLiveError, Request, make_live
+
+    exploration = os.environ.get("BOB_EXPLORATION_DIR", "")
+    workspace = Path(exploration).parent if exploration else Path.cwd()
+    try:
+        with contextlib.chdir(workspace):
+            return make_live(Request(plugin, command, plan, approval_hash, resource), dict(os.environ))
+    except MakeLiveError as exc:
+        raise ToolError(f"nothing was sent: {exc}") from None
 
 
 def apply_commands() -> dict[str, dict[str, list[str]]]:

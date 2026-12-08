@@ -28,7 +28,7 @@ PRECEDENCE = ("receipt", "review", "proposal", "finding")
 # Bob's own commands and tools; packages add theirs (see each package's `ledger.py`).
 KERNEL_KINDS = {"decision record": "finding", "decision review": "review",
                 "bob_record_decision": "finding", "bob_publish_result": "finding",
-                "bob_apply": "receipt"}
+                "bob_apply": "receipt", "bob_make_live": "receipt"}
 COLUMNS = {
     "messages": (("kind", "TEXT NOT NULL DEFAULT 'message'"), ("refs_json", "TEXT NOT NULL DEFAULT '[]'"),
                  ("resource_id", "TEXT")),

@@ -133,6 +133,7 @@ def bob_mcp_server(environment):
         'BOB_CLIENT_INSTANCE_ID',
         'BOB_GOOGLE_ADS_RUNTIME_CONFIG',
         'BOB_CONNECTIONS_FILE',
+        'BOB_SIGN_INS_FILE',     # each user's own plugin sign-ins (kernel.runtime.handover); never the shell
         'BOB_ACCOUNT_PERMISSION',
         'BOB_SELECTED_CUSTOMER_ID',
         'BOB_EXPLORATION_DIR',
@@ -172,7 +173,7 @@ def bob_mcp_config(environment):
 TOOL_ACTIVITY = {
     'bob_resolve_dates': 'waiting on a date lookup', 'bob_data_catalog': 'reading the data catalogue',
     'bob_plugin_submit': 'checking and testing the plugin', 'bob_plugin_run': 'running a plugin',
-    'bob_apply': 'making approved changes live',
+    'bob_apply': 'making approved changes live', 'bob_make_live': 'making approved changes live',
     'bob_prepare_data': 'preparing data', 'bob_analyze': 'running an analysis',
     'bob_materialize_exploration': 'setting up an exploration', 'bob_verify_exploration': 'checking an exploration',
     'bob_publish_result': 'saving a result', 'bob_record_decision': 'recording a decision',

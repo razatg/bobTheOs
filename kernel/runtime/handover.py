@@ -6,6 +6,10 @@ handoff file (kernel.handoff) brings every file it lists. The plugin's secrets f
 written to a file only this run can read. The resource's own id (BOB_RESOURCE_ID, e.g. an ad account) and its
 settings, defaults filled in (BOB_SETTINGS, JSON; kernel.catalog.settings), come with it.
 
+A plugin that signs each user in (`sign_in: per-user`) gets this user's sign-in in a file only this run can
+read (BOB_SIGN_IN_FILE); Bob's shell never holds it. A run that makes a proposal live
+(kernel.runtime.make_live) gets the approved proposal and the files it lists, read-only (BOB_PROPOSAL_FILE).
+
 After the command: a `result.json` the command left in BOB_RESULT_DIR is saved to Bob's memory by the
 kernel, with where it came from (kernel.memory.provenance.run_provenance); the plugin never writes the wiki.
 """
@@ -25,6 +29,7 @@ from kernel.runtime.run import ResourcePaths, RunExtras
 
 RESULT_FILE = "result.json"
 ENV_CONNECTIONS = "BOB_CONNECTIONS_FILE"   # {plugin: {secret name: value}}, in the job's secret folder
+ENV_SIGN_INS = "BOB_SIGN_INS_FILE"         # {plugin: {name: value}}: this user's own sign-ins, same folder
 
 
 class HandoverError(ValueError):
@@ -48,9 +53,11 @@ class Handover:
 
 def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
             environment: dict[str, str] | None = None, *, personal: bool = False,
-            resource_info: dict | None = None) -> Handover:
+            resource_info: dict | None = None, proposal: tuple[dict, list[tuple[str, Path]]] | None = None
+            ) -> Handover:
     """`personal`: a plugin only its author uses, not yet shared: it runs without its keys and network even
-    when it declares them (it falls back to the files it is given) until the Admin makes it available."""
+    when it declares them (it falls back to the files it is given) until the Admin makes it available.
+    `proposal`: an approved plan and the files it lists (as written in it, and where they are)."""
     env = environment if environment is not None else dict(os.environ)
     run_id = uuid.uuid4().hex[:12]
     staged = resource.root / "handed" / run_id
@@ -62,9 +69,12 @@ def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
     values = {} if personal else _secret_values(manifest, env)
     secrets, secret_dir, variables = _hand_secrets(manifest, values, env, run_id)
     variables += _resource_variables(resource_info or {})
+    sign_in = None if personal else _hand_sign_in(manifest, env, run_id)
+    handed_plan = _hand_proposal(*proposal, staged) if proposal else None
     extras = RunExtras(staged=staged if staged.exists() else None, secrets_file=secrets, result_dir=result_dir,
-                       network=bool(manifest.network) and not personal, variables=variables, secret_dir=secret_dir)
-    cleanup = [path for path in (staged, secrets, secret_dir) if path]
+                       network=bool(manifest.network) and not personal, variables=variables, secret_dir=secret_dir,
+                       sign_in_file=sign_in, proposal_file=handed_plan)
+    cleanup = [path for path in (staged, secrets, secret_dir, sign_in) if path]
     return Handover(new_args, extras, handed, cleanup)
 
 
@@ -82,6 +92,43 @@ def result(handover: Handover) -> dict | None:
     if not isinstance(value, dict):
         raise HandoverError(f"{RESULT_FILE} must be an object")
     return value
+
+
+def _hand_sign_in(manifest: PackageManifest, env: dict[str, str], run_id: str) -> Path | None:
+    """This user's own sign-in for a plugin that signs each user in, in a file only this run can read."""
+    if manifest.sign_in != "per-user":
+        return None
+    source = env.get(ENV_SIGN_INS, "")
+    try:
+        values = json.loads(Path(source).read_text()).get(manifest.name) if source else None
+    except (OSError, ValueError, AttributeError):
+        values = None
+    if not isinstance(values, dict) or not values:
+        raise HandoverError(f"{manifest.name} needs your own sign-in, and you are not signed in for this client: "
+                            f"sign in to {manifest.name} in Bob first")
+    path = Path(source).parent / f"{manifest.name}-sign-in-{run_id}.json"
+    path.write_text(json.dumps(values))
+    path.chmod(0o600)
+    return path
+
+
+def _hand_proposal(plan: dict, files: list[tuple[str, Path]], staged: Path) -> Path:
+    """The approved plan, with `files` mapping each file it lists (as written) to its read-only copy."""
+    folder = staged / "proposal"
+    folder.mkdir(parents=True)
+    copies = {}
+    for index, (written, path) in enumerate(files):
+        target = folder / f"{index}-{path.name}"
+        shutil.copyfile(path, target)
+        copies[written] = str(target)
+    handed = folder / "plan.json"
+    handed.write_text(json.dumps(dict(plan, files=copies), default=str))
+    return handed
+
+
+def conversation_file(value: str, environment: dict[str, str]) -> Path | None:
+    """The file `value` names, when it is in this conversation (its workspace, state or the client wiki)."""
+    return _conversation_file(value, _conversation_roots(environment))
 
 
 def _resource_variables(info: dict) -> tuple[tuple[str, str], ...]:

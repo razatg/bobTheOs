@@ -60,6 +60,8 @@ class RunExtras:
     network: bool = False             # the manifest declares hosts it calls
     variables: tuple[tuple[str, str], ...] = ()   # the plugin's keys and settings under the names its code reads
     secret_dir: Path | None = None    # read-only: key files those variables point at
+    sign_in_file: Path | None = None  # read-only: the user's own sign-in for this plugin (manifest sign_in)
+    proposal_file: Path | None = None  # read-only, inside `staged`: the approved proposal to make live
 
     def environment(self) -> dict[str, str]:
         env = dict(self.variables)
@@ -67,6 +69,10 @@ class RunExtras:
             env["BOB_INPUT_DIR"] = str(self.staged)
         if self.secrets_file:
             env["BOB_SECRETS_FILE"] = str(self.secrets_file)
+        if self.sign_in_file:
+            env["BOB_SIGN_IN_FILE"] = str(self.sign_in_file)
+        if self.proposal_file:
+            env["BOB_PROPOSAL_FILE"] = str(self.proposal_file)
         if self.result_dir:
             env["BOB_RESULT_DIR"] = str(self.result_dir)
         return env
@@ -208,7 +214,7 @@ def _bwrap(argv: list[str], package_dir: Path, resource: ResourcePaths, python: 
         args += ["--ro-bind", str(path), str(path)]
     args += ["--ro-bind", str(resource.inputs.resolve()), str(resource.inputs.resolve()),
              "--bind", str(resource.data.resolve()), str(resource.data.resolve())]
-    for path in (extras.staged, extras.secrets_file, extras.secret_dir):
+    for path in (extras.staged, extras.secrets_file, extras.secret_dir, extras.sign_in_file):
         if path:
             args += ["--ro-bind", str(path.resolve()), str(path.resolve())]
     if extras.result_dir:

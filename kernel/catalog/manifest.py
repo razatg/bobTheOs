@@ -21,7 +21,7 @@ RESERVED_PREFIXES = ("BOB_", "LD_", "PYTHON", "DYLD_")
 PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 ALLOWED_TOP_LEVEL = {
     "name", "version", "owner", "use_when", "writes", "python", "inputs", "commands",
-    "connection", "proposals", "requires", "produces", "knowledge",
+    "connection", "sign_in", "proposals", "requires", "produces", "knowledge",
     "accepts", "network", "binaries", "secrets", "timeout", "resources", "access", "test", "resource_settings",
 }
 HOST_PATTERN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
@@ -29,6 +29,7 @@ DEFAULT_TIMEOUT, LONGEST_TIMEOUT = 300, 1800
 # What a plugin may add to Bob's memory. Bob's kernel decides where (kernel.memory.wiki).
 WORK_KINDS = ("analysis", "proposal", "review", "creative", "report")
 KNOWLEDGE_KINDS = ("about", "metric", "client", "brand")
+SIGN_IN_KINDS = ("", "per-user")   # per-user: the user's own sign-in (e.g. OAuth), handed to each run of theirs
 
 
 class ManifestError(ValueError):
@@ -63,6 +64,7 @@ class PackageManifest:
     inputs: tuple[InputSpec, ...]
     commands: dict[str, str] = field(default_factory=dict)
     connection: str = ""
+    sign_in: str = ""                    # "per-user": each user signs in themselves; runs get that user's sign-in
     proposals: tuple[str, ...] = ()
     requires: tuple[str, ...] = ()
     produces: tuple[str, ...] = ()
@@ -105,7 +107,7 @@ class PackageManifest:
             "inputs": [{"name": i.name, "description": i.description} for i in self.inputs],
             "commands": dict(self.commands),
         }
-        for key in ("connection", "test"):
+        for key in ("connection", "sign_in", "test"):
             if getattr(self, key):
                 data[key] = getattr(self, key)
         for key in ("proposals", "requires", "produces", "accepts", "network", "binaries"):
@@ -167,6 +169,9 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     if set(accepts) - set(HANDOFF_TYPES):
         problems.append(f"accepts may list only: {', '.join(HANDOFF_TYPES)}")
     knowledge = _knowledge(raw.get("knowledge"), problems)
+    sign_in = str(raw.get("sign_in") or "").strip()
+    if sign_in not in SIGN_IN_KINDS:
+        problems.append(f"sign_in may only be: {', '.join(kind for kind in SIGN_IN_KINDS if kind)}")
     sandbox = _sandbox(raw, problems)
     resource_settings = _resource_settings(raw, sandbox["resources"], problems)
     if problems:
@@ -181,6 +186,7 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
         inputs=inputs,
         commands=commands,
         connection=str(raw.get("connection") or "").strip(),
+        sign_in=sign_in,
         proposals=proposals,
         requires=requires,
         produces=produces,

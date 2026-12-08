@@ -64,7 +64,7 @@ def write_packages_file(path: Path, packages: dict[str, dict[str, object]]) -> P
 
 
 def run_package_command(args: argparse.Namespace) -> int:
-    packages = _packages()
+    packages = packages_in_conversation()
     if packages is None:
         print("./bob run works only in a conversation with uploaded packages.", file=sys.stderr)
         return 2
@@ -72,7 +72,7 @@ def run_package_command(args: argparse.Namespace) -> int:
         return _list(packages, args.package_name)
     try:
         package, resource_name, extra, target = _resolve(args, packages)
-        manifest = load_manifest_text(_manifest_path(package).read_text())
+        manifest = load_manifest_text(manifest_path(package).read_text())
         if manifest.secrets and not package.get("personal") and not os.environ.get(handover.ENV_CONNECTIONS):
             raise RunError(f"{manifest.name} needs the keys its Admin entered, which only Bob's tools can hand over: "
                            f"run it with the bob_plugin_run tool (plugin {manifest.name}), not ./bob run in the shell")
@@ -83,7 +83,7 @@ def run_package_command(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     try:
-        result = run_command(manifest, _package_dir(package), resource, args.package_command, handed.args,
+        result = run_command(manifest, package_dir(package), resource, args.package_command, handed.args,
                              python=package.get("python") or sys.executable, sandbox=default_sandbox(),
                              extras=handed.extras)
         sys.stdout.write(result.stdout)
@@ -99,12 +99,12 @@ def run_package_command(args: argparse.Namespace) -> int:
     return result.exit_code
 
 
-def _manifest_path(package: dict) -> Path:
+def manifest_path(package: dict) -> Path:
     """An uploaded plugin's live manifest sits in its home; a built-in one names its package.yaml."""
     return Path(package.get("manifest") or Path(package["home"]) / "manifest.yaml")
 
 
-def _package_dir(package: dict) -> Path:
+def package_dir(package: dict) -> Path:
     return Path(package.get("package_dir") or Path(package["home"]) / "package")
 
 
@@ -148,8 +148,8 @@ def _save_result(manifest, command: str, resource_name: str, handed: handover.Ha
             print(f"  {name}: {link}")
 
 
-def _packages() -> dict[str, dict] | None:
-    path = os.getenv(ENV_PACKAGES, "")
+def packages_in_conversation(environment: dict[str, str] | None = None) -> dict[str, dict] | None:
+    path = (os.environ if environment is None else environment).get(ENV_PACKAGES, "")
     if not path:
         return None
     try:
@@ -163,7 +163,7 @@ def _list(packages: dict[str, dict], only: str | None) -> int:
         if only and name != only:
             continue
         try:
-            manifest = load_manifest_text(_manifest_path(package).read_text())
+            manifest = load_manifest_text(manifest_path(package).read_text())
         except (OSError, ManifestError) as exc:
             print(f"{name}: manifest unavailable ({exc})", file=sys.stderr)
             continue
