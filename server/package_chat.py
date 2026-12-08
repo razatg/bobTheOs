@@ -30,7 +30,7 @@ HOSTED_SKIPPED_SKILLS: dict[str, frozenset[str]] = {}  # a plugin's skills chats
 @dataclass(frozen=True)
 class Scope:
     packages: list[ScopePackage]
-    uploaded: dict[str, dict[str, object]]   # for BOB_PACKAGES_FILE
+    uploaded: dict[str, dict[str, object]]   # for BOB_PACKAGES_FILE (Google Ads too, marked engineered)
     folders: dict[str, str]                  # wiki folder -> resource name
     google_account_id: str | None            # the Google Ads account Bob's commands use
     permission: str                          # on that account, else on the focus
@@ -87,6 +87,9 @@ def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: d
         scoped = tuple(_scoped(store, user, r, focus, permissions) for r in items)
         if name in builtin and name in BUILT_IN_CHAT:
             packages.append(_engineered(builtin[name], scoped))
+            # Its own commands run as ./bob; only its apply commands run as a plugin (kernel.runtime.make_live).
+            uploaded[name] = dict(_builtin_entry(builtin[name].folder, items, state_root, builtin[name].manifest()),
+                                  engineered=True)
             continue
         if name in builtin:
             folder = builtin[name].folder

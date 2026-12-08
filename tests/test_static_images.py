@@ -7,7 +7,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 from io import StringIO
 from pathlib import Path
@@ -98,17 +98,6 @@ class StaticImageTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 performance_aggregate.aggregate(args)
 
-    def test_apply_match_requires_exact_ad_when_asset_is_shared(self):
-        def row(ad_id):
-            image = SimpleNamespace(asset="customers/123/assets/asset-1")
-            ad = SimpleNamespace(ad=SimpleNamespace(id=ad_id, app_ad=SimpleNamespace(images=[image])))
-            return SimpleNamespace(ad_group_ad=ad)
-        rows = [row("a1"), row("a2")]
-        match, _ = variants._matching_app_ad(rows, "customers/123/assets/asset-1", "a2")
-        self.assertEqual(match.ad.id, "a2")
-        with self.assertRaises(ValueError):
-            variants._matching_app_ad(rows, "customers/123/assets/asset-1", "")
-
     def test_campaign_preparation_keeps_good_and_low_images_in_separate_inventory(self):
         source_dir = self.root / "arbitrary-output-location"
         source_dir.mkdir()
@@ -158,22 +147,6 @@ class StaticImageTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             variants.suggest_static_variants(args)
 
-    def test_partial_apply_retry_skips_placements_already_replaced(self):
-        first = {"asset_id": "1", "ad_group_id": "10", "ad_id": "100",
-                 "replacement_image": "/tmp/first.png", "action": "replace"}
-        second = {"asset_id": "1", "ad_group_id": "20", "ad_id": "200",
-                  "replacement_image": "/tmp/first.png", "action": "replace"}
-        plan_path = self.root / "apply-plan.yaml"
-        plan_path.write_text(json.dumps({
-            "applied": False,
-            "changes": [first, second],
-            "apply_results": [{"status": "replaced", "plan_key": variants._apply_change_key(first)}],
-        }))
-        _plan, pending, _path = variants._load_static_variant_apply_changes(
-            SimpleNamespace(plan=str(plan_path))
-        )
-        self.assertEqual(pending, [second])
-
     def test_preparation_writes_an_image_set_any_creative_plugin_can_take(self):
         run_dir = self.wiki / "design" / "creative-sources" / "abc"
         run_dir.mkdir(parents=True)
@@ -217,10 +190,12 @@ class StaticImageTests(unittest.TestCase):
         self.assertTrue(plan["changes"][0]["replacement_image"].endswith("outputs/a.png"))
         self.assertEqual(plan["blocked_candidates"][0]["asset_id"], "2")   # no placement to replace
         self.assertEqual(Path(plan["manifest"]), sources / "manifest.json")
-        output = StringIO()
-        with patch.object(variants, "_require_write_permission"), redirect_stdout(output):
-            variants.static_variants_apply(SimpleNamespace(creative=str(path), plan=None))
-        self.assertIn("cannot publish", output.getvalue())
+        self.assertEqual(len(plan["files"]), 2)    # the manifest and the image travel with the proposal
+        self.assertEqual(len(plan["changes"][0]["image_sha256"]), 64)
+        with patch.object(variants, "load_profile", return_value={"google_ads_customer_id": self.customer}), \
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()) as error, self.assertRaises(SystemExit):
+            variants.static_variants_propose(SimpleNamespace(creative=str(path)))
+        self.assertIn("resolve these Google Ads placements first", error.getvalue())
 
     def test_a_creative_not_made_from_this_accounts_images_cannot_be_published(self):
         path, _ = self._creative([{"file": "outputs/a.png", "derived_from": ["hero"], "status": "ready"}],

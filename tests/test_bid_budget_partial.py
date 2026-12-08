@@ -1,4 +1,4 @@
-"""Partial execution keeps exact proposals and never resends a successful field."""
+"""Bid and budget changes go live campaign by campaign: a held or failed campaign never blocks the others,\nand a retry never resends a field that is live."""
 import argparse
 import contextlib
 import csv
@@ -14,8 +14,11 @@ from unittest.mock import Mock, patch
 
 import yaml
 
-from packages.google_ads.tools.bid_budget import bid_budget_apply, bid_budget_validate
-from packages.google_ads.tools.bid_budget.guards import CampaignState, plan_hash
+from packages.google_ads.apply import bid_budget
+from packages.google_ads.apply.guards import CampaignState
+from packages.google_ads.tools.bid_budget import bid_budget_validate
+from packages.google_ads.tools.bid_budget.guards import plan_hash
+from tests.test_google_apply import Reports
 from tests import test_core
 
 
@@ -73,90 +76,76 @@ class PartialBidApplyTests(unittest.TestCase):
         self.assertIn(name, {'CampaignOperation', 'CampaignBudgetOperation'})
         return NS(update=NS(resource_name='', target_cpa=NS(target_cpa_micros=0), amount_micros=0), update_mask=Mock())
 
-    def apply(self):
-        output = io.StringIO()
-        with patch.dict(sys.modules, self.fixture()._modules(self.client)), \
-             patch.dict('os.environ', {'BOB_ACCOUNT_PERMISSION': 'read_write'}), \
-             patch('packages.google_ads.tools.bid_budget._require_write_permission'), \
-             patch('packages.google_ads.tools.bid_budget._runtime_write_config_path', return_value=self.root / 'credentials.yaml'), \
-             patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('packages.google_ads.tools.bid_budget.account_wiki_dir', return_value=self.wiki), \
-             patch('packages.google_ads.tools.bid_budget.guards.read_live_state', return_value=self.live), \
-             contextlib.redirect_stdout(output):
-            try:
-                bid_budget_apply(argparse.Namespace(plan=str(self.path), approval_hash=self.approved_hash))
-                code = 0
-            except SystemExit as error:
-                code = error.code
-        return code, yaml.safe_load(self.path.read_text()), output.getvalue()
+    def apply(self, plan=None):
+        report = Reports()
+        with patch.object(bid_budget, 'read_live_state', return_value=self.live):
+            receipts, complete, summary = bid_budget.apply(self.client, plan or self.plan,
+                                                           {'google_ads_customer_id': self.account}, report)
+        return receipts, complete, summary, report
 
     def test_live_hold_and_api_failure_do_not_block_other_campaigns_and_retry_preserves_success(self):
-        code, saved, output = self.apply()
-        self.assertEqual(code, 2)
-        results = {(r['campaign_id'], r['field']): r for r in saved['apply_results']}
+        receipts, complete, summary, _ = self.apply()
+        results = {(r['campaign_id'], r['field']): r for r in receipts}
         self.assertEqual(results['1', 'target_cpa']['status'], 'ok')
         self.assertEqual(results['1', 'daily_budget']['status'], 'ok')
         self.assertEqual(results['2', 'target_cpa']['status'], 'held')
         self.assertEqual(results['2', 'daily_budget']['status'], 'held')
         self.assertEqual(results['3', 'target_cpa']['status'], 'error')
-        self.assertIn('saved=100, proposed=110, live=200', output)
-        self.assertIn('bid rejected by Google Ads', output)
-        self.assertFalse(saved['applied'])
-        self.assertEqual(saved['changes'], self.plan['changes'])
-        self.assertEqual(plan_hash(saved), self.approved_hash)
-        review = self.path.with_suffix('.review.csv')
-        with review.open() as handle:
-            rows = list(csv.DictReader(handle))
-        self.assertEqual(len(rows), 3)
-        self.assertIn('held', rows[1]['status'])
-        self.assertIn('live=200', rows[1]['reason'])
-        self.assertIn('[[artifact:wiki/1234567890/T3.review.csv|', output)
+        self.assertIn('saved=100, proposed=110, live=200', results['2', 'target_cpa']['error'])
+        self.assertIn('bid rejected by Google Ads', summary)
+        self.assertFalse(complete)
         self.live['2'] = CampaignState('2', True, 100, 1000, None, None, None, '2')
         self.reject_third = False
-        code, retried, _ = self.apply()
-        self.assertEqual(code, 0)
-        self.assertTrue(retried['applied'])
+        retried, complete, _, _ = self.apply(dict(self.plan, apply_results=receipts))
+        self.assertTrue(complete)
         requested = [op.update.resource_name.rsplit('/', 1)[-1]
                      for op in self.bids.call_args.kwargs['request']['operations']]
         self.assertEqual(requested, ['2', '3'])
         requested_budgets = self.budgets.call_args.kwargs['request']['operations']
         self.assertEqual([op.update.resource_name.rsplit('/', 1)[-1] for op in requested_budgets], ['2'])
-        self.assertEqual({r['status'] for r in retried['apply_results']}, {'ok'})
+        self.assertEqual({r['status'] for r in retried}, {'ok'})
+        self.assertEqual(len(retried), 5)
 
     def test_all_campaigns_held_sends_no_mutation(self):
         self.live = {}
-        code, saved, _ = self.apply()
-        self.assertEqual(code, 2)
+        receipts, complete, _, _ = self.apply()
+        self.assertFalse(complete)
         self.bids.assert_not_called()
         self.budgets.assert_not_called()
-        self.assertFalse(saved['applied'])
-        self.assertEqual({r['status'] for r in saved['apply_results']}, {'held'})
+        self.assertEqual({r['status'] for r in receipts}, {'held'})
 
-    def test_unmapped_provider_failure_stops_budget_and_cannot_be_retried_blindly(self):
+    def test_unmapped_provider_failure_stops_budget_and_stays_pending(self):
         def ambiguous(request):
             response = self.response(request)
             response.partial_failure_error = NS(code=3, details=[])
             return response
         self.bids.side_effect = ambiguous
-        code, saved, output = self.apply()
-        self.assertEqual(code, 2)
-        self.assertIn('unknown', {r['status'] for r in saved['apply_results']})
-        self.assertIn('daily_budget: not sent;', output)
+        receipts, complete, _, report = self.apply()
+        self.assertFalse(complete)
+        statuses = {(r['campaign_id'], r['field']): r['status'] for r in receipts}
+        self.assertEqual(statuses['1', 'target_cpa'], 'pending')     # Bob records it as unknown: no blind retry
+        self.assertEqual(statuses['1', 'daily_budget'], 'not_sent')
+        self.assertIn('pending', {r['status'] for r in report.written[1]})   # reported before the request
         self.budgets.assert_not_called()
-        code, again, _ = self.apply()
-        self.assertEqual(code, 1)
-        self.assertEqual(again['apply_results'], saved['apply_results'])
-        self.assertEqual(self.bids.call_count, 1)
 
-    def test_changed_proposal_cannot_execute_with_earlier_approval(self):
-        self.plan['changes'][0]['proposed_target_cpa'] = 120
-        self.path.write_text(yaml.safe_dump(self.plan))
-        before = self.path.read_bytes()
-        code, _, _ = self.apply()
-        self.assertEqual(code, 1)
-        self.assertEqual(self.path.read_bytes(), before)
+    def test_a_timed_out_live_read_sends_nothing(self):
+        with patch.object(bid_budget, 'read_live_state', side_effect=TimeoutError('current settings timed out')), \
+                self.assertRaises(TimeoutError):
+            bid_budget.apply(self.client, self.plan, {'google_ads_customer_id': self.account}, Reports())
         self.bids.assert_not_called()
-        self.budgets.assert_not_called()
+
+    def test_a_lost_answer_leaves_the_request_pending_and_keeps_earlier_receipts(self):
+        report = Reports()
+        operation = NS(update=NS(resource_name='customers/123/campaigns/1'))
+        prior = [{'campaign_id': '2', 'field': 'target_cpa', 'status': 'ok'},
+                 {'campaign_id': '1', 'field': 'daily_budget', 'status': 'not_sent'}]
+
+        def lost(**kwargs):
+            self.assertEqual(report.written[-1][-1]['status'], 'pending')
+            raise TimeoutError('response unavailable')
+        results = bid_budget._mutate_checkpointed(lost, '123', [('Campaign', '1', 'target_cpa', 110, operation)],
+                                                  prior, report, self.client)
+        self.assertEqual([r['status'] for r in results], ['ok', 'not_sent', 'pending'])
 
     def test_offline_check_creates_review_without_changing_proposal_or_hash(self):
         before = self.path.read_bytes()
@@ -174,7 +163,6 @@ class PartialBidApplyTests(unittest.TestCase):
         from google.ads.googleads.client import GoogleAdsClient
         from google.auth.credentials import AnonymousCredentials
         from google.protobuf.any_pb2 import Any
-        from packages.google_ads.tools.bid_budget import _mutate_checkpointed
         client = GoogleAdsClient(credentials=AnonymousCredentials(), developer_token='test', version='v23', use_proto_plus=True)
         operations = []
         response = client.get_type('MutateCampaignsResponse')
@@ -190,6 +178,6 @@ class PartialBidApplyTests(unittest.TestCase):
         failure.errors.append(error)
         response.partial_failure_error.code = 3
         response.partial_failure_error.details.append(Any(value=type(failure).serialize(failure)))
-        results = _mutate_checkpointed(Mock(return_value=response), self.account, operations, [], {}, self.path, client)
+        results = bid_budget._mutate_checkpointed(Mock(return_value=response), self.account, operations, [], Reports(), client)
         self.assertEqual([r['status'] for r in results], ['ok', 'error'])
         self.assertEqual(results[1]['error'], 'Exact failed operation')

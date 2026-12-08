@@ -14,7 +14,7 @@ from packages.google_ads.ledger import POST_KINDS
 
 class ClassifyTests(unittest.TestCase):
     def test_type_comes_from_what_ran_not_from_wording(self):
-        self.assertEqual(ledger.classify({"bid-budget-apply", "bid-budget-validate"}, "Done.", POST_KINDS).kind, "receipt")
+        self.assertEqual(ledger.classify({"bob_make_live", "bid-budget-validate"}, "Done.", POST_KINDS).kind, "receipt")
         self.assertEqual(ledger.classify({"bid-budget-validate"}, "Applied!", POST_KINDS).kind, "proposal")
         self.assertEqual(ledger.classify({"decision review"}, "", POST_KINDS).kind, "review")
         finding = ledger.classify({"brief"}, "See [[artifact:wiki/1112223333/report.md|Report]]", POST_KINDS)
@@ -34,6 +34,10 @@ class Runner:
     async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
         self.calls.append(policy.environment)
         for command in self.commands:
+            if command.startswith("bob_"):   # one of Bob's tools
+                await emit({"type": "item.completed", "item": {"type": "mcp_tool_call", "tool": command,
+                                                             "status": "completed"}})
+                continue
             await emit({"type": "item.completed", "item": {"type": "command_execution", "command": f"./bob {command}",
                                                          "status": "completed", "exit_code": 0}})
         return session_id or "thread-1", self.answer
@@ -113,7 +117,7 @@ class ThreadAndLedgerGatewayTests(unittest.TestCase):
         cid = self.client.post("/api/threads/open", headers=ana).json()["id"]
         self.app.state.runner = Runner(["bid-budget-propose", "bid-budget-validate"], "Proposal ready for Demand.")
         self.send(ana, cid, "Propose budget changes")
-        self.app.state.runner = Runner(["bid-budget-apply"], "Applied 2 changes.")
+        self.app.state.runner = Runner(["bob_make_live"], "Applied 2 changes.")
         self.send(ana, cid, "Yes, apply exactly that")
         messages = self.client.get(f"/api/conversations/{cid}").json()["messages"]
         self.assertEqual([m["kind"] for m in messages], ["message", "proposal", "approval", "receipt"])

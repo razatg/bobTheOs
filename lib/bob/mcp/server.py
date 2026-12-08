@@ -303,59 +303,6 @@ def bob_make_live(plugin: str, command: str, plan: str, approval_hash: str, reso
         raise ToolError(f"nothing was sent: {exc}") from None
 
 
-def apply_commands() -> dict[str, dict[str, list[str]]]:
-    """Each built-in plugin's apply commands that run as `./bob` (named `*-apply` in its package.yaml), as the
-    ./bob words they run: {"google-ads": {"creative-copy-apply": ["creative-copy-apply"]}}. A plugin whose
-    commands run in its own sandbox (`python ...`, e.g. Meta Ads) reaches the internet through bob_plugin_run."""
-    import shlex
-    from pathlib import Path
-
-    import yaml
-
-    found: dict[str, dict[str, list[str]]] = {}
-    for path in sorted((Path(__file__).resolve().parents[3] / "packages").glob("*/package.yaml")):
-        manifest = yaml.safe_load(path.read_text()) or {}
-        commands = {name: words[1:] for name, template in (manifest.get("commands") or {}).items()
-                    if name.endswith("-apply") and (words := shlex.split(str(template)))[:1] == ["bob"]}
-        if commands:
-            found[str(manifest.get("name") or path.parent.name)] = commands
-    return found
-
-
-@server.tool(name="bob_apply", structured_output=True)
-def bob_apply(plugin: str, command: str, user_approved: bool = False) -> dict[str, object]:
-    """Make an approved change live on an ad platform: always use this, never ./bob in the shell, which has no
-    internet. command: the apply command and its options as the plugin's docs give them, e.g.
-    `creative-copy-apply --plan wiki/<id>/action-items/x.yaml`. user_approved: true only when the user's own
-    message approved the exact changes you showed them; it answers the command's approval prompt. The command
-    itself checks the approved plan and the user's permission on the account."""
-    import os
-    import shlex
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    words = shlex.split(command or "")
-    commands = apply_commands().get(plugin or "", {})
-    if not words or words[0] not in commands:
-        known = ", ".join(f"{name}: {', '.join(cmds)}" for name, cmds in apply_commands().items()) or "none"
-        raise ToolError(f"not an apply command of {plugin or 'that plugin'}; apply commands are {known}")
-    if not user_approved:
-        raise ToolError("show the user the exact changes and wait for their approval, then call again with "
-                        "user_approved true")
-    exploration = os.environ.get("BOB_EXPLORATION_DIR", "")
-    workspace = Path(exploration).parent if exploration else Path.cwd()
-    root = Path(__file__).resolve().parents[3]
-    try:
-        done = subprocess.run([sys.executable, str(root / "lib" / "datapull.py"), *commands[words[0]], *words[1:]],
-                              cwd=workspace, input="y\n", capture_output=True, text=True, timeout=1800)
-    except subprocess.TimeoutExpired:
-        raise ToolError("the apply command did not finish within 30 minutes") from None
-    if done.returncode:
-        raise ToolError(f"the apply command failed (exit {done.returncode}):\n{(done.stderr or done.stdout)[-6000:]}")
-    return {"exit_code": 0, "output": done.stdout[-20000:], "error": done.stderr[-4000:]}
-
-
 @server.tool(name="bob_plugin_submit", structured_output=True)
 def bob_plugin_submit(folder: str, source: str = "", review: str = "") -> dict[str, object]:
     """Submit a plugin folder in the workspace (Plugin Builder). Bob checks it, installs its libraries, runs

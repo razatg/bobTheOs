@@ -80,7 +80,7 @@ class EvidenceFlowTests(unittest.TestCase):
                 input_paths=None, from_date='2026-11-19', to='2026-11-19'), {})
         self.assertIn('2026-11-19', next((self.root/'context').glob('*.csv')).read_text())
 
-    def test_generated_copy_accepts_agent_subset_and_complete_rows_through_mock_apply(self):
+    def test_generated_copy_accepts_agent_subset_and_complete_rows_through_apply(self):
         import argparse
         import contextlib
         import io
@@ -125,13 +125,13 @@ class EvidenceFlowTests(unittest.TestCase):
             self.assertEqual(saved['changes'][0]['suggested_text'], 'New copy 7')
             self.assertEqual(original.read_bytes(), original_bytes)
         saved['decision_id'] = self.record()['decision_id']
-        adapter = TestCreativeCopyApply()
-        self.addCleanup(adapter.doCleanups)
-        live = [adapter._row(100+i, 200+i, [f'Old copy {i}'], ['Existing description.']) for i in range(1, 34)]
-        with patch('packages.google_ads.tools.creative_copy.apply.STATE_ROOT', self.root):
-            applied_path, _, client, error = adapter._run(saved, [], live)
-        self.assertIsNone(error)
-        self.assertTrue(yaml.safe_load(applied_path.read_text())['applied'])
+        from packages.google_ads.apply.creative_copy import apply
+        from tests.test_google_apply import Reports
+        live = [TestCreativeCopyApply._row(100+i, 200+i, [f'Old copy {i}'], ['Existing description.']) for i in range(1, 34)]
+        client = TestCreativeCopyApply.FakeClient(live)
+        receipts, complete, _ = apply(client, saved, profile, Reports())
+        self.assertTrue(complete)
+        self.assertEqual({r['status'] for r in receipts}, {'replaced'})
         requests = client.google_ads_service.mutate_calls
         self.assertEqual(len(requests), 2)
         self.assertEqual(len(requests[-1].mutate_operations), 26)
@@ -181,7 +181,6 @@ class EvidenceFlowTests(unittest.TestCase):
         path.write_text(yaml.safe_dump(plan))
         output = io.StringIO()
         with patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('packages.google_ads.tools.bid_budget._runtime_write_config_path', side_effect=AssertionError('must stay offline')), \
              contextlib.redirect_stdout(output):
             bid_budget_validate(argparse.Namespace(plan=str(path)))
         result = json.loads(output.getvalue())
@@ -198,31 +197,6 @@ class EvidenceFlowTests(unittest.TestCase):
         self.assertNotIn('metrics.', query)
         self.assertNotIn('change_event', query)
         self.assertNotIn('segments.date', query)
-
-    def test_approved_bid_apply_stops_before_mutation_when_current_settings_time_out(self):
-        import argparse
-        import contextlib
-        import io
-        import sys
-        import yaml
-        from unittest.mock import Mock, patch
-        from packages.google_ads.tools.bid_budget import bid_budget_apply
-        from tests.test_core import TestCreativeCopyApply
-        plan = {'customer_id': self.account, 'changes': [{'campaign_id': '1', 'action': 'increase_bid',
-                                                        'proposed_target_cpa': 110}], 'applied': False}
-        path = self.root / 'approved.yaml'
-        path.write_text(yaml.safe_dump(plan))
-        before = path.read_bytes()
-        client = Mock()
-        with patch.dict(sys.modules, TestCreativeCopyApply()._modules(client)), \
-             patch('packages.google_ads.tools.bid_budget._require_write_permission'), \
-             patch('packages.google_ads.tools.bid_budget._runtime_write_config_path', return_value=self.root/'credentials.yaml'), \
-             patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('packages.google_ads.tools.bid_budget.guards.read_live_state', side_effect=TimeoutError('current settings timed out')), \
-             contextlib.redirect_stdout(io.StringIO()), self.assertRaises(TimeoutError):
-            bid_budget_apply(argparse.Namespace(plan=str(path), approval_hash=plan_hash(plan)))
-        client.get_service.assert_not_called()
-        self.assertEqual(path.read_bytes(), before)
 
     def test_copy_save_returns_row_errors_then_accepts_corrected_draft(self):
         import argparse
@@ -401,7 +375,6 @@ class EvidenceFlowTests(unittest.TestCase):
         args = build_parser().parse_args(['bid-budget-validate', '--plan', str(self.root / found[0]['path'])])
         output = io.StringIO()
         with patch('packages.google_ads.tools.bid_budget.load_profile', return_value={'google_ads_customer_id': self.account}), \
-             patch('packages.google_ads.tools.bid_budget._runtime_write_config_path', side_effect=AssertionError('must stay offline')), \
              contextlib.redirect_stdout(output):
             args.func(args)
         self.assertEqual(json.loads(output.getvalue())['plan_hash'], expected)
@@ -477,24 +450,6 @@ class FinalPlanTests(unittest.TestCase):
         rows = normalize_source_rows(DATASETS['bid_budget_inputs'], [
             {'customer_id': '123', 'campaign_id': '1', 'daily_budget': '0', 'budget_utilization_pct': 'NA'}], '123')
         self.assertIsNone(rows[0]['budget_utilization_pct'])
-    def test_mutation_checkpoint_preserves_success_and_marks_ambiguous_request(self):
-        from types import SimpleNamespace
-        import yaml
-        from packages.google_ads.tools.bid_budget import _mutate_checkpointed
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory)/'plan.yaml'
-            operation = SimpleNamespace(update=SimpleNamespace(resource_name='customers/123/campaigns/1'))
-            operations = [('Campaign', '1', 'target_cpa', 110, operation)]
-            prior = [{'campaign_id': '2', 'field': 'target_cpa', 'status': 'ok'},
-                     {'campaign_id': '1', 'field': 'daily_budget', 'status': 'not_sent'}]
-            def timeout(**kwargs):
-                saved = yaml.safe_load(path.read_text())
-                self.assertEqual(saved['apply_results'][-1]['status'], 'unknown')
-                raise TimeoutError('response unavailable')
-            results = _mutate_checkpointed(timeout, '123', operations, prior, {}, path)
-            self.assertEqual([receipt['status'] for receipt in results], ['ok', 'not_sent', 'unknown'])
-            self.assertEqual(yaml.safe_load(path.read_text())['apply_results'], results)
-
     def setUp(self):
         self.profile = {'google_ads_customer_id': '123', 'cac_ceiling': 200,
                         'bid_budget_change_pct': 10, 'bid_budget_cooldown_days': 14}

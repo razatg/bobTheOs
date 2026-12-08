@@ -31,7 +31,7 @@ Record consequential recommendations, immutable evidence and a prediction with `
 
 Use `./bob bid-budget-propose --plan <baseline> --changes-json '<final actions>' --output <account plan>` to save a different final choice without editing protected mutation files. This does not approve or apply it. Record the prediction, then `./bob decision link <id> --plan <final plan>`, then validate offline. Link the returned readable review artifact and request approval of the exact displayed changes. Keep the hash internal; never ask the user to copy, understand or approve a hash. An offline draft check is not live verification.
 
-At apply, eligible campaigns proceed while campaigns rejected by live checks are held with reasons. Use the saved per-field receipts to report applied, held, failed and unknown outcomes, and link the refreshed review artifact. Include saved/proposed/live values when available. Do not describe unaffected campaigns as stale or require a rebuild to report partial results. Preserve successes on retry. A missing account-wide live read or an unknown mutation outcome still requires reconciliation before proceeding; never infer that a timed-out mutation failed.
+At apply, eligible campaigns proceed while campaigns rejected by live checks are held with reasons. Use the per-field receipts `bob_make_live` returns to report applied, held, failed and unknown outcomes. Include saved/proposed/live values when available. Do not describe unaffected campaigns as stale or require a rebuild to report partial results. Preserve successes on retry. A missing account-wide live read or an unknown mutation outcome still requires reconciliation before proceeding; never infer that a timed-out mutation failed.
 
 ## Operating Rules
 
@@ -43,7 +43,7 @@ At apply, eligible campaigns proceed while campaigns rejected by live checks are
 - Treat exclusions on the selected account's About page (Account Info) as authoritative scope for the current request. They are not
   a setup blocker and must never trigger a generic failsafe or be replaced by old backlog context.
 - **Check before fetching.** Use `./bob data-manifest` for the selected account and each exact date window. Do not inspect raw directories to infer coverage. If the raw windows are complete but the processed trend is wrong or stale, rebuild it without refetching.
-- Give the customer a concise mutation summary before applying. Never call `bid-budget-apply` without explicit user approval ("make it live", "apply it", "go ahead").
+- Give the customer a concise mutation summary before applying. Never call `bob_make_live` without explicit user approval ("make it live", "apply it", "go ahead").
 - Do not re-apply a plan that has `applied: true` — the tool will error, but surface this clearly to the user first.
 - Read Goals and account settings from the selected-account brief. Legacy CAC/change/cooldown fields are derived compatibility aliases; Goals is authoritative. The conservative recommender remains a reference; use a final proposal when judgement supports a departure.
 - For retrospective questions, require an applied YAML plan path. If not provided, ask the user which plan to evaluate.
@@ -55,7 +55,7 @@ At apply, eligible campaigns proceed while campaigns rejected by live checks are
 
 - "What should I do with bids/budgets this week?" → `references/algorithm.md` + run `bid-budget-recommend`
 - "Show me the recommendation plan" → `references/mutation-plan.md`
-- "Apply the changes / make it live" → `references/mutation-plan.md` → `bid-budget-apply` → **update wiki Index**
+- "Apply the changes / make it live" → `references/mutation-plan.md` → `bob_make_live` (`bid-budget-apply`) → **update wiki Index**
 - "Are the changes working?" / "How did the bid changes do?" → `references/retrospective.md`
 
 ## Standard Answer Shape
@@ -69,11 +69,11 @@ At apply, eligible campaigns proceed while campaigns rejected by live checks are
 
 The brief prepares available evidence and reports gaps. If the full baseline is needed, use current `bid-budget-recommend --help` and its exact-window prerequisites; use `data-manifest` before fetching. Do not run write-credential setup as a prerequisite for read-only investigation. Hosted authorization is managed by the gateway.
 
-Save the final choice with the registered proposal command, record and link its prediction, then get the draft hash offline for approval. The apply command reads current settings and requires the exact approved hash. A baseline hold does not prevent further investigation.
+Save the final choice with the registered proposal command, record and link its prediction, then get the draft hash offline for approval. Making it live (`bob_make_live`) reads current settings and requires the exact approved hash. A baseline hold does not prevent further investigation.
 
 ## Post-Apply Wiki Update
 
-After `bid-budget-apply` completes (whether fully applied or partially applied), immediately update `wiki/{customer_id_no_hyphens}/Index.md` **without asking**:
+After `bob_make_live` returns (whether fully applied or partially applied), immediately update `wiki/{customer_id_no_hyphens}/Index.md` **without asking**:
 
 - Find the existing line for this plan under `## Action Items`. Link its customer-facing CSV when one exists; otherwise keep the entry as plain text rather than linking the internal YAML.
 - Append the apply result inline, e.g.:

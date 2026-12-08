@@ -48,15 +48,16 @@ plugin's own skill for its brief format). Its outputs are review-only.
 Only after an explicit chat instruction such as "make all live" or "make <name> live":
 
 ```bash
-./bob static-variants-apply --creative wiki/<page>.files/creative.json --dry-run
+./bob static-variants-propose --creative wiki/<page>.files/creative.json
 ```
 
-Then publish with the `bob_apply` tool (plugin `google-ads`, never in the shell), `user_approved` true:
-`static-variants-apply --creative wiki/<page>.files/creative.json`
+It prints the replacements and the proposal's `plan_hash`. Show the user the replacements; once they
+approve them, publish with `bob_make_live`: plugin `google-ads`, command `static-variants-apply`, plan =
+the printed proposal, approval_hash = its `plan_hash`.
 
 "Make all live" means every `ready` output of the latest creative presented for this account; a named
-instruction applies only that output. The command builds the plan from the creative's outputs and this
-account's own placement record, shows the changes, checks the user's write permission and size limits,
-and asks for final approval. If it reports placements that cannot be resolved, stop and tell the user
+instruction applies only that output. The propose command builds the plan from the creative's outputs and
+this account's own placement record and checks sizes and placements offline; Bob checks the user's write
+permission when making it live, and the approval covers the exact image files. If it reports placements that cannot be resolved, stop and tell the user
 which images they are. A creative made from images that did not come from this account cannot be
 published here. Generation, viewing and editing guidance are never publishing approval.

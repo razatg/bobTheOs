@@ -54,16 +54,12 @@ See `references/creative-copy-suggest.md` for the full workflow.
 
 Then follow the `bob-static-images` skill: hand the printed image set to a creative plugin for review-only edits. Generation must not upload or replace Google Ads assets.
 
-After the user explicitly approves a preview to make live, call the `bob_apply` tool (plugin `google-ads`, never the shell) with `user_approved` true and:
-`static-variants-apply --creative wiki/<creative page>.files/creative.json`
+To make an approved preview live, follow `bob-static-images`: `static-variants-propose --creative
+wiki/<creative page>.files/creative.json`, then `bob_make_live` (`static-variants-apply`).
 
-**Step 5 (after agent fills suggestions and user approves) — Apply text changes only:**
-Call the `bob_apply` tool (plugin `google-ads`, never the shell) with `user_approved` true and:
-```
-creative-copy-apply --plan wiki/action-items/creative-copy-YYYY-MM-DD.yaml --suggestions '[{"id":1,"text":"..."},...]'
-```
-
-Never call it without the user's explicit approval of the changes shown in chat.
+**Step 5 (after agent fills suggestions) — text changes:** save them with `creative-copy-propose`, show
+the changes, and after the user's explicit approval call `bob_make_live` (`creative-copy-apply`) with the
+saved proposal and its `plan_hash` (see `bob-creative-copy`).
 
 ## What `slice-creatives` Does
 
@@ -86,9 +82,9 @@ Then show the low-action table from the CLI output.
 ## Suggested Actions
 
 - **pause**: low-action text asset — stop serving, review copy
-- **replace text**: LOW-action text asset — use `suggest-creative-copy`, then `creative-copy-apply` only after explicit user approval
+- **replace text**: LOW-action text asset — use `suggest-creative-copy` and `creative-copy-propose`, then `bob_make_live` only after explicit user approval
 - **replace static image preview**: LOW `IMAGE` asset — use `suggest-static-variants`, then the `bob-static-images` handover to a creative plugin
-- **apply approved static image**: approved generated `IMAGE` replacement — use `static-variants-apply`, which asks for final approval before upload/mutation
+- **apply approved static image**: approved generated `IMAGE` replacement — use `static-variants-propose`, then `bob_make_live` (`static-variants-apply`) after explicit approval
 - **review media**: LOW `YOUTUBE_VIDEO` or `MEDIA_BUNDLE` asset — review for refresh; no automated generation path yet
 - **observe**: low-watch — monitor for one more week before acting
 

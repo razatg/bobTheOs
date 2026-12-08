@@ -7,6 +7,9 @@ use_when: >-
   low-performing text and static assets.
 writes: bid-budget, creative-copy, static-banners
 connection: google-ads-oauth
+sign_in: per-user          # each user's own Google sign-in; only apply runs get it (kernel.runtime.handover)
+network: [googleads.googleapis.com, oauth2.googleapis.com]   # apply runs only; the rest runs as ./bob
+timeout: 900
 python: [garf-executors, garf-google-ads, google-ads]
 proposals: [bid-budget, creative-copy, static-banners]
 produces: [analysis, proposal, review, creative, report]
@@ -26,13 +29,14 @@ commands:
   bid-budget-recommend: bob bid-budget-recommend
   bid-budget-propose: bob bid-budget-propose
   bid-budget-validate: bob bid-budget-validate
-  bid-budget-apply: bob bid-budget-apply
+  bid-budget-apply: python -m apply bid-budget         # made live by bob_make_live
   bid-budget-retrospective: bob bid-budget-retrospective
   suggest-creative-copy: bob suggest-creative-copy
   creative-copy-propose: bob creative-copy-propose
-  creative-copy-apply: bob creative-copy-apply
+  creative-copy-apply: python -m apply creative-copy
   suggest-static-banners: bob suggest-static-banners
   suggest-static-variants: bob suggest-static-variants
-  static-variants-apply: bob static-variants-apply
+  static-variants-propose: bob static-variants-propose
+  static-variants-apply: python -m apply static-variants
   list-accounts: bob list-accounts
   setup-write-credentials: bob setup-write-credentials

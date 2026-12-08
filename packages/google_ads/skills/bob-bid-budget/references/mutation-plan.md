@@ -5,7 +5,7 @@
 1. Recover a matching saved proposal first. Run `bid-budget-recommend` only for a new or explicitly rebuilt proposal.
 2. Show the returned readable review artifact to the user; keep the YAML and approval hash internal.
 3. Record/link the decision, get the saved draft's hash with `bid-budget-validate` (offline), and obtain approval for that exact proposal.
-4. Only after explicit approval ("make it live", "apply it", "go ahead") — run `bid-budget-apply`. It reads current campaign settings before executing. Campaigns failing live checks are held while eligible campaigns proceed. Report each outcome and reason from receipts and link the refreshed review CSV. If the entire live read times out, no mutation is sent; report the execution blocker without withdrawing the earlier recommendation. Never retry unknown mutation outcomes without reconciliation.
+4. Only after explicit approval ("make it live", "apply it", "go ahead") — call `bob_make_live` (Step 3). It reads current campaign settings before executing. Campaigns failing live checks are held while eligible campaigns proceed. Report each outcome and reason from receipts and link the refreshed review CSV. If the entire live read times out, no mutation is sent; report the execution blocker without withdrawing the earlier recommendation. Never retry unknown mutation outcomes without reconciliation.
 
 ## Step 1 — Generate Plan
 
@@ -36,22 +36,22 @@ State the holds and skips with reasons. Bob should call out the 1-2 campaigns th
 
 ## Step 3 — Apply (Only After Explicit Approval)
 
-```bash
-bid-budget-apply --approval-hash APPROVED_HASH --plan wiki/{customer_id}/action-items/bid-budget-YYYY-MM-DD.yaml
-```
+Call the `bob_make_live` tool: plugin `google-ads`, command `bid-budget-apply`,
+plan `wiki/{customer_id}/action-items/bid-budget-YYYY-MM-DD.yaml`, approval_hash = the hash
+`bid-budget-validate` printed for it.
 
-The command:
-- Verifies `applied: false` (errors if already applied)
-- Calls `CampaignService.mutate_campaigns()` for Target CPA changes
-- Calls `CampaignBudgetService.mutate_campaign_budgets()` for budget changes
-- Updates YAML in-place: `applied: true`, `applied_at`, `applied_by: "bid-budget-apply"`
-- Prints per-campaign success/failure
+Bob:
+- Refuses a plan that is already live, changed since approval, or has an unknown outcome
+- Checks the user's READ & WRITE permission on the account now
+- Runs the apply with the user's own Google sign-in: target CPA changes, then budget changes
+- Writes the receipts into the plan: `applied`, `applied_at`, `applied_by: "bid-budget-apply"`, `apply_results`
+- Returns each campaign field's receipt and a summary table
 
-`applied` becomes true only when every requested field succeeds. Partial executions retain applied, held, failed and unknown receipts and refresh the readable `.review.csv`. Retry unfinished fields from the existing plan; successful fields are never resent. Changed proposal values require approval again. Do not expose hashes or internal YAML links to the user.
+`applied` becomes true only when every requested field succeeds. Partial executions keep applied, held, failed and unknown receipts in the plan. Retry unfinished fields from the existing plan; successful fields are never resent. Changed proposal values require approval again. Do not expose hashes or internal YAML links to the user.
 
 ## Safety Gates
 
-- Bob must show the plan table before any `bid-budget-apply` call — no silent applies.
+- Bob must show the plan table before any `bob_make_live` call — no silent applies.
 - If the user says "undo" or "revert" after applying, Bob cannot reverse via API. Tell the user to log into Google Ads directly.
 - If the YAML cannot be recovered through selected-account search or an existing artifact link, explain the missing evidence and ask for the plan or offer a rebuild for review. Never assume a missing hash means a missing plan.
 

@@ -68,17 +68,19 @@ class LiveGrantTests(unittest.TestCase):
         return mock.patch.dict(os.environ, env, clear=False)
 
     def test_apply_is_refused_when_the_grant_was_lowered_after_the_job_started(self):
+        from kernel.runtime.make_live import MakeLiveError, check_permission
         with self.hosted():
-            tools._require_write_permission()
+            check_permission(dict(os.environ), "google-ads", "1234567890")
             self.sql("UPDATE resource_grants SET permission='read'")
-            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                tools._require_write_permission()
+            with self.assertRaises(MakeLiveError):
+                check_permission(dict(os.environ), "google-ads", "1234567890")
 
     def test_apply_on_another_account_checks_that_account(self):
+        from kernel.runtime.make_live import MakeLiveError, check_permission
         self.sql("INSERT INTO resources (id,client_instance_id,package_name,name,external_id,is_active,created_by,"
                  "created_at) VALUES ('other','c1','google-ads','Other','5555555555',1,'test','now')")
-        with self.hosted(), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            tools._require_write_permission("5555555555")
+        with self.hosted(), self.assertRaises(MakeLiveError):
+            check_permission(dict(os.environ), "google-ads", "5555555555")
 
 
 class NoCredentialCopiesTests(unittest.TestCase):

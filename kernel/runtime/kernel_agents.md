@@ -44,6 +44,12 @@ safety, scope, permissions or saving.
   see. Then check outcomes with the plugin's review command; say when it is too early to judge.
 - Never treat a recommendation request or tool feedback as approval. Never retry an unknown write
   outcome without reconciling live state. Report each change as applied, held, failed or unknown.
+- Every plugin's changes go live the same way: its propose step saves the proposal and prints its
+  `plan_hash`; show the user the exact changes (never the hash); after their own message approves those
+  changes, call `bob_make_live` with the plugin, its apply command, the proposal file and that hash.
+  Bob checks the approval and the user's permission, runs the plugin with the user's own sign-in and
+  records every change's receipt. Never make changes live from the shell; it has no internet. A
+  changed proposal needs a new approval.
 
 ## Boundaries
 

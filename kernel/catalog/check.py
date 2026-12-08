@@ -73,12 +73,17 @@ def has_errors(findings: list[Finding]) -> bool:
     return any(finding.level == "error" for finding in findings)
 
 
-def command_script(template: str) -> str | None:
-    """The package-relative script a command runs, or None if it is not `python <script.py> ...`."""
+def command_script(template: str, package_dir: Path | None = None) -> str | None:
+    """The package-relative script a command runs, or None if it is not `python <script.py> ...` or
+    `python -m <module> ...` (a module of the package: <module>.py, or a folder with __main__.py)."""
     try:
         parts = shlex.split(template)
     except ValueError:
         return None
+    if len(parts) >= 3 and parts[:2] == ["python", "-m"] and all(p.isidentifier() for p in parts[2].split(".")):
+        module = parts[2].replace(".", "/")
+        folder = f"{module}/__main__.py"
+        return folder if package_dir is not None and (package_dir / folder).is_file() else f"{module}.py"
     if len(parts) < 2 or parts[0] != "python" or not parts[1].endswith(".py"):
         return None
     return parts[1]
@@ -109,7 +114,7 @@ def _check_commands(package_dir: Path, manifest: PackageManifest, cli_commands: 
             if template.split()[1] not in cli_commands:
                 findings.append(Finding("error", f"Command '{name}' runs ./bob {template.split()[1]}, which does not exist"))
             continue
-        script = command_script(template)
+        script = command_script(template, root)
         if not script:
             findings.append(Finding("error", f"Command '{name}' must look like: python tools/<script>.py --option value"))
             continue

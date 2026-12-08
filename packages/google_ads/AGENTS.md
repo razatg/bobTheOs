@@ -36,24 +36,25 @@ bounded actions; you investigate and exercise judgement.
   recommendations too. Link plans to the decision with `decision_id`.
 - Goals (acquisition cost, usual adjustment size, waiting periods) are guidance, not vetoes. Explain
   departures with evidence and a review window.
-- `bid-budget-validate` checks the saved draft and returns its hash offline. Apply only the exact
-  approved plan with that hash; apply rereads current settings itself and checks the user's permission
-  on that account. Keep hashes internal; ask users to approve the displayed changes.
+- `bid-budget-validate` checks the saved draft and returns its hash offline. Make live only the exact
+  approved plan with that hash; the apply run rereads current settings itself. Keep hashes internal;
+  ask users to approve the displayed changes.
 - Review predictions with `./bob decision review` after the observation window and conversion
   maturity: supported, contradicted or inconclusive.
 
 ## Making changes live
 
-- Every apply command (`creative-copy-apply`, `bid-budget-apply`, `static-variants-apply`) runs through the
-  `bob_apply` tool (plugin `google-ads`, the command and its options as written below), never `./bob` in the
-  shell: the shell has no internet. Set `user_approved` only when the user's own message approved the exact
-  changes shown. Proposing, validating and `--dry-run` stay in the shell.
+- Proposing stays in the shell and prints the proposal's `plan_hash`: `bid-budget-propose` and
+  `bid-budget-validate`, `creative-copy-propose`, `static-variants-propose --creative`.
+- After the user approves the exact changes shown, call `bob_make_live` (plugin `google-ads`) with the
+  apply command `bid-budget-apply`, `creative-copy-apply` or `static-variants-apply`, the proposal file and
+  its hash. It runs with the user's own Google sign-in; report its receipts: live, held, failed, unknown.
 
 ## Creative work
 
 - Google Ads chooses static images (`bob-static-images`) and publishes approved ones; making images
   and videos is a creative plugin's job. Hand it the image set `suggest-static-variants` prints, and
-  publish only from the `creative.json` it returns, with `static-variants-apply --creative`.
+  publish only from the `creative.json` it returns, with `static-variants-propose --creative`.
   Generation never grants permission to publish.
 
 ## Hosted setup and output

@@ -331,7 +331,7 @@ from kernel.memory.wiki import ABOUT as WIKI_ABOUT, INDEX as WIKI_INDEX, KERNEL_
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
 from packages.google_ads.ledger import POST_KINDS as GOOGLE_POST_KINDS
-from kernel.runtime.handover import ENV_CONNECTIONS
+from kernel.runtime.handover import ENV_CONNECTIONS, ENV_SIGN_INS
 from kernel.runtime.workspace import prepare_workspace
 from packages.google_ads import web as google_ads
 app.include_router(google_ads.router)
@@ -535,6 +535,34 @@ def write_connections_file(store, client_instance_id, scope, secret_dir: Path):
     try: path.chmod(0o600)
     except OSError: pass
     return str(path)
+
+def write_sign_ins_file(store, user_id, client_instance_id, scope, secret_dir: Path) -> dict:
+    """This user's own sign-ins for the plugins in scope that sign each user in (today Google Ads), in the
+    job's secret folder, as the job's environment entry; the handover gives each apply run only its own
+    plugin's (kernel.runtime.handover)."""
+    found={}
+    if scope.has_google:
+        values=google_ads.sign_in_values(store,app.state.secrets,user_id,client_instance_id)
+        if values:
+            found[package_chat.GOOGLE]=values
+    if not found:
+        return {}
+    path=secret_dir / 'sign-ins.json'
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_text(json.dumps(found))
+    try: path.chmod(0o600)
+    except OSError: pass
+    return {ENV_SIGN_INS: str(path)}
+
+def add_google_apply_settings(store, user_id, client_instance_id, scope):
+    """Google Ads apply runs check changes against each account's settings and goals, handed to them as the
+    resource's settings."""
+    entry=scope.uploaded.get(package_chat.GOOGLE)
+    if not entry:
+        return
+    settings=google_ads.account_settings(store,user_id,client_instance_id)
+    for info in entry.get('resource_info',{}).values():
+        info['settings']=settings.get(str(info.get('external_id') or '').replace('-',''),{})
 
 def migrate_creative_configs(store):
     """The client's Gemini key, once in its own table, is the Creative Studio plugin's connection."""
@@ -1691,6 +1719,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
                 runtime_config=google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,scope.google_account_id,secret_dir=job_secret_dir) if google_job else None
                 plugin_secrets=write_connections_file(s,row['client_instance_id'],scope,job_secret_dir)
+                sign_ins=write_sign_ins_file(s,row['user_id'],row['client_instance_id'],scope,job_secret_dir)
+                add_google_apply_settings(s,row['user_id'],row['client_instance_id'],scope)
                 google_connected = google_ads.connected(s,row['user_id'],row['client_instance_id'])
                 environment = {
                     'BOB_STATE_ROOT': str(state_root),
@@ -1706,6 +1736,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     environment['BOB_GOOGLE_ADS_RUNTIME_CONFIG'] = runtime_config
                 if plugin_secrets:
                     environment[ENV_CONNECTIONS] = plugin_secrets
+                environment.update(sign_ins)
                 environment['BOB_ACCOUNT_PERMISSION'] = scope.permission
                 environment.update(package_chat.scope_environment(scope, state_root))
                 selected_account=google_ads.account(s,row['client_instance_id'],scope.google_account_id) if scope.google_account_id else None

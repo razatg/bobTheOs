@@ -300,19 +300,11 @@ def write_runtime_config(store, vault, user_id: str, client_instance_id: str, st
     path = folder / f"google-ads-{user_id}.yaml"
     remove_conversation_credentials(state_root)
     write_runtime_accounts(store, user_id, client_instance_id, state_root, path, resource_id)
-    saved = conn.package_settings(store, PACKAGE)
-    row = store.one("SELECT refresh_token_ref FROM google_ads_connections WHERE user_id=? AND client_instance_id=? "
-                    "AND status='connected'", (user_id, client_instance_id))
-    if not app_settings(store)["configured"] or not row:
+    values = sign_in_values(store, vault, user_id, client_instance_id)
+    if not values:
         path.unlink(missing_ok=True)
         return None
-    lines = [f"developer_token: {json.dumps(vault.get(saved.secrets['developer_token']))}",
-             f"client_id: {json.dumps(saved.settings['oauth_client_id'])}",
-             f"client_secret: {json.dumps(vault.get(saved.secrets['oauth_client_secret']))}",
-             f"refresh_token: {json.dumps(vault.get(row['refresh_token_ref']))}", "use_proto_plus: true"]
-    mcc = manager_account(store, client_instance_id)["mcc_id"]
-    if mcc:
-        lines.append(f"login_customer_id: {json.dumps(mcc)}")
+    lines = [f"{key}: {json.dumps(value)}" for key, value in values.items()] + ["use_proto_plus: true"]
     folder.mkdir(parents=True, exist_ok=True)
     try:
         folder.chmod(0o700)
@@ -320,6 +312,32 @@ def write_runtime_config(store, vault, user_id: str, client_instance_id: str, st
         pass
     _private_write(path, "\n".join(lines) + "\n")
     return str(path)
+
+
+def sign_in_values(store, vault, user_id: str, client_instance_id: str) -> dict[str, str] | None:
+    """This user's Google Ads sign-in for this client (the API app, their refresh token, the manager account),
+    or None when they have not connected. Bob's plugin handover gives it to Google Ads apply runs only."""
+    saved = conn.package_settings(store, PACKAGE)
+    row = store.one("SELECT refresh_token_ref FROM google_ads_connections WHERE user_id=? AND client_instance_id=? "
+                    "AND status='connected'", (user_id, client_instance_id))
+    if not app_settings(store)["configured"] or not row:
+        return None
+    values = {"developer_token": vault.get(saved.secrets["developer_token"]),
+              "client_id": saved.settings["oauth_client_id"],
+              "client_secret": vault.get(saved.secrets["oauth_client_secret"]),
+              "refresh_token": vault.get(row["refresh_token_ref"])}
+    mcc = manager_account(store, client_instance_id)["mcc_id"]
+    if mcc:
+        values["login_customer_id"] = mcc
+    return values
+
+
+def account_settings(store, user_id: str, client_instance_id: str) -> dict[str, dict]:
+    """Each account the user may open, by customer id: the settings and goals its apply checks read."""
+    user = store.one("SELECT id, role FROM users WHERE id=?", (user_id,))
+    accounts = permitted_accounts(store, user, client_instance_id) if user else []
+    return {str(item["customer_id"]).replace("-", ""): {**{key: item[key] for key in SETTING_DEFAULTS},
+                                                         "goals": item["goals"]} for item in accounts}
 
 
 def remove_conversation_credentials(state_root: Path) -> list[Path]:

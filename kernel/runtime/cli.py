@@ -2,7 +2,8 @@
 `./bob ledger`.
 
 The conversation's uploaded packages and their resources are listed in the JSON file named by
-BOB_PACKAGES_FILE (written by the gateway for each turn):
+BOB_PACKAGES_FILE (written by the gateway for each turn; an `engineered` one, which runs as Bob's own commands,
+is there only for kernel.runtime.make_live):
     {"irf": {"home": ".../packages/<id>", "python": "...", "resources": {"IRF India": ".../resources/<c>/<r>"}}}
 """
 
@@ -72,6 +73,9 @@ def run_package_command(args: argparse.Namespace) -> int:
         return _list(packages, args.package_name)
     try:
         package, resource_name, extra, target = _resolve(args, packages)
+        if package.get("engineered"):
+            raise RunError(f"{args.package_name} runs as Bob's own commands (./bob <command>); its changes go live "
+                           "with the bob_make_live tool")
         manifest = load_manifest_text(manifest_path(package).read_text())
         if manifest.secrets and not package.get("personal") and not os.environ.get(handover.ENV_CONNECTIONS):
             raise RunError(f"{manifest.name} needs the keys its Admin entered, which only Bob's tools can hand over: "
@@ -160,7 +164,7 @@ def packages_in_conversation(environment: dict[str, str] | None = None) -> dict[
 
 def _list(packages: dict[str, dict], only: str | None) -> int:
     for name, package in packages.items():
-        if only and name != only:
+        if (only and name != only) or package.get("engineered"):
             continue
         try:
             manifest = load_manifest_text(manifest_path(package).read_text())

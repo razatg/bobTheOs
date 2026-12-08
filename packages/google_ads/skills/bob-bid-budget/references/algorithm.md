@@ -76,6 +76,6 @@ new_daily_budget = current_daily_budget × (1 ± pct / 100)
 Two files (suppressed with `--dry-run`):
 
 - `data/processed/bid-budget-recs/{customer}_{date}.csv` — human-readable per-campaign table
-- `wiki/action-items/bid-budget-{date}.yaml` — machine-readable mutation plan for `bid-budget-apply`
+- `wiki/action-items/bid-budget-{date}.yaml` — machine-readable mutation plan, made live with `bob_make_live` (`bid-budget-apply`)
 
 The YAML plan has `applied: false`. It will not be re-applied once `applied: true` is set.
