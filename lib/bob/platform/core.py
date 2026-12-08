@@ -561,10 +561,27 @@ def _write_bob_launcher() -> None:
 
 
 
+def _capability_installed(capability: str) -> bool:
+    """True when every package of this optional extra in pyproject.toml is already installed."""
+    import tomllib
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    for requirement in extras[capability]:
+        name = re.split(r"[\s<>=!~;\[]", requirement, maxsplit=1)[0]
+        try:
+            importlib_metadata.version(name)
+        except importlib_metadata.PackageNotFoundError:
+            return False
+    return True
+
+
 def _install_capability(capability: str) -> None:
-    """Install an optional capability into Bob's uv-managed environment."""
+    """Install an optional capability into Bob's uv-managed environment, if it is missing.
+    The hosted image ships every extra and is read-only to the brains, so there this does nothing.
+    `--inexact` adds the extra without removing another one already installed."""
+    if _capability_installed(capability):
+        return
     print(f"  Adding Bob's {capability} tools...")
-    subprocess.check_call(_uv_sync_command(extra=capability), cwd=ROOT)
+    subprocess.check_call([*_uv_sync_command(extra=capability), "--inexact"], cwd=ROOT)
 
 
 

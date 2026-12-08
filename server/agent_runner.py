@@ -445,12 +445,13 @@ class AgentRunner:
                 resolved = str(Path(root).expanduser().resolve())
                 if resolved not in add_dirs:
                     add_dirs.append(resolved)
-        # `exec resume` does not accept --add-dir; a resumed session reuses
-        # the permissions captured when the session was created. New hosted
-        # sessions need the application root so symlinked `.agents` loads.
+        # `exec resume` does not accept --add-dir, and a resumed session does not
+        # keep the folders it was started with: it could write only its workspace.
+        # The same folders go in as config on every turn, first or resumed.
         if not session_id:
             for root in add_dirs:
                 args += ['--add-dir', root]
+        args += ['-c', f'sandbox_workspace_write.writable_roots={json.dumps(add_dirs)}']
         if policy.model: args += ['--model', policy.model]
         if session_id: args.append(session_id)
         args.append(prompt)

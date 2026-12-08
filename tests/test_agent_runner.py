@@ -222,6 +222,20 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(args[args.index('--sandbox') + 1], 'workspace-write')
         self.assertFalse(any('dangerously' in arg for arg in args))
 
+    def test_a_resumed_codex_turn_can_write_the_same_folders_as_the_first(self):
+        policy = type('Policy', (), {'environment': {'BOB_STATE_ROOT': '/tmp/bob-state'}, 'model': None})()
+
+        def writable(args):
+            setting = next(arg for arg in args if arg.startswith('sandbox_workspace_write.writable_roots='))
+            return json.loads(setting.split('=', 1)[1])
+
+        with patch.object(AgentRunner, '_hosted_sandbox_available', return_value=True):
+            first, _ = AgentRunner(executable='codex')._codex_command(None, 'hi', '/tmp/ws', policy)
+            resumed, _ = AgentRunner(executable='codex')._codex_command('thread-1', 'again', '/tmp/ws', policy)
+        self.assertIn(os.path.realpath('/tmp/bob-state'), writable(first))
+        self.assertEqual(writable(first), writable(resumed))
+        self.assertNotIn('--add-dir', resumed)
+
     def test_codex_refuses_to_run_without_bwrap(self):
         policy = type('Policy', (), {'environment': None, 'model': None})()
         with patch.object(AgentRunner, '_hosted_sandbox_available', return_value=False):

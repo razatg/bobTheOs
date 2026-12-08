@@ -119,3 +119,31 @@ def _generated_launcher() -> str:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CapabilityInstallTests(unittest.TestCase):
+    def test_installed_tools_are_not_reinstalled(self):
+        from unittest.mock import patch
+        from lib.bob.platform import core
+        with patch.object(core, "_capability_installed", return_value=True), \
+                patch.object(core.subprocess, "check_call") as install:
+            core._install_capability("write")
+        install.assert_not_called()
+
+    def test_a_missing_extra_is_added_without_removing_others(self):
+        from unittest.mock import patch
+        from lib.bob.platform import core
+        with patch.object(core, "_capability_installed", return_value=False), \
+                patch.object(core, "_uv_executable", return_value="uv"), \
+                patch.object(core.subprocess, "check_call") as install:
+            core._install_capability("video")
+        command = install.call_args.args[0]
+        self.assertIn("--inexact", command)
+        self.assertEqual(command[command.index("--extra") + 1], "video")
+
+    def test_the_check_reads_the_extra_from_pyproject(self):
+        from unittest.mock import patch
+        from lib.bob.platform import core
+        self.assertIsInstance(core._capability_installed("write"), bool)
+        with patch.object(core.importlib_metadata, "version", side_effect=core.importlib_metadata.PackageNotFoundError):
+            self.assertFalse(core._capability_installed("write"))
