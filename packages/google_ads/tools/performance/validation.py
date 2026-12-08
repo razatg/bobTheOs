@@ -144,7 +144,7 @@ def check_config(args: argparse.Namespace) -> None:
         die("I need the Google Ads developer token from Google Ads > Admin > API Center before I can fetch data from Google Ads.", error_code="GOOGLE_AUTH_REQUIRED")
     config_path = _resolve_state_path(config)
     if not config_path.exists():
-        die(f"Google Ads GARF config not found: {config_path}\nExpected at {config_path} — create it or set google_ads_read_config_path in your account profile (.bob/accounts/<id>/profile.json)")
+        die(f"Google Ads GARF config not found: {config_path}\nExpected at {config_path} — in hosted Bob, connect Google Ads in the Agent Info panel")
     text = config_path.read_text()
     keys = {}
     for raw_line in text.splitlines():

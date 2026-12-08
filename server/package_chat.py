@@ -85,22 +85,28 @@ def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: d
     for name in sorted(by_package, key=lambda item: (item != GOOGLE, item)):
         items = by_package[name]
         scoped = tuple(_scoped(store, user, r, focus, permissions) for r in items)
-        if name in builtin and name in BUILT_IN_CHAT:
-            packages.append(_engineered(builtin[name], scoped))
-            # Its own commands run as ./bob; only its apply commands run as a plugin (kernel.runtime.make_live).
-            uploaded[name] = dict(_builtin_entry(builtin[name].folder, items, state_root, builtin[name].manifest()),
-                                  engineered=True)
-            continue
-        if name in builtin:
-            folder = builtin[name].folder
-            packages.append(_plugin(builtin[name].manifest(), folder, scoped))
-            uploaded[name] = _builtin_entry(folder, items, state_root, builtin[name].manifest())
-            continue
-        live = registry.live(name)
-        if live:
-            packages.append(_plugin(live.manifest(), registry.package_dir(live.id), scoped))
-            uploaded[name] = _uploaded_entry(registry, live, items, state_root)
+        entry = _entry(registry, builtin, name, items, scoped, state_root, packages)
+        if entry is not None:
+            # The chat's focus is the resource a command is for when it names none (kernel.runtime.cli).
+            uploaded[name] = dict(entry, **{"focus": r.name for r in items if r.id == focus})
     return packages, uploaded, permissions
+
+
+def _entry(registry: PackageRegistry, builtin: dict, name: str, items: list[res.Resource],
+           scoped: tuple[ScopeResource, ...], state_root: Path, packages: list[ScopePackage]) -> dict | None:
+    """The package's line in the conversation's packages file; None when it has no live version."""
+    if name in builtin and name in BUILT_IN_CHAT:
+        packages.append(_engineered(builtin[name], scoped))
+        # Its own commands run as ./bob; only its apply commands run as a plugin (kernel.runtime.make_live).
+        return dict(_builtin_entry(builtin[name].folder, items, state_root, builtin[name].manifest()), engineered=True)
+    if name in builtin:
+        packages.append(_plugin(builtin[name].manifest(), builtin[name].folder, scoped))
+        return _builtin_entry(builtin[name].folder, items, state_root, builtin[name].manifest())
+    live = registry.live(name)
+    if not live:
+        return None
+    packages.append(_plugin(live.manifest(), registry.package_dir(live.id), scoped))
+    return _uploaded_entry(registry, live, items, state_root)
 
 
 def _google_account(accounts: list[res.Resource], focus: str | None) -> str | None:

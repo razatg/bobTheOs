@@ -46,7 +46,6 @@ STATE_ROOT = Path(os.getenv("BOB_STATE_ROOT", str(ROOT))).expanduser().resolve()
 BOB_DIR = STATE_ROOT / ".bob"
 PROFILE_PATH = BOB_DIR / "profile.json"
 ACCOUNTS_DIR = BOB_DIR / "accounts"
-ACCOUNTS_REGISTRY = BOB_DIR / "accounts.json"
 VENV_DIR = ROOT / ".venv"
 UV_RUNTIME_DIR = ROOT / "runtime" / "uv"
 UV_BINARY = UV_RUNTIME_DIR / ("uv.exe" if os.name == "nt" else "uv")
@@ -331,23 +330,25 @@ _NETWORK_PERIOD_SUBDIR: dict[str, str] = {
 }
 
 
-def load_profile(required: bool = True) -> dict[str, Any]:
-    """Load the active account profile from .bob/accounts/{id}/profile.json via accounts.json."""
-    accounts = _load_accounts_registry()
-    active = next((a for a in accounts if a.get("active")), None)
-    if not active:
+def load_profile(required: bool = True, customer: str | None = None) -> dict[str, Any]:
+    """The Google Ads account this command is for, with its settings and goals, from the conversation's
+    packages file: the one named (`customer`, or `./bob --resource`), else the only one, else the chat's
+    focus (kernel.runtime.cli.pick_resource). Bob never guesses between several."""
+    from kernel.runtime.cli import ENV_RESOURCE, conversation_resource
+    from kernel.runtime.run import RunError
+    from packages.google_ads.apply.goals import with_goal_aliases
+
+    try:
+        found = conversation_resource("google-ads", customer or os.environ.get(ENV_RESOURCE) or None)
+    except RunError as exc:
+        die(str(exc))
+    if not found:
         if required:
-            die("No active account found. Your Admin adds Google Ads accounts on the client's PLUGINS → google-ads page.")
+            die("No Google Ads account in this chat. Your Admin adds Google Ads accounts on the client's "
+                "PLUGINS → google-ads page.")
         return {}
-    cid = str(active.get("google_ads_customer_id", "")).replace("-", "")
-    acct_profile = ACCOUNTS_DIR / cid / "profile.json"
-    if not acct_profile.exists():
-        if required:
-            die(f"Account profile missing: {acct_profile}. Ask your Admin to check the account on the client's PLUGINS → google-ads page.")
-        return {}
-    with acct_profile.open() as f:
-        from packages.google_ads.apply.goals import with_goal_aliases
-        return with_goal_aliases(json.load(f))
+    return with_goal_aliases({**found["settings"], "account_name": found["name"],
+                              "google_ads_customer_id": found["external_id"].replace("-", "")})
 
 
 def account_processed_dir(customer_id: str, subdir: str) -> Path:
@@ -367,31 +368,6 @@ def _resolve_processed_dir(subdir: str, customer_id: str | None) -> Path:
         if scoped.exists():
             return scoped
     return PROCESSED_DIR / subdir
-
-
-def _load_accounts_registry() -> list[dict]:
-    if not ACCOUNTS_REGISTRY.exists():
-        return []
-    with ACCOUNTS_REGISTRY.open() as f:
-        return json.load(f)
-
-
-def _save_accounts_registry(accounts: list[dict]) -> None:
-    BOB_DIR.mkdir(parents=True, exist_ok=True)
-    with ACCOUNTS_REGISTRY.open("w") as f:
-        json.dump(accounts, f, indent=2)
-        f.write("\n")
-
-
-def _set_active_account(profile: dict) -> None:
-    """Write profile to the per-account file. accounts.json active flag is the source of truth."""
-    cid = str(profile.get("google_ads_customer_id", "")).replace("-", "")
-    if cid:
-        acct_dir = ACCOUNTS_DIR / cid
-        acct_dir.mkdir(parents=True, exist_ok=True)
-        with (acct_dir / "profile.json").open("w") as f:
-            json.dump(profile, f, indent=2)
-            f.write("\n")
 
 
 def _profile_read_config_value(profile: dict[str, Any]) -> str:

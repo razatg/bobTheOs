@@ -832,16 +832,7 @@ def _write_static_banner_design_md(
 
 def suggest_static_banners(args: argparse.Namespace) -> None:
     """Prepare static banner image evidence or finalize the visual design guide."""
-    explicit_customer = getattr(args, "customer", None)
-    profile = load_profile(required=not bool(explicit_customer))
-    if explicit_customer:
-        customer_key = str(explicit_customer).replace("-", "")
-        account_profile = ACCOUNTS_DIR / customer_key / "profile.json"
-        if account_profile.exists():
-            profile = json.loads(account_profile.read_text())
-        else:
-            profile = dict(profile)
-            profile["google_ads_customer_id"] = explicit_customer
+    profile = load_profile(customer=getattr(args, "customer", None))
     customer_id = profile.get("google_ads_customer_id") or "unknown"
     currency = _currency_symbol(profile.get("currency", ""))
     wiki_base = account_wiki_dir(customer_id) if customer_id != "unknown" else STATE_ROOT / "wiki"

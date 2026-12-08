@@ -194,7 +194,8 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('Fix recoverable tool failures', prompt)
 
     def test_goals_survive_hosted_profile_regeneration(self):
-        from packages.google_ads.web import write_runtime_accounts
+        from packages.google_ads.web import account_settings
+        from lib.bob.platform.core import load_profile
         csrf = self.bootstrap()
         store = self.app.state.store
         client_id = store.one('SELECT id FROM client_instances')['id']
@@ -227,9 +228,15 @@ class GatewayTests(unittest.TestCase):
         saved = self.client.put(f'{base}/{account}/goals', headers={'X-CSRF-Token': csrf}, json=goals)
         self.assertEqual(saved.status_code, 200, saved.text)
         root = Path(self.tmp.name) / 'runtime-goals'
+        root.mkdir()
         for _ in range(2):
-            write_runtime_accounts(store, user_id, client_id, root, root/'read.yaml', account)
-            profile = json.loads((root/'.bob/accounts/1234567890/profile.json').read_text())
+            settings = account_settings(store, user_id, client_id)['1234567890']
+            packages = root / 'packages.json'
+            packages.write_text(json.dumps({'google-ads': {'resources': {'Renamed': str(root)}, 'resource_info': {
+                'Renamed': {'external_id': '1234567890', 'settings': settings}}}}))
+            with patch.dict(os.environ, {'BOB_PACKAGES_FILE': str(packages)}):
+                profile = load_profile()
+            self.assertEqual((profile['google_ads_customer_id'], profile['account_name']), ('1234567890', 'Renamed'))
             self.assertEqual(profile['goals']['priority_order'], goals['priority_order'])
             self.assertEqual(profile['goals']['targets'], {'cpi': 40})
             self.assertEqual(profile['goals']['usual_approach'], goals['usual_approach'])
@@ -576,10 +583,10 @@ class GatewayTests(unittest.TestCase):
 
     def test_agent_info_is_dynamic(self):
         self.bootstrap()
-        accounts = [{'account_name': 'Demo Account', 'google_ads_customer_id': '123-456-7890', 'active': True}]
-        state = Path(self.workspace) / '.bob'
-        state.mkdir(parents=True, exist_ok=True)
-        (state / 'accounts.json').write_text(json.dumps(accounts))
+        from kernel.identity.resources import create_resource
+        store = self.app.state.store
+        create_resource(store, store.one('SELECT id FROM client_instances')['id'], 'google-ads', 'Demo Account',
+                        store.one('SELECT id FROM users')['id'], external_id='1234567890')
         info = self.client.get('/api/agent-info')
         self.assertEqual(info.status_code, 200, info.text)
         self.assertEqual(info.json()['client_name'], 'Test Client')
@@ -756,9 +763,8 @@ class GatewayTests(unittest.TestCase):
         self.assertNotIn('user-refresh',''.join(p.read_text(errors='ignore') for p in conversation.rglob('*') if p.is_file() and not p.is_symlink()))
         self.assertIn('use_proto_plus: true',runtime_text)
         self.assertNotIn('dev-token',configured.text)
-        registry=(runtime_state / '.bob' / 'accounts.json')
-        self.assertTrue(registry.exists())
-        self.assertFalse((Path(self.workspace) / '.bob' / 'accounts.json').exists())
+        # Accounts reach commands through the conversation's packages file, never a copy in its folders.
+        self.assertEqual(list(conversation.rglob('accounts.json')), [])
 
     def test_google_config_exists_only_while_its_job_runs(self):
         csrf=self.bootstrap(); s=self.app.state.store
@@ -822,12 +828,9 @@ class GatewayTests(unittest.TestCase):
         self.client.post(f'/api/admin/clients/{client_id}/resources/hopr-account/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':user_id,'permission':'read'})
         state_root=Path(self.tmp.name)/'new-user-runtime'
         from packages.google_ads.web import write_runtime_config
-        self.assertIsNone(write_runtime_config(s,self.app.state.secrets,user_id,client_id,state_root,'hopr-account'))
-        registry=json.loads((state_root/'.bob'/'accounts.json').read_text())
-        self.assertEqual(registry,[{
-            'google_ads_customer_id':'3906165648','account_name':'Hopr','active':True,
-            'google_ads_read_config_path':str(self.app.state.secrets.root/'runtime'/f'google-ads-{user_id}.yaml'),
-        }])
+        self.assertIsNone(write_runtime_config(s,self.app.state.secrets,user_id,client_id,state_root))
+        from packages.google_ads.web import account_settings
+        self.assertIn('3906165648',account_settings(s,user_id,client_id))   # the account and its settings, before sign-in
 
     def test_admin_account_permission_grant_and_revoke(self):
         admin_csrf=self.bootstrap(); s=self.app.state.store
@@ -1419,12 +1422,9 @@ class GatewayTests(unittest.TestCase):
         envs=[call['environment'] for call in self.app.state.runner.calls[-2:]]
         workspaces=[call['workspace'] for call in self.app.state.runner.calls[-2:]]
         self.assertNotEqual(workspaces[0], workspaces[1])
-        registries=[]
-        for env in envs:
-            state_root=Path(env['BOB_STATE_ROOT'])
-            registry=json.loads((state_root / '.bob' / 'accounts.json').read_text())
-            registries.append(next(a['google_ads_customer_id'] for a in registry if a.get('active')))
-        self.assertEqual(sorted(registries),['1111111111','2222222222'])
+        from kernel.runtime.cli import conversation_resource
+        chosen=[conversation_resource('google-ads',environment=env)['external_id'] for env in envs]
+        self.assertEqual(sorted(chosen),['1111111111','2222222222'])   # each chat's commands use its own account
 
     def test_client_users_only_see_and_select_permitted_accounts(self):
         admin_csrf=self.bootstrap()

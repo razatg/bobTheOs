@@ -101,13 +101,14 @@ class NoCredentialCopiesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             left = [state / ".bob" / "runtime" / "google-ads-ana.yaml",
-                    state / ".bob" / "accounts" / "1234567890" / "google-ads-garf.yaml"]
-            keep = state / ".bob" / "accounts" / "1234567890" / "profile.json"
+                    state / ".bob" / "accounts" / "1234567890" / "google-ads-garf.yaml",
+                    state / ".bob" / "accounts" / "1234567890" / "profile.json", state / ".bob" / "accounts.json"]
+            keep = state / ".bob" / "creative-briefs" / "run-edit.json"   # the conversation's own state stays
             for path in [*left, keep]:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("x")
             remove_conversation_credentials(state)
-            self.assertEqual([p.exists() for p in left], [False, False])
+            self.assertEqual([p.exists() for p in left], [False] * 4)
             self.assertTrue(keep.exists())
 
 

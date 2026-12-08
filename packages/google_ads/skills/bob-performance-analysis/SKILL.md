@@ -30,7 +30,7 @@ Record consequential recommendations, immutable evidence and a prediction with `
   - `change_history`, `bid_budget_inputs`: valid for **3 days** from the file's end_date. If the most recent file's end_date is within 3 days of what you need AND covers at least 14 days back, use it — do not fetch.
   - `creative_period`: valid for **7 days** from the file's end_date. If a recent file covers an overlapping 30-day window, use it.
   - `account_network_period`, `campaign_network_period`: use if exact date match exists; otherwise fetch.
-- Use the active account profile (via `load_profile()` — reads from `.bob/accounts/{id}/profile.json` via `.bob/accounts.json`) for primary goal and account context. To get `customer_id_no_hyphens` for wiki paths, read the active account from `.bob/accounts.json`.
+- Commands work on the chat's account and read its settings and goals themselves; use its primary goal for context. `./bob list-accounts` shows the account and its customer ID; remove dashes for `customer_id_no_hyphens` in wiki paths. Another account in this chat needs `--resource NAME` on each command.
 - Treat CTR, CTI, and conversion rate as numeric percentages. A value of `3.2` means `3.2%`.
 - Use CTI as `installs / clicks * 100`.
 - Use the selected primary goal for `goal_conversions`.

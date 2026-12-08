@@ -49,7 +49,7 @@ class Request:
     command: str          # the plugin's apply command, e.g. bid-budget-apply
     plan: str             # the proposal's path in the conversation
     approval_hash: str    # plan_hash of the exact proposal the user approved
-    resource: str = ""    # which of the plugin's resources, when the conversation has several
+    resource: str = ""    # which of the plugin's resources; default: the only one, else the chat's focus
 
 
 def plan_hash(plan: dict) -> str:
@@ -183,7 +183,7 @@ def _target(request: Request, env: dict[str, str]) -> _Target:
     """The plugin and resource in this conversation, and its apply command."""
     from kernel.catalog.manifest import ManifestError, load_manifest_text
     from kernel.runtime import cli
-    from kernel.runtime.run import ResourcePaths
+    from kernel.runtime.run import ResourcePaths, RunError
 
     package = (cli.packages_in_conversation(env) or {}).get(request.plugin)
     if not package:
@@ -196,9 +196,10 @@ def _target(request: Request, env: dict[str, str]) -> _Target:
         raise MakeLiveError(f"{request.plugin} cannot be loaded: {exc}") from None
     check_command(manifest.commands, manifest.name, request.command)
     resources = package.get("resources") or {}
-    name = request.resource or (next(iter(resources)) if len(resources) == 1 else "")
-    if name not in resources:
-        raise MakeLiveError(f"name the resource; {request.plugin} has: {', '.join(resources) or 'none'}")
+    try:
+        name = cli.pick_resource(request.plugin, package, request.resource or None)
+    except RunError as exc:
+        raise MakeLiveError(str(exc)) from None
     info = (package.get("resource_info") or {}).get(name) or {}
     external_id = str(info.get("external_id") or "").replace("-", "")
     if not external_id:

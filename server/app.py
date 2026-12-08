@@ -1717,7 +1717,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 chat_media_root=workspace/'.chat-media'
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
-                runtime_config=google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,scope.google_account_id,secret_dir=job_secret_dir) if google_job else None
+                runtime_config=google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,secret_dir=job_secret_dir) if google_job else None
                 plugin_secrets=write_connections_file(s,row['client_instance_id'],scope,job_secret_dir)
                 sign_ins=write_sign_ins_file(s,row['user_id'],row['client_instance_id'],scope,job_secret_dir)
                 add_google_apply_settings(s,row['user_id'],row['client_instance_id'],scope)
@@ -1951,14 +1951,7 @@ def active_account(store, client_instance_id, account_id=None):
         row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE client_instance_id=? AND id=? LIMIT 1",(client_instance_id,account_id))
     else:
         row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE client_instance_id=? AND is_active=1 ORDER BY account_name LIMIT 1",(client_instance_id,))
-    if row: return dict(row)
-    # Compatibility fallback for existing desktop profiles during migration.
-    state_root = Path(os.getenv('BOB_STATE_ROOT', str(STATE_ROOT))).expanduser().resolve()
-    try:
-        accounts = json.loads((state_root / '.bob' / 'accounts.json').read_text())
-    except (OSError, ValueError, TypeError):
-        return None
-    return next((account for account in accounts if isinstance(account, dict) and account.get('active')), None) if isinstance(accounts, list) else None
+    return dict(row) if row else None
 @app.get('/api/agent-info')
 async def agent_info(request: Request):
     user = await current_user(request)

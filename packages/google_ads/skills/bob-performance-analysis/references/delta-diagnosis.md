@@ -8,7 +8,7 @@ Use for questions asking what caused performance to improve or deteriorate.
 
 ## Required Inputs
 
-- `.bob/profile.json`
+- The account's settings and goals (`./bob list-accounts` names the account; commands read its settings themselves)
 - `account_network_period` slices for both comparison periods (Tier 1)
 - `campaign_network_period` slices for both comparison periods (Tier 2a)
 - `change_history` raw output for the same date window (Tier 2b — no extra fetch needed)

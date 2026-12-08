@@ -120,7 +120,8 @@ class StaticImageTests(unittest.TestCase):
         }))
         args = SimpleNamespace(selection="campaign", campaign_id="c1", asset_ids="",
                                customer=self.customer, input=str(source), min_impressions=None)
-        with patch.object(variants, "load_profile", return_value={"creative_min_impressions": 50000}), \
+        with patch.object(variants, "load_profile", return_value={"creative_min_impressions": 50000,
+                                                                 "google_ads_customer_id": self.customer}), \
              patch.object(variants, "account_wiki_dir", lambda _: self.wiki):
             variants.suggest_static_variants(args)
         manifests = list((self.wiki / "design" / "creative-sources").glob("*/manifest.json"))

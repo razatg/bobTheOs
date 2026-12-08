@@ -4,7 +4,11 @@
 The conversation's uploaded packages and their resources are listed in the JSON file named by
 BOB_PACKAGES_FILE (written by the gateway for each turn; an `engineered` one, which runs as Bob's own commands,
 is there only for kernel.runtime.make_live):
-    {"irf": {"home": ".../packages/<id>", "python": "...", "resources": {"IRF India": ".../resources/<c>/<r>"}}}
+    {"irf": {"home": ".../packages/<id>", "python": "...", "resources": {"IRF India": ".../resources/<c>/<r>"},
+             "resource_info": {"IRF India": {"external_id": "...", "settings": {...}}}, "focus": "IRF India"}}
+
+A command is for one resource: the one it names, else the only one, else the one the chat is focused on
+(pick_resource). Bob never guesses between several.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from kernel.runtime import handover
 from kernel.runtime.run import ResourcePaths, RunError, default_sandbox, run_command
 
 ENV_PACKAGES = "BOB_PACKAGES_FILE"
+ENV_RESOURCE = "BOB_RESOURCE"   # the resource a built-in command is for, when it names one (./bob --resource)
 
 
 def register_commands(sub) -> None:
@@ -120,12 +125,37 @@ def _resolve(args: argparse.Namespace, packages: dict[str, dict]) -> tuple[dict,
                        f"{', '.join(packages) or 'none'}")
     extra, target = _split_option([item for item in args.args if item != "--"], "--for")
     extra, resource_name = _split_option(extra, "--resource")
-    resources = package["resources"]
-    if resource_name is None and len(resources) == 1:
-        resource_name = next(iter(resources))
-    if resource_name not in resources:
-        raise RunError(f"name the resource with --resource; {args.package_name} has: {', '.join(resources)}")
-    return package, resource_name, extra, target
+    return package, pick_resource(args.package_name, package, resource_name), extra, target
+
+
+def pick_resource(plugin: str, package: dict, wanted: str | None = None) -> str:
+    """The resource a command is for: the one named (by name or its own id), else the only one, else the chat's
+    focus. With several and none of these, RunError lists them: Bob never guesses."""
+    resources = package.get("resources") or {}
+    if wanted:
+        key = str(wanted).replace("-", "")
+        info = package.get("resource_info") or {}
+        for name in resources:
+            if name == wanted or str((info.get(name) or {}).get("external_id", "")).replace("-", "") == key:
+                return name
+        raise RunError(f"{plugin} has no resource '{wanted}' in this conversation; it has: "
+                       f"{', '.join(resources) or 'none'}")
+    if len(resources) == 1:
+        return next(iter(resources))
+    if package.get("focus") in resources:
+        return str(package["focus"])
+    raise RunError(f"name the resource with --resource; {plugin} has: {', '.join(resources) or 'none'}")
+
+
+def conversation_resource(plugin: str, wanted: str | None = None, environment=None) -> dict | None:
+    """The resource of this conversation a command of `plugin` is for (pick_resource): its name, own id and
+    settings. None when the conversation has none for that plugin."""
+    package = (packages_in_conversation(environment) or {}).get(plugin)
+    if not package or not package.get("resources"):
+        return None
+    name = pick_resource(plugin, package, wanted)
+    info = (package.get("resource_info") or {}).get(name) or {}
+    return {"name": name, "external_id": str(info.get("external_id", "")), "settings": dict(info.get("settings") or {})}
 
 
 def _save_result(manifest, command: str, resource_name: str, handed: handover.Handover, target: str | None,

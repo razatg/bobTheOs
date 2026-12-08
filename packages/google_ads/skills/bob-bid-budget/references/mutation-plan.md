@@ -61,4 +61,4 @@ Bob:
 pip install google-ads pyyaml
 ```
 
-Google Ads read credentials path is set in `.bob/accounts/{customer_id}/profile.json` → `google_ads_read_config_path`; write credentials use `google_ads_write_config_path`.
+Hosted Bob hands the read command the user's Google sign-in for each job, and hands the apply run its own copy (`bob_make_live`). No credential path is kept in the conversation.

@@ -126,19 +126,26 @@ CURRENCY_OPTIONS: list[tuple[str, str]] = [
 
 
 def list_accounts(args: argparse.Namespace) -> None:
-    accounts = _load_accounts_registry()
-    if not accounts:
-        print("No accounts registered. Your Admin adds them on the client's PLUGINS → google-ads page.")
-        return
+    """The Google Ads accounts in this chat; the one commands use when they name none is marked."""
+    from kernel.runtime.cli import RunError, packages_in_conversation, pick_resource
 
-    print(f"\n{'#':<3}  {'Status':<8}  {'Account':<28}  {'Customer ID':<14}  {'Type'}")
-    print("  " + "─" * 70)
-    for i, a in enumerate(accounts, 1):
-        marker = "[ACTIVE]" if a.get("active") else "       "
-        cid = a.get("google_ads_customer_id", "")
-        name = a.get("account_name", cid)[:26]
-        ctype = a.get("campaign_type", "")
-        print(f"  {i:<3}  {marker}  {name:<28}  {cid:<14}  {ctype}")
+    package = (packages_in_conversation() or {}).get("google-ads") or {}
+    names = list(package.get("resources") or {})
+    if not names:
+        print("No Google Ads accounts in this chat. Your Admin adds them on the client's PLUGINS → google-ads page.")
+        return
+    try:
+        default = pick_resource("google-ads", package)
+    except RunError:
+        default = ""
+    info = package.get("resource_info") or {}
+    print(f"\n{'#':<3}  {'Default':<9}  {'Account':<28}  Customer ID")
+    print("  " + "─" * 60)
+    for i, name in enumerate(names, 1):
+        marker = "[DEFAULT]" if name == default else ""
+        print(f"  {i:<3}  {marker:<9}  {name[:28]:<28}  {(info.get(name) or {}).get('external_id', '')}")
+    if not default:
+        print("\nThis chat has no default account: add --resource NAME to each command.")
     print()
 
 __all__ = [name for name in globals() if not name.startswith("__")]

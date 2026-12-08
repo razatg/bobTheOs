@@ -266,31 +266,8 @@ def _pkce_challenge(verifier: str) -> str:
 
 # ---------------------------------------------------------------- runtime config for a conversation
 
-def write_runtime_accounts(store, user_id: str, client_instance_id: str, state_root: Path, read_config_path: Path,
-                           resource_id: str | None = None) -> str | None:
-    """Write the CLI's account registry and profiles into the conversation's own state folder."""
-    user = store.one("SELECT id, role FROM users WHERE id=?", (user_id,))
-    accounts = permitted_accounts(store, user, client_instance_id) if user else []
-    selected = resource_id if any(a["id"] == resource_id for a in accounts) else (accounts[0]["id"] if accounts else None)
-    registry = state_root / ".bob" / "accounts.json"
-    registry.parent.mkdir(parents=True, exist_ok=True)
-    _private_write(registry, json.dumps([{
-        "google_ads_customer_id": a["customer_id"], "account_name": a["account_name"],
-        "active": bool(a["is_active"]) and a["id"] == selected, "google_ads_read_config_path": str(read_config_path),
-    } for a in accounts], indent=2) + "\n")
-    for item in accounts:
-        profile = state_root / ".bob" / "accounts" / str(item["customer_id"]) / "profile.json"
-        profile.parent.mkdir(parents=True, exist_ok=True)
-        fields = {key: item[key] for key in SETTING_DEFAULTS}
-        _private_write(profile, json.dumps({"google_ads_customer_id": item["customer_id"],
-                                            "account_name": item["account_name"],
-                                            "google_ads_read_config_path": str(read_config_path),
-                                            **fields, "goals": item["goals"]}, indent=2) + "\n")
-    return selected
-
-
 def write_runtime_config(store, vault, user_id: str, client_instance_id: str, state_root: Path,
-                         resource_id: str | None = None, *, secret_dir: Path | None = None) -> str | None:
+                         *, secret_dir: Path | None = None) -> str | None:
     """The Google Ads API config for this user and client, or None when not connected or not configured.
 
     The config holds the refresh token, so it is written under the secret store (one folder per job,
@@ -299,7 +276,6 @@ def write_runtime_config(store, vault, user_id: str, client_instance_id: str, st
     folder = secret_dir or Path(vault.root) / "runtime"
     path = folder / f"google-ads-{user_id}.yaml"
     remove_conversation_credentials(state_root)
-    write_runtime_accounts(store, user_id, client_instance_id, state_root, path, resource_id)
     values = sign_in_values(store, vault, user_id, client_instance_id)
     if not values:
         path.unlink(missing_ok=True)
@@ -341,10 +317,12 @@ def account_settings(store, user_id: str, client_instance_id: str) -> dict[str, 
 
 
 def remove_conversation_credentials(state_root: Path) -> list[Path]:
-    """Delete Google Ads API configs left in a conversation's state by earlier versions of Bob."""
+    """Delete Google Ads API configs and account copies left in a conversation's state by earlier versions of
+    Bob. Accounts now come from the conversation's packages file (kernel.runtime.cli.conversation_resource)."""
     bob = state_root / ".bob"
     found = [*bob.glob("runtime/google-ads*.yaml"), *bob.glob("accounts/*/google-ads*.yaml"),
-             *bob.glob("runtime/creative-provider.json")]
+             *bob.glob("runtime/creative-provider.json"), *bob.glob("accounts/*/profile.json"),
+             *bob.glob("accounts.json")]
     for path in found:
         if path.is_file() and not path.is_symlink():
             path.unlink()

@@ -86,8 +86,6 @@ def _normalize_account_config_files(profile: dict[str, Any]) -> list[str]:
         profile["google_ads_write_config_path"] = str(write_default)
         migrated.append("set active account profile to account-folder write config")
 
-    if migrated:
-        _set_active_account(profile)
     return migrated
 
 __all__ = [name for name in globals() if not name.startswith("__")]

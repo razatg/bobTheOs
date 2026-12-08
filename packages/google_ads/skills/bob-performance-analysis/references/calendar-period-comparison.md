@@ -10,7 +10,7 @@ Examples: "W20 vs W19", "week 20 vs week 19", "compare May MTD with April", "how
 
 ## Required Inputs
 
-- `.bob/profile.json`
+- The account's settings and goals (`./bob list-accounts` names the account; commands read its settings themselves)
 - Processed `account_network_period` and/or `campaign_network_period` files for both comparison windows
 
 ## CLI Commands

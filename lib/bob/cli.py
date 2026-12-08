@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from lib.bob.platform.core import *
@@ -288,7 +289,8 @@ def build_parser() -> argparse.ArgumentParser:
 _COMMAND_MAP = """Bob — Performance Marketing Analyst CLI
 
 SETUP
-  list-accounts                 Show registered accounts
+  list-accounts                 Show the Google Ads accounts in this chat; the default one is marked
+  <command> --resource NAME     Run any command for another account in this chat (its name or customer id)
   check-config                  Verify Google Ads credentials
   setup-write-credentials       One-time OAuth for bid/budget mutation credentials
 
@@ -368,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if argv[0].startswith("video-"):
         _install_capability("video")
+    argv = _take_resource(argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     command = getattr(args, "command", argv[0])
@@ -384,6 +387,19 @@ def main(argv: list[str] | None = None) -> int:
         _auto_log_cli_failure(command, argv, f"{type(e).__name__}: {e}")
         raise
     return 0
+
+
+def _take_resource(argv: list[str]) -> list[str]:
+    """`./bob <command> --resource NAME`: the account this command is for, when not the chat's default
+    (kernel.runtime.cli.pick_resource). `./bob run` reads its own --resource."""
+    if argv[0] == "run":
+        return argv
+    from kernel.runtime.cli import ENV_RESOURCE, _split_option
+
+    rest, name = _split_option(argv, "--resource")
+    if name:
+        os.environ[ENV_RESOURCE] = name
+    return rest
 
 
 if __name__ == "__main__":

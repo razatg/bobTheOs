@@ -69,16 +69,7 @@ def _generation_contract(selection: str) -> dict[str, str]:
 
 def suggest_static_variants(args: argparse.Namespace) -> None:
     """Prepare selected static images for source-guided review-only variants."""
-    explicit_customer = getattr(args, "customer", None)
-    profile = load_profile(required=not bool(explicit_customer))
-    if explicit_customer:
-        customer_key = str(explicit_customer).replace("-", "")
-        account_profile = ACCOUNTS_DIR / customer_key / "profile.json"
-        if account_profile.exists():
-            profile = json.loads(account_profile.read_text())
-        else:
-            profile = dict(profile)
-            profile["google_ads_customer_id"] = explicit_customer
+    profile = load_profile(customer=getattr(args, "customer", None))
     customer_id = profile.get("google_ads_customer_id") or "unknown"
     wiki_base = account_wiki_dir(customer_id) if customer_id != "unknown" else STATE_ROOT / "wiki"
     design_dir = wiki_base / "design"

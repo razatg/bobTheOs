@@ -8,7 +8,7 @@ Use for questions asking which creatives are underperforming after enough delive
 
 ## Required Inputs
 
-- `.bob/profile.json`
+- The account's settings and goals (`./bob list-accounts` names the account; commands read its settings themselves)
 - `creative_period` processed slice (impression-filtered, complete 30-day window assembled from granular pulls of at most 7 days each)
 
 ## CLI Commands
