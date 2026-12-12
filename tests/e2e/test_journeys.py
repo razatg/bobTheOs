@@ -1,0 +1,216 @@
+"""Bob's end-to-end journeys: what people do, through Bob's real paths, with the e2e plugin (tests/e2e/plugin)."""
+
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+
+from tests.e2e.harness import Journey, saved_wiki_path
+
+
+class AskAndAnswer(Journey):
+    def test_an_admin_installs_a_plugin_and_a_signed_in_person_gets_an_answer_from_their_account(self):
+        published = self.install_plugin()
+        self.assertEqual(published["status"], "live")
+        accounts = self.set_up_client()
+        asha = self.login("asha")
+        self.sign_in("asha", asha)
+        chat = self.conversation(asha, accounts["Main"])
+
+        async def agent(turn):
+            ran = await turn.tool("bob_plugin_run", plugin="e2e-ads", command="report --from 2026-11-01 --to 2026-11-07")
+            self.assertEqual(ran.get("exit_code"), 0, ran)
+            return "Here is your spend.\n\n" + ran["output"]
+
+        answer = self.say(asha, chat, "What did Main spend in the first week of November?", agent)
+        self.assertEqual(answer["job"]["status"], "completed", answer)
+        self.assertIn("spend 98, clicks 49", answer["reply"])              # 11..17 and 4..10 over seven days
+        # What reached the platform: Asha's own sign-in, the client's key, only the account she asked about.
+        reports = [r for r in self.platform.requests if r["path"].endswith("/report")]
+        self.assertEqual(reports, [{"path": "/accounts/111111/report", "person": "asha",
+                                    "partner_key": "partner-key-for-tests"}])
+        # The agent was told about the plugin and its commands.
+        self.assertIn("e2e-ads", self.agent.prompts[-1] + Path(answer["turn"].workspace, "AGENTS.md").read_text())
+
+
+
+def _hash(output: str) -> str:
+    return next(line.split(":", 1)[1].strip() for line in output.splitlines() if line.startswith("approval_hash:"))
+
+
+class WithProposals(Journey):
+    """The plugin installed and the client set up; a person can propose a budget change and make it live."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_plugin()
+        self.set_up_client()
+
+    def propose(self, person: str, budget: int):
+        """The person asks for a budget change; the agent proposes it and shows it."""
+        headers = self.login(person)
+        self.sign_in(person, headers)
+        chat = self.conversation(headers, self.accounts["Main"])
+        found = {}
+
+        async def agent(turn):
+            ran = await turn.tool("bob_plugin_run", plugin="e2e-ads", command=f"budget-propose --budget {budget}")
+            self.assertEqual(ran.get("exit_code"), 0, ran)
+            found["plan"] = saved_wiki_path(ran["output"], "proposals/")
+            found["hash"] = _hash(ran["output"])
+            return ran["output"].split("approval_hash")[0] + "Shall I make it live?"
+
+        shown = self.say(headers, chat, f"Raise Main's daily budget to {budget}", agent)
+        self.assertIn(f"100.0 -> {float(budget)}", shown["reply"])
+        return headers, chat, found
+
+    def make_live(self, headers, chat, found, approval_hash=None):
+        result = {}
+
+        async def agent(turn):
+            result.update(await turn.tool("bob_make_live", plugin="e2e-ads", command="budget-apply",
+                                          plan=found["plan"], approval_hash=approval_hash or found["hash"]))
+            return json.dumps(result)
+
+        self.say(headers, chat, "Yes, make it live", agent)
+        return result
+
+
+class ProposeApproveMakeLive(WithProposals):
+    def test_a_person_with_read_and_write_approves_and_the_change_goes_live_once(self):
+        headers, chat, found = self.propose("asha", 150)
+        self.assertEqual(self.platform.accounts["111111"].budget, 100.0)        # proposing changes nothing
+        done = self.make_live(headers, chat, found)
+        self.assertTrue(done.get("live"), done)
+        self.assertEqual(self.platform.accounts["111111"].budget, 150.0)
+        self.assertEqual([(c["account"], c["by"], c["to"]) for c in self.platform.changes], [("111111", "asha", 150.0)])
+        plan = json.loads(Path(done["plan"]).read_text())                       # the receipt is on the proposal
+        self.assertEqual((plan["applied"], plan["apply_results"][0]["status"]), (True, "applied"))
+        again = self.make_live(headers, chat, found)                            # never sent twice
+        self.assertIn("already live", again.get("error", ""))
+        self.assertEqual(len(self.platform.changes), 1)
+
+    def test_nothing_goes_live_without_the_exact_approval_or_with_read_access(self):
+        headers, chat, found = self.propose("asha", 150)
+        changed = self.make_live(headers, chat, found, approval_hash="0" * 64)
+        self.assertIn("not the proposal the user approved", changed.get("error", ""))
+        # Asha's access is lowered to READ after she saw the proposal: checked at the moment it would go live.
+        self.grant(self.accounts["Main"], self.people["asha"], "read")
+        refused = self.make_live(self.login("asha"), chat, found)
+        self.assertIn("READ & WRITE", refused.get("error", ""))
+        # Ravi has READ: he can ask for a proposal, not make it live.
+        ravi, ravi_chat, ravi_found = self.propose("ravi", 120)
+        self.assertIn("READ & WRITE", self.make_live(ravi, ravi_chat, ravi_found).get("error", ""))
+        self.assertEqual((self.platform.accounts["111111"].budget, self.platform.changes), (100.0, []))
+
+    def test_an_apply_command_runs_only_through_make_live(self):
+        headers = self.login("asha")
+        self.sign_in("asha", headers)
+        chat = self.conversation(headers, self.accounts["Main"])
+        seen = {}
+
+        async def agent(turn):
+            seen["tool"] = await turn.tool("bob_plugin_run", plugin="e2e-ads", command="budget-apply")
+            seen["code"] = await turn.tool("bob_plugin_run", plugin="e2e-ads", command="python run.py budget-apply")
+            seen["shell"] = await turn.shell("run", "e2e-ads", "budget-apply")
+            return "refused"
+
+        self.say(headers, chat, "Apply it", agent)
+        for way in ("tool", "code"):
+            self.assertIn("bob_make_live", json.dumps(seen[way]), seen[way])
+        self.assertNotEqual(seen["shell"][0], 0)
+        self.assertEqual(self.platform.changes, [])
+
+
+class SignInAndAccess(Journey):
+    def setUp(self):
+        super().setUp()
+        self.install_plugin()
+        self.set_up_client()
+
+    def report(self, headers, chat, resource=""):
+        found = {}
+
+        async def agent(turn):
+            found.update(await turn.tool("bob_plugin_run", plugin="e2e-ads",
+                                         command="report --from 2026-11-01 --to 2026-11-02" + resource))
+            return found.get("output") if found.get("exit_code") == 0 else "I could not get that."
+
+        return self.say(headers, chat, "Spend for the first two days?", agent), found
+
+    def test_without_a_sign_in_or_once_it_expires_bob_asks_the_person_to_sign_in(self):
+        asha = self.login("asha")
+        chat = self.conversation(asha, self.accounts["Main"])
+        answer, ran = self.report(asha, chat)
+        self.assertNotEqual(ran.get("exit_code"), 0)
+        self.assertIn("You need to sign in", answer["reply"])            # Bob's own reply, whatever the agent said
+        self.assertIn("e2e-ads (sign in)", answer["reply"])
+        self.sign_in("asha", asha)
+        answer, ran = self.report(asha, chat)
+        self.assertEqual(ran.get("exit_code"), 0, ran)
+        self.platform.revoke("asha")                       # the platform ends her sign-in
+        answer, ran = self.report(asha, chat)
+        self.assertNotEqual(ran.get("exit_code"), 0)
+        self.assertIn("You need to sign in", answer["reply"])
+        self.assertIn("e2e-ads (sign in again)", answer["reply"])
+
+    def test_a_person_reaches_only_the_accounts_they_were_given(self):
+        ravi = self.login("ravi")
+        self.sign_in("ravi", ravi)
+        chat = self.conversation(ravi, self.accounts["Main"])
+        answer, ran = self.report(ravi, chat, " --resource Second")
+        self.assertNotEqual(ran.get("exit_code"), 0, ran)
+        self.assertFalse([r for r in self.platform.requests if "222222" in r["path"]])
+        self.assertEqual(ravi.client.post(f"/api/conversations/{chat}/account", headers=ravi,
+                                          json={"account_id": self.accounts["Second"]}).status_code, 404)
+        self.grant(self.accounts["Second"], self.people["ravi"], "read")          # the Admin gives him Second
+        ravi = self.login("ravi")
+        chat = self.conversation(ravi, self.accounts["Second"])
+        answer, ran = self.report(ravi, chat)
+        self.assertEqual(ran.get("exit_code"), 0, ran)
+        self.assertEqual([r["path"] for r in self.platform.requests if r["path"].endswith("/report")],
+                         ["/accounts/222222/report"])
+
+
+
+class MemoryAndRestart(WithProposals):
+    def test_what_a_run_saves_is_kept_for_the_account_and_seen_in_later_conversations(self):
+        asha = self.login("asha")
+        self.sign_in("asha", asha)
+
+        async def report(turn):
+            ran = await turn.tool("bob_plugin_run", plugin="e2e-ads", command="report --from 2026-11-01 --to 2026-11-07")
+            return ran["output"]
+
+        self.say(asha, self.conversation(asha, self.accounts["Main"]), "Spend in week one?", report)
+        pages = [page["path"] for page in asha.client.get("/api/wiki", headers=asha).json()]
+        page = next(path for path in pages if path.endswith("reports/spend_2026-11-01_2026-11-07.md"))
+        self.assertIn("Spend 98, clicks 49", asha.client.get(f"/api/wiki/{page}", headers=asha).json()["content"])
+        seen = {}
+
+        async def look(turn):        # a later conversation: the agent finds the page in its wiki
+            seen["files"] = [str(p.relative_to(turn.workspace / "wiki")) for p in (turn.workspace / "wiki").rglob("*.md")]
+            return "ok"
+
+        self.say(asha, self.conversation(asha, self.accounts["Main"]), "What do we know already?", look)
+        self.assertIn(page, seen["files"])
+        ravi = self.login("ravi")                                  # Ravi reads Main: he sees it too
+        self.assertIn(page, [p["path"] for p in ravi.client.get("/api/wiki", headers=ravi).json()])
+
+    def test_a_proposal_is_recorded_and_can_be_made_live_after_bob_restarts(self):
+        headers, chat, found = self.propose("asha", 175)
+        posts = headers.client.get("/api/ledger", headers=headers).json()
+        self.assertTrue(any(post.get("kind") == "proposal" for post in posts), posts)
+        self.client.__exit__(None, None, None)                    # Bob restarts
+        from fastapi.testclient import TestClient
+        self.client = TestClient(self.app)
+        self.client.__enter__()
+        self.app.state.runner = self.agent
+        done = self.make_live(self.login("asha"), chat, found)
+        self.assertTrue(done.get("live"), done)
+        self.assertEqual(self.platform.accounts["111111"].budget, 175.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

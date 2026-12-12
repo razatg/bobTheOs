@@ -171,9 +171,12 @@ def make_live(request: Request, env: dict[str, str]) -> dict[str, object]:
     from kernel.runtime import handover
 
     target = _target(request, env)
-    plan_path = handover.conversation_file(request.plan, env)
-    if not plan_path:
+    seen = handover.conversation_file(request.plan, env)
+    if not seen:
         raise MakeLiveError(f"{request.plan} is not a file in this conversation")
+    plan_path, view = _real_file(seen, env)
+    if not os.access(plan_path, os.W_OK):     # the receipts must be recordable before anything is sent
+        raise MakeLiveError(f"{request.plan} cannot be updated, so a change made from it could not be recorded")
     with _one_at_a_time(target.resource.root / "locks", plan_path):
         plan = read_plan(plan_path)
         check_plan(plan, request.approval_hash)
@@ -185,6 +188,9 @@ def make_live(request: Request, env: dict[str, str]) -> dict[str, object]:
         now = _now()
         settled = settle(plan, found, code, request.command, now)
         write_plan(plan_path, settled)
+        if view:
+            from kernel.memory.wiki import show_in_view
+            show_in_view(*view)
         warning = ""
         try:   # something was sent: a decision that cannot be updated now is reported, not raised
             _on_decision(env, target.external_id, plan, "execution",
@@ -195,6 +201,24 @@ def make_live(request: Request, env: dict[str, str]) -> dict[str, object]:
     return {"live": settled["applied"], "plan": str(plan_path), "receipts": settled["apply_results"],
             "summary": str(found.get("summary") or ""), "warning": warning,
             "output": output[-8000:], "error": error[-4000:]}
+
+
+def _real_file(path: Path, env: dict[str, str]) -> tuple[Path, tuple[Path, Path, str] | None]:
+    """The file a proposal really is. One the agent sees in the conversation's wiki is a read-only copy of the
+    client wiki's (kernel.memory.wiki.build_view): its receipts go to the client wiki, and the copy is refreshed."""
+    state, shared, client = (env.get(key, "") for key in ("BOB_STATE_ROOT", "BOB_SHARED_STATE_ROOT",
+                                                          "BOB_CLIENT_INSTANCE_ID"))
+    if not (state and shared and client):
+        return path, None
+    view = (Path(state) / "wiki").resolve()
+    try:
+        relative = path.resolve().relative_to(view)
+    except ValueError:
+        return path, None
+    from kernel.memory.wiki import client_wiki
+    wiki = client_wiki(Path(shared), client).resolve()
+    real = wiki / relative
+    return (real, (view, wiki, str(relative))) if real.is_file() else (path, None)
 
 
 @dataclass(frozen=True)
@@ -264,6 +288,7 @@ def _run(target: _Target, command: str, plan: dict, files: list[tuple[str, Path]
         result = run_command(target.manifest, cli.package_dir(target.package), target.resource, command, [],
                              python=target.package.get("python") or sys.executable, sandbox=default_sandbox(),
                              extras=handed.extras)
+        handover.note_sign_in_needed(target.manifest, handed, result.stderr, env)
         found = _reported(handed)
     except RunError as exc:
         raise MakeLiveError(str(exc)) from None

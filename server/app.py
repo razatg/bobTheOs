@@ -1723,6 +1723,9 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     learned.add(normalize_scope_prompt(prompt))
                     save_learned_offscope(learned)
                     final = final[len(OFF_SCOPE_SENTINEL):].strip() or OFF_SCOPE_REPLY
+                # A plugin run through Bob's tools that needed this person's sign-in (kernel.runtime.handover)
+                auth_required = auth_required or bool(s.one(
+                    "SELECT 1 FROM job_events WHERE job_id=? AND event_type='sign_in_required'", (jid,)))
                 blocked = blocked_reply()
                 if blocked:
                     final = blocked

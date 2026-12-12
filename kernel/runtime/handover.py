@@ -104,6 +104,37 @@ def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
     return Handover(new_args, extras, handed, cleanup, wiki)
 
 
+SIGN_IN_REQUIRED = re.compile(r"(?m)^BOB_ERROR_CODE=SIGN_IN_REQUIRED\s*$")
+
+
+def note_sign_in_needed(manifest: PackageManifest, handover: Handover, stderr: str, env: dict[str, str]) -> bool:
+    """A run of a plugin that signs people in said it needs this person's sign-in (BOB_ERROR_CODE=
+    SIGN_IN_REQUIRED). Bob ends the turn with where to sign in (a `sign_in_required` event on the job); and when
+    the run had their sign-in, the service refused it, so they are asked to sign in again. True when noted."""
+    if manifest.sign_in is None or not SIGN_IN_REQUIRED.search(stderr or ""):
+        return False
+    db, user, client, job = (env.get(key, "") for key in ("BOB_METADATA_DB", "BOB_SCHEDULE_USER_ID",
+                                                          "BOB_CLIENT_INSTANCE_ID", "BOB_HOST_JOB_ID"))
+    if not (db and client):
+        return False
+    from datetime import datetime, timezone
+
+    from kernel.catalog.submit import SqliteStore
+    from kernel.identity import sign_in
+
+    store = SqliteStore(db)
+    try:
+        if handover.extras.sign_in_file and user:
+            sign_in.ask_again(store, user, client, manifest.name, "the service refused the sign-in")
+        if job:
+            number = store.one("SELECT COALESCE(MAX(event_id),0)+1 n FROM job_events WHERE job_id=?", (job,))["n"]
+            store.run("INSERT INTO job_events VALUES (?,?,?,?,?)", (job, number, "sign_in_required",
+                      json.dumps({"plugin": manifest.name}), datetime.now(timezone.utc).isoformat()))
+    finally:
+        store.db.close()
+    return True
+
+
 def result(handover: Handover) -> dict | None:
     """The command's result.json, if it left one."""
     if not handover.extras.result_dir:

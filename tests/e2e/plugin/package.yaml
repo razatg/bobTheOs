@@ -1,0 +1,57 @@
+# Bob's end-to-end test plugin: a made-up ad platform (tests/e2e/platform.py), never a real one. It uses every
+# part of the contract a real plugin uses. The harness puts the platform's addresses in place of {PLATFORM}
+# and {SECURE_PLATFORM} (its https address, which Bob's sign-in needs).
+name: e2e-ads
+version: 1
+contract: ver_1.1
+owner: bob-tests
+use_when: >-
+  Spend, clicks and daily budgets of accounts on the e2e test ad platform (Bob's end-to-end tests only).
+python: pyproject.toml
+test: python -m unittest discover -s tests
+resource_id:
+  label: Account id
+  pattern: '^[0-9]{6}$'
+resource_settings:
+  max_budget:
+    label: Highest daily budget a proposal may set
+    type: number
+    default: 500
+    min: 1
+client_settings:
+  api_base:
+    label: Platform address
+    type: text
+    default: '{PLATFORM}'
+secrets:
+  E2E_ADS_PARTNER_KEY: Partner key the platform gave this client
+sign_in:
+  oauth2:
+    authorize_url: '{SECURE_PLATFORM}/authorize'
+    token_url: '{SECURE_PLATFORM}/token'
+    scopes: [ads]
+  app:
+    client_id: App id
+    client_secret: {label: App secret, secret: true}
+network: [ads.e2e.test]        # the platform runs on this machine; bubblewrap cannot limit hosts anyway
+wiki: write
+produces: [report, proposal]
+writes: budget
+proposals: [budget]
+ledger:
+  budget-propose: proposal
+commands:
+  report:
+    run: python run.py report
+    about: The account's spend and clicks per day for a period, with the total
+    args:
+      from: {type: text, about: 'first day, YYYY-MM-DD', required: true}
+      to: {type: text, about: 'last day, YYYY-MM-DD', required: true}
+  budget-propose:
+    run: python run.py budget-propose
+    about: A proposal to change the account's daily budget, saved to the wiki, with its approval hash; changes nothing
+    args:
+      budget: {type: number, about: the new daily budget, required: true}
+  budget-apply:
+    run: python run.py budget-apply
+    about: Make an approved budget proposal live; runs only through bob_make_live

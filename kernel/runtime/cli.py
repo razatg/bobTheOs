@@ -158,6 +158,7 @@ def run_package_command(args: argparse.Namespace) -> int:
         result = run_command(manifest, package_dir(package), resource, args.package_command, handed.args,
                              python=package.get("python") or sys.executable, sandbox=default_sandbox(),
                              extras=handed.extras)
+        handover.note_sign_in_needed(manifest, handed, result.stderr, dict(os.environ))
         sys.stdout.write(handover.outside_paths(handed, result.stdout))
         sys.stderr.write(handover.outside_paths(handed, result.stderr))
         if result.exit_code == 0:
