@@ -68,11 +68,12 @@ or URL with a password into the review.
 
 ## 5. Submit
 
-Run its test yourself first, in its folder (`package.yaml`'s `test`, e.g. `python -m unittest discover -s tests`).
-Then call `bob_plugin_submit` with the folder (`plugins/<name>`), the `review`, and, if it came from GitHub, the
-`source` bob_plugin_fetch returned. Bob checks it, installs its libraries and runs its test with no keys and no
-network. If Bob refuses it, tell the person what its author must fix (section 2); never change the plugin to get
-it through.
+Call `bob_plugin_submit` with the folder (`plugins/<name>`), the `review`, and, if it came from GitHub, the
+`source` bob_plugin_fetch returned. Bob checks it, installs its libraries (exactly its `uv.lock` when it has one)
+and runs its test there, with no keys and no network. Do not run its test or install anything in your own shell
+first: your shell has none of its libraries, so failures there say nothing about the plugin. Only the result of
+`bob_plugin_submit` counts. If Bob refuses it, tell the person what its author must fix (section 2); never
+change the plugin to get it through.
 
 ## 6. Tell them what happens next
 
