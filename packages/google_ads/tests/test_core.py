@@ -802,6 +802,24 @@ class TestProcessedPeriodMaterialization(unittest.TestCase):
         args.update(overrides)
         return argparse.Namespace(**args)
 
+    def test_slice_campaigns_takes_date_ranges_and_says_what_to_pull_when_one_is_missing(self):
+        customer, _cur, _base = self._write_campaign_network_pair()
+        saved_load_profile = dp.load_profile
+        dp.load_profile = lambda required=False: {"google_ads_customer_id": customer, "primary_goal": "installs"}
+        self.addCleanup(lambda: setattr(dp, "load_profile", saved_load_profile))
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            dp.slice_campaigns(self._slice_args("2026-06-01..2026-06-07", "2026-05-25..2026-05-31"))
+        self.assertIn("Brand Stable", out.getvalue())
+        for current, expected in (("2026-07-01..2026-07-07", "--from 2026-07-01 --to 2026-07-07"),
+                                  ("missing.csv", "file not found: missing.csv"),
+                                  ("2026-07-01..july", "neither a file nor a date range")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+                dp.slice_campaigns(self._slice_args(current, "2026-05-25..2026-05-31"))
+            self.assertIn(expected, err.getvalue())
+
     def test_slice_campaigns_can_show_named_segment_network_split(self):
         customer, cur_path, base_path = self._write_campaign_network_pair()
         saved_load_profile = dp.load_profile

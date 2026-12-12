@@ -2,6 +2,13 @@
 
 Each version's changes, newest first. The Admin reads this before approving an update.
 
+## 3
+
+- `slice-campaigns --current/--baseline` also take a date range (`YYYY-MM-DD..YYYY-MM-DD`), found among the
+  account's processed files. A missing period or file now says what to fetch and aggregate instead of crashing.
+- Those two options are described correctly in `package.yaml` (version 2 called them date ranges when they took
+  only files).
+
 ## 2
 
 - Moved out of Bob into its own folder of `bobTheOs-plugins`; the code is unchanged.

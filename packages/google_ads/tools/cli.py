@@ -147,8 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["yesterday_vs_sdlw", "wow", "mom", "mtd"],
         help="period pair for auto-detecting processed campaign-network files",
     )
-    slice_parser.add_argument("--current", help="explicit current-period processed campaign-network CSV")
-    slice_parser.add_argument("--baseline", help="explicit baseline processed campaign-network CSV")
+    slice_parser.add_argument("--current", help="current period: YYYY-MM-DD..YYYY-MM-DD, or a processed campaign-network CSV")
+    slice_parser.add_argument("--baseline", help="baseline period: YYYY-MM-DD..YYYY-MM-DD, or a processed campaign-network CSV")
     slice_parser.add_argument("--output", help="write full comparison CSV to this path")
     slice_parser.add_argument("--output-network", help="write campaign × network comparison CSV to this path")
     slice_parser.add_argument("--goal", choices=["installs", "in_app_conversions"])

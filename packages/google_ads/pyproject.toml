@@ -1,6 +1,6 @@
 [project]
 name = "bob-plugin-google-ads"   # not "google-ads": that is the Google library it uses
-version = "2"
+version = "3"
 requires-python = ">=3.12"
 # Every library the plugin needs, pinned to the version it was tested with.
 dependencies = [

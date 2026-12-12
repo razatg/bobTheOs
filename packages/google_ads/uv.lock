@@ -39,7 +39,7 @@ wheels = [
 
 [[package]]
 name = "bob-plugin-google-ads"
-version = "2"
+version = "3"
 source = { virtual = "." }
 dependencies = [
     { name = "garf-executors" },

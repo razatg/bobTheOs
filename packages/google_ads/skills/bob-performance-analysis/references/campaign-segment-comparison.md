@@ -28,6 +28,10 @@ Use for questions comparing performance of a named campaign group — e.g. "all 
 ./bob slice-campaigns --name-contains "Stable" \
   --output data/processed/campaign-slices/stable-yesterday-vs-sdlw.csv
 
+# Explicit periods (each must already be aggregated)
+./bob slice-campaigns --name-contains "Stable" \
+  --current 2026-06-01..2026-06-07 --baseline 2026-05-25..2026-05-31
+
 # Explicit files (if auto-detection fails)
 ./bob slice-campaigns \
   --name-contains "Stable" \

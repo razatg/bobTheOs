@@ -1,5 +1,5 @@
 name: google-ads
-version: 2                 # this plugin's release; each release has a CHANGELOG.md entry
+version: 3                 # this plugin's release; each release has a CHANGELOG.md entry
 contract: ver_1.1
 owner: engineering
 use_when: >-
@@ -291,10 +291,11 @@ commands:                    # each: what it runs, what it does, the --options i
         default: yesterday_vs_sdlw
       current:
         type: text
-        about: the period to look at, YYYY-MM-DD..YYYY-MM-DD, instead of period
+        about: 'the period to look at, with baseline, instead of period: YYYY-MM-DD..YYYY-MM-DD, or a processed
+          campaign-network CSV'
       baseline:
         type: text
-        about: the period to compare with, YYYY-MM-DD..YYYY-MM-DD
+        about: 'the period to compare with: YYYY-MM-DD..YYYY-MM-DD, or a processed campaign-network CSV'
       goal: *id001
       summary:
         type: flag

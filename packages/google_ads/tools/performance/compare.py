@@ -384,6 +384,29 @@ def _print_segment_network_results(
         print(f"\ncampaign × network comparison written: {output_path}")
 
 
+def _slice_side(value: str, customer_id: str | None) -> Path:
+    """One side of an explicit slice: a processed campaign-network CSV, or a date range (YYYY-MM-DD..YYYY-MM-DD)
+    found among the account's processed files. Stops with what to pull when it is not there."""
+    start, sep, end = value.partition("..")
+    if sep:
+        try:
+            window = (dt.date.fromisoformat(start.strip()), dt.date.fromisoformat(end.strip()))
+        except ValueError:
+            die(f"--current/--baseline: {value!r} is neither a file nor a date range YYYY-MM-DD..YYYY-MM-DD")
+        found = find_processed_files_for_period("campaign-network", [window], customer_id)[0]
+        if found:
+            return found
+        die(f"processed campaign-network file not found for {window[0]}..{window[1]}\n"
+            f"Fetch and aggregate:\n"
+            f"  ./bob fetch --query campaign_network_period --from {window[0]} --to {window[1]}\n"
+            f"  ./bob aggregate --grain campaign_network_period --from {window[0]} --to {window[1]}")
+    path = Path(value).expanduser()
+    if not path.is_file():
+        die(f"--current/--baseline: file not found: {value}\n"
+            "Give a processed campaign-network CSV, or a date range YYYY-MM-DD..YYYY-MM-DD")
+    return path
+
+
 def slice_campaigns(args: argparse.Namespace) -> None:
     profile = load_profile(required=False)
     primary_goal = args.goal or profile.get("primary_goal") or "in_app_conversions"
@@ -396,8 +419,8 @@ def slice_campaigns(args: argparse.Namespace) -> None:
     windows: list[tuple[dt.date, dt.date]] | None = None
 
     if args.current and args.baseline:
-        current_path: Path | None = Path(args.current).expanduser()
-        baseline_path: Path | None = Path(args.baseline).expanduser()
+        current_path: Path | None = _slice_side(args.current, customer_id)
+        baseline_path: Path | None = _slice_side(args.baseline, customer_id)
         cur_window = _period_window_from_path(current_path)
         base_window = _period_window_from_path(baseline_path)
         if cur_window and base_window:
