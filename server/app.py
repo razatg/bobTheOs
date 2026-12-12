@@ -1192,7 +1192,7 @@ def job_plugins(store, job_id):
         except (TypeError,ValueError): continue
         item=payload.get('item') or {}
         if payload.get('type')!='item.completed': continue
-        name=_step_plugin(item,BOB_TOOLS)
+        name=_step_plugin(store,item,BOB_TOOLS)
         if name:
             ok=item.get('exit_code') in (None,0) and item.get('status')!='failed'
             used[name]=used.get(name,False) or ok
@@ -1203,10 +1203,14 @@ BOB_OWN_COMMANDS = {'ledger','brief','search','skills','decision','resources','l
                     'self-improve','resolve-dates','snapshot-pull'}
 
 
-def _command_owner(command):
-    """The built-in plugin that declares `command` (./bob <command> finds the plugin in the chat that does)."""
+def _command_owner(store, command):
+    """The plugin that declares `command` (./bob <command> finds the plugin in the chat that does): one that
+    ships with Bob, or a live one an Admin installed."""
     from kernel.catalog.builtin import builtin_packages
-    for package in builtin_packages(ROOT / 'packages'):
+    from kernel.catalog.registry import _record
+    found = list(builtin_packages(ROOT / 'packages'))
+    found += [_record(row) for row in store.all("SELECT * FROM packages WHERE status='live' ORDER BY name, version DESC")]
+    for package in found:
         try:
             if command in package.manifest().commands:
                 return package.manifest().name
@@ -1215,11 +1219,11 @@ def _command_owner(command):
     return None
 
 
-def _step_plugin(item, tools):
+def _step_plugin(store, item, tools):
     if item.get('tool')=='bob' and item.get('subcommand')=='run':
         return item.get('action')
     if item.get('tool')=='bob' and item.get('subcommand') and item.get('subcommand') not in BOB_OWN_COMMANDS:
-        return _command_owner(item['subcommand'])   # ./bob <command>: the plugin that declares it
+        return _command_owner(store,item['subcommand'])   # ./bob <command>: the plugin that declares it
     if item.get('type') in {'mcp_tool_call','mcp_call'}:
         owner=tools.get(item.get('tool'))
         return (item.get('plugin') or None) if str(owner or '').startswith('ability:') else owner   # an ability's tool: the plugin it ran

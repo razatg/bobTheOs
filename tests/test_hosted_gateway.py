@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 from tests import google_fixtures as google_ads
 from kernel.identity import sign_in as user_sign_in
-from tests.google_fixtures import add_google_account, configure_google_app, connect_google, grant
+from tests.google_fixtures import add_google_account, connect_google, grant
 
 class FakeRunner:
     def __init__(self):
@@ -194,58 +194,6 @@ class GatewayTests(unittest.TestCase):
         self.assertNotIn('ANSWER CONTRACT', prompt)
         self.assertIn('check it again now', prompt)
 
-    def test_google_ads_settings_and_goals_are_set_like_any_plugins_and_reach_its_commands(self):
-        from kernel.identity import resources as res
-        from packages.google_ads.tools.platform.core import load_profile
-        from server.package_chat import _resource_info
-        csrf = self.bootstrap()
-        h = {'X-CSRF-Token': csrf}
-        store = self.app.state.store
-        client_id = store.one('SELECT id FROM client_instances')['id']
-        base = f'/api/admin/clients/{client_id}/resources'
-        account = {'package_name': 'google-ads', 'name': 'Example', 'external_id': '1234567890'}
-        self.assertEqual(self.client.post(base, headers=h, json=account).status_code, 409)   # switched off
-        self.client.put(f'/api/admin/clients/{client_id}/packages/google-ads/enabled', headers=h, json={'enabled': True})
-        refused = self.client.post(base, headers=h, json={**account, 'external_id': '123-456-7890'})
-        self.assertEqual(refused.status_code, 400)                       # its manifest says: 10 digits, no dashes
-        self.assertIn('customer ID', refused.text)
-        created = self.client.post(base, headers=h, json=account)
-        self.assertEqual(created.status_code, 200, created.text)
-        rid = created.json()['id']
-        bad = self.client.put(f'{base}/{rid}/settings', headers=h, json={'settings': {'creative_lookback_days': 45}})
-        self.assertEqual(bad.status_code, 400)                           # its manifest says 1–30
-        configured = self.client.put(f'{base}/{rid}/settings', headers=h, json={'settings': {
-            'primary_goal': 'installs', 'currency': 'INR', 'cac_ceiling': 75, 'bid_budget_change_pct': 5}})
-        self.assertEqual(configured.status_code, 200, configured.text)
-        renamed = self.client.patch(f'{base}/{rid}', headers=h, json={'name': 'Renamed', 'is_active': True})
-        self.assertEqual((renamed.status_code, renamed.json()['name']), (200, 'Renamed'))
-        settings = renamed.json()['settings']
-        self.assertEqual((settings['primary_goal'], settings['currency'], settings['cac_ceiling'],
-                          settings['bid_budget_change_pct'], settings['creative_lookback_days']), ('installs', 'INR', 75, 5, 15))
-        goals = {'objective': 'Grow efficiently', 'targets': {'cpi': 40},
-                 'usual_approach': {'cac_reference': 75, 'typical_change_pct': 5, 'preferred_wait_days': 14},
-                 'priority_order': ['monthly budget', 'efficiency', 'volume'], 'review_date': '2026-12-31'}
-        saved = self.client.put(f'{base}/{rid}/goals', headers=h, json=goals)
-        self.assertEqual(saved.status_code, 200, saved.text)
-        self.assertEqual(self.client.put(f'{base}/{rid}/goals', headers=h, json={'review_date': 'soon'}).status_code, 400)
-        self.set_mcc(client_id, h, '222-222-2222')
-        resource = res.get_resource(store, client_id, rid)
-        info = _resource_info(store, google_ads.manifest(), [resource])['Renamed']
-        self.assertEqual(info['settings']['mcc_id'], '222-222-2222')     # the client's setting reaches every run
-        root = Path(self.tmp.name) / 'runtime-goals'
-        root.mkdir()
-        from kernel.runtime.handover import _resource_variables
-        with patch.dict(os.environ, dict(_resource_variables({**info, 'name': 'Renamed'}))):
-            profile = load_profile()
-        self.assertEqual((profile['google_ads_customer_id'], profile['account_name']), ('1234567890', 'Renamed'))
-        self.assertEqual(profile['goals']['priority_order'], goals['priority_order'])
-        self.assertEqual(profile['goals']['targets'], {'cpi': 40})
-        self.assertEqual(profile['goals']['usual_approach'], goals['usual_approach'])
-        self.assertEqual((profile['primary_goal'], profile['cac_ceiling']), ('installs', 75))
-
-        from packages.google_ads.apply.goals import with_goal_aliases
-        profile['goals']['usual_approach']['typical_change_pct'] = 15
-        self.assertEqual(with_goal_aliases(profile)['bid_budget_change_pct'], 15)
 
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
@@ -566,15 +514,6 @@ class GatewayTests(unittest.TestCase):
         self.assertTrue(response.json()['reused_orphan'])
         self.assertIsNotNone(s.one('SELECT 1 FROM client_memberships WHERE user_id=? AND client_instance_id=?',('orphan-id',client_id)))
 
-    def test_selected_account_prompt_has_compact_knowledge_rule(self):
-        from kernel.runtime.prompt import conversation_prompt
-        prompt=conversation_prompt('What does GSR2Net mean?',[],focus='Demand',permission='read')
-        self.assertIn('Focus of this chat: Demand (permission read)',prompt)
-        self.assertIn('do not repeat an earlier failure from memory',prompt)
-        self.assertNotIn('client KT',prompt)
-        self.assertNotIn('MANAGEMENT',prompt)
-        rules=(Path(__file__).resolve().parents[1]/'packages'/'google_ads'/'AGENTS.md').read_text()
-        self.assertLess(rules.index('./bob search'), rules.index('./bob brief'))
 
     def test_admin_observability_is_lightweight_and_reads_history(self):
         csrf=self.bootstrap()
@@ -710,22 +649,6 @@ class GatewayTests(unittest.TestCase):
         from server.app import safe_wiki_path
         with self.assertRaises(Exception): safe_wiki_path('../outside')
 
-    def test_bob_state_paths_follow_persistent_client_root(self):
-        script = (
-            "from packages.google_ads.tools.platform.core import STATE_ROOT, PROCESSED_DIR, account_wiki_dir; "
-            "print(STATE_ROOT); print(PROCESSED_DIR); "
-            "print(account_wiki_dir('123-456-7890'))"
-        )
-        env = dict(os.environ, BOB_STATE_ROOT=self.workspace)
-        paths = subprocess.check_output(
-            [sys.executable, "-c", script], cwd=ROOT, env=env, text=True
-        ).splitlines()
-        workspace = Path(self.workspace).resolve()
-        self.assertEqual(paths, [
-            str(workspace),
-            str(workspace / 'data' / 'processed'),
-            str(workspace / 'wiki' / '1234567890'),
-        ])
 
     def test_codex_prompt_uses_conversation_account_not_typed_account(self):
         from server.app import prompt_for_selected_account
@@ -736,82 +659,8 @@ class GatewayTests(unittest.TestCase):
         internal=prompt_for_selected_account(s,row,'What happened in Secondary Account?')
         self.assertEqual(internal,'What happened in another account?')
 
-    def test_admin_google_config_and_user_oauth_connection(self):
-        admin_csrf=self.bootstrap()
-        configured=self.configure_google(admin_csrf,{
-            'developer_token':'dev-token','mcc_id':'123-456-7890','client_id':'client-id','client_secret':'client-secret'})
-        self.assertEqual(configured.status_code,200,configured.text)
-        client_id=self.app.state.store.one('SELECT id FROM client_instances ORDER BY created_at LIMIT 1')['id']
-        from server.package_chat import client_settings
-        self.assertEqual(client_settings(self.app.state.store,client_id,google_ads.manifest())['mcc_id'],'123-456-7890')
-        self.assertNotIn('dev-token',configured.text)
-        invite=self.client.post('/api/admin/invites',headers={'X-CSRF-Token':admin_csrf},json={}).json()['code']
-        member=self.client.post('/auth/invite/redeem',json={'code':invite,'identifier':'member@example.com','password':'another-secure-password'})
-        member_csrf=member.json()['csrf']
-        self.assertEqual(self.google_sign_in('member@example.com'),'not_signed_in')
-        start=self.client.post('/api/plugins/google-ads/sign-in/start',headers={'X-CSRF-Token':member_csrf})
-        self.assertEqual(start.status_code,200,start.text)
-        query=parse_qs(urlparse(start.json()['authorization_url']).query)
-        self.assertEqual(query['scope'],['https://www.googleapis.com/auth/adwords'])
-        self.assertEqual(query['access_type'],['offline'])
-        # One address, registered once with each service, serves every plugin's sign-in.
-        self.assertTrue(query['redirect_uri'][0].endswith('/api/sign-in/callback'),query['redirect_uri'])
-        with patch('kernel.identity.sign_in._exchange',return_value={'refresh_token':'user-refresh','scope':'https://www.googleapis.com/auth/adwords'}):
-            callback=self.client.get('/api/sign-in/callback',params={'code':'auth-code','state':query['state'][0]})
-        self.assertEqual(callback.status_code,200,callback.text)
-        self.assertEqual(self.google_sign_in('member@example.com'),'signed_in')
-        connection=self.app.state.store.one('SELECT * FROM user_sign_ins')
-        self.assertEqual(self.app.state.secrets.get(connection['token_ref']),'user-refresh')
 
-    def test_a_users_sign_in_exists_only_while_its_job_runs(self):
-        csrf=self.bootstrap(); s=self.app.state.store
-        client_id=s.one('SELECT id FROM client_instances')['id']; user_id=s.one('SELECT id FROM users')['id']
-        configure_google_app(s,self.app.state.secrets)
-        add_google_account(s,client_id,'signed-in-account','1234567890','Demand',active=1)
-        connect_google(s,user_id,client_id,refresh_ref=self.app.state.secrets.put('job-refresh'))
-        seen={}
-        class SignInRunner(FakeRunner):
-            async def run(inner, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
-                path=Path(policy.environment['BOB_SIGN_INS_FILE'])
-                seen.update(path=path, during=path.exists() and 'job-refresh' in path.read_text(), workspace=Path(workspace))
-                return await FakeRunner.run(inner, backend, session_id, prompt, workspace, policy, emit, cancel_event)
-        self.app.state.runner=SignInRunner()
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
-        conversation=self.client.post(f'/api/conversations/{conversation}/account',headers={'X-CSRF-Token':csrf},json={'account_id':'signed-in-account'}).json()['conversation_id']
-        sent=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},json={'content':'hello'})
-        self.assertEqual(sent.status_code,200,sent.text)
-        import time
-        for _ in range(100):
-            if seen and not seen['path'].exists(): break
-            time.sleep(.05)
-        self.assertTrue(seen['during'])
-        self.assertFalse(seen['path'].exists())
-        self.assertFalse(seen['path'].is_relative_to(seen['workspace'].parent))
-        leaked=[p for p in seen['workspace'].parent.rglob('*') if p.is_file() and not p.is_symlink()
-                and 'job-refresh' in p.read_text(errors='ignore')]
-        self.assertEqual(leaked,[])
 
-    def test_admin_can_ask_a_user_to_sign_in_to_google_again(self):
-        admin_csrf=self.bootstrap(); s=self.app.state.store
-        client_id=s.one('SELECT id FROM client_instances')['id']
-        added=self.client.post(f'/api/admin/clients/{client_id}/users',headers={'X-CSRF-Token':admin_csrf},json={
-            'identifier':'renew@example.com','password':'renew-password'})
-        self.assertEqual(added.status_code,200,added.text)
-        user_id=added.json()['user']['id']; refresh_ref=self.app.state.secrets.put('old-refresh-token')
-        connect_google(s,user_id,client_id,refresh_ref=refresh_ref)
-        required=self.client.post(f'/api/admin/clients/{client_id}/plugins/google-ads/users/{user_id}/sign-in-again',headers={'X-CSRF-Token':admin_csrf})
-        self.assertEqual(required.status_code,200,required.text)
-        self.assertEqual(required.json()['status'],'sign_in_again')
-        connection=s.one('SELECT status,last_error,token_ref FROM user_sign_ins WHERE user_id=?',(user_id,))
-        self.assertEqual(connection['status'],'sign_in_again')
-        self.assertIn('Admin',connection['last_error'])
-        self.assertEqual(self.app.state.secrets.get(connection['token_ref']),'old-refresh-token')
-        state_root=Path(self.tmp.name)/'reauth-runtime'; stale=state_root/'.bob'/'runtime'/f'google-ads-{user_id}.yaml'
-        stale.parent.mkdir(parents=True); stale.write_text('refresh_token: old-refresh-token\n')
-        from server.app import remove_old_credential_copies
-        remove_old_credential_copies(state_root)
-        self.assertFalse(stale.exists())
-        self.assertEqual(self.google_sign_in('renew@example.com'),'sign_in_again')
 
     def test_admin_account_permission_grant_and_revoke(self):
         admin_csrf=self.bootstrap(); s=self.app.state.store
@@ -1024,64 +873,7 @@ class GatewayTests(unittest.TestCase):
         alpha=next(client for client in clients.json() if client['display_name']=='Alpha')
         self.assertEqual(alpha['scheduling_timezone'],'Europe/London')
 
-    def test_super_admin_creates_client_and_client_sets_up_in_chat(self):
-        admin_csrf=self.bootstrap()
-        config=self.configure_google(admin_csrf,{
-            'developer_token':'dev-token','client_id':'client-id','client_secret':'client-secret','mcc_id':'1234567890'})
-        self.assertEqual(config.status_code,200,config.text)
-        created=self.create_client(admin_csrf,{
-            'name':'Beta','slug':'beta','identifier':'owner@beta.com','password':'beta-owner-password',
-            'accounts':[{'account_name':'Beta Demand','customer_id':'111-111-1111'}]})
-        self.assertEqual(created.status_code,200,created.text)
-        client_login=self.client.post('/auth/login',json={'identifier':'owner@beta.com','password':'beta-owner-password'})
-        self.assertEqual(client_login.status_code,200,client_login.text)
-        client_csrf=client_login.json()['csrf']
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':client_csrf}).json()['id']
-        google=next(p for p in self.client.get('/api/packages').json() if p['name']=='google-ads')
-        self.assertEqual(google['sign_in']['label'],'sign in')
-        response=self.client.post(google['sign_in']['start'],headers={'X-CSRF-Token':client_csrf},params={'return_path':f'/?conversation={conversation}'})
-        self.assertEqual(response.status_code,200,response.text)
-        self.assertIn('https://accounts.google.com/o/oauth2/v2/auth',response.json()['authorization_url'])
-        state=parse_qs(urlparse(response.json()['authorization_url']).query)['state'][0]
-        with patch('kernel.identity.sign_in._exchange',return_value={'refresh_token':'beta-refresh','scope':'https://www.googleapis.com/auth/adwords'}):
-            callback=self.client.get('/api/sign-in/callback',params={'code':'auth-code','state':state})
-        self.assertEqual(callback.status_code,200,callback.text)
-        self.assertEqual(self.google_sign_in('owner@beta.com'),'signed_in')
-        messages=self.client.get(f'/api/conversations/{conversation}').json()['messages']
-        self.assertEqual(messages[-1]['content'],"You're signed in to google-ads. What would you like to look at first?")
-        google=next(p for p in self.client.get('/api/packages').json() if p['name']=='google-ads')
-        self.assertNotIn('sign_in',google)
 
-    def test_multi_client_admin_console_is_client_scoped(self):
-        admin_csrf=self.bootstrap()
-        configured=self.configure_google(admin_csrf,{
-            'developer_token':'global-dev-token','client_id':'bob-client-id','client_secret':'bob-client-secret'})
-        self.assertEqual(configured.status_code,200,configured.text)
-        created=self.create_client(admin_csrf,{
-            'name':'Alpha','slug':'alpha','mcc_name':'Alpha MCC','mcc_id':'222-222-2222',
-            'identifier':'owner@alpha.com','password':'alpha-owner-password',
-            'accounts':[{'account_name':'Demo Demand','customer_id':'123-456-7890'},
-                        {'account_name':'Demo Brand','customer_id':'987-654-3210'}]})
-        self.assertEqual(created.status_code,200,created.text)
-        client_id=created.json()['client']['id']
-        detail=self.client.get(f'/api/admin/clients/{client_id}',headers={'X-CSRF-Token':admin_csrf})
-        self.assertEqual(detail.status_code,200,detail.text)
-        payload=detail.json()
-        self.assertNotIn('mcc_id',payload['client'])
-        self.assertEqual(sorted(r['external_id'] for r in payload['resources'] if r['package_name']=='google-ads'),['1234567890','9876543210'])
-        self.assertEqual(google_ads.manager_account(self.app.state.store,client_id),{'mcc_id':'2222222222','mcc_name':'Alpha MCC'})
-        plugins={p['name']:p for p in self.client.get(f'/api/admin/clients/{client_id}/packages',headers={'X-CSRF-Token':admin_csrf}).json()}
-        self.assertEqual(plugins['google-ads']['client_values'],{'mcc_id':'222-222-2222','mcc_name':'Alpha MCC'})
-        owner_id=next(u['id'] for u in payload['users'] if u['email_or_identifier']=='owner@alpha.com')
-        permissions=self.app.state.store.all('''SELECT a.external_id AS customer_id,ua.permission FROM resource_grants ua
-          JOIN resources a ON a.id=ua.resource_id WHERE ua.user_id=? ORDER BY a.external_id''',(owner_id,))
-        self.assertEqual([(x['customer_id'],x['permission']) for x in permissions],[('1234567890','read'),('9876543210','read')])
-        users=self.client.get(f'/api/admin/users?client_instance_id={client_id}',headers={'X-CSRF-Token':admin_csrf})
-        self.assertEqual([u['email_or_identifier'] for u in users.json()],['admin','owner@alpha.com'])
-        app=self.client.get('/api/admin/plugins/google-ads/sign-in-app',headers={'X-CSRF-Token':admin_csrf})
-        self.assertEqual(app.status_code,200,app.text)
-        self.assertTrue(app.json()['configured'])
-        self.assertNotIn('bob-client-secret',app.text); self.assertNotIn('global-dev-token',app.text)
 
     def test_admin_ui_contains_main_navigation_and_client_screens(self):
         html=(Path('server/static/index.html')).read_text()
@@ -1102,9 +894,8 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('MAXIMUM PEOPLE',js)
         self.assertIn("client_instance_id:selectedClientId",js)
         self.assertIn('read-only access to all active accounts',js)
-        # Every plugin, Google Ads too, is set up on the same PLUGINS tab: its accounts, their settings and goals,
-        # and settings for the whole client (Google Ads' manager account is one). No plugin has its own screen.
-        self.assertFalse(Path('packages/google_ads/static').exists())
+        # Every plugin is set up on the same PLUGINS tab: its accounts, their settings and goals, and settings for
+        # the whole client. No plugin has its own screen.
         packages_screen=(Path('server/static/packages.js')).read_text()
         for label in ('+ ADD RESOURCE','GOALS','FOR THE WHOLE CLIENT','ACTIVE'):
             self.assertIn(label,packages_screen)
@@ -1294,17 +1085,6 @@ class GatewayTests(unittest.TestCase):
         import time; time.sleep(.35)
         self.assertEqual(self.client.get(f'/api/conversations/{conversation}/active-job').json(),None)
 
-    def test_google_ads_manager_account_accepts_dashed_nine_digit_mcc(self):
-        csrf=self.bootstrap()
-        clients=self.client.get('/api/admin/clients',headers={'X-CSRF-Token':csrf}).json()
-        client_id=clients[0]['id']
-        self.assertNotIn('mcc_id',clients[0])
-        h={'X-CSRF-Token':csrf}
-        self.client.put(f'/api/admin/clients/{client_id}/packages/google-ads/enabled',headers=h,json={'enabled':True})
-        response=self.set_mcc(client_id,h,'12-345-6789','Demo MCC')
-        self.assertEqual(response.status_code,200,response.text)
-        self.assertEqual(google_ads.manager_account(self.app.state.store,client_id)['mcc_id'],'123456789')
-        self.assertEqual(self.set_mcc(client_id,h,'123').status_code,400)
 
     def test_admin_validates_and_updates_client_scheduling_timezone(self):
         csrf=self.bootstrap()
@@ -1320,149 +1100,10 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(invalid.status_code,400,invalid.text)
         self.assertIn('valid IANA timezone',invalid.text)
 
-    def test_focus_switch_keeps_the_thread_and_its_history(self):
-        admin_csrf=self.bootstrap()
-        created=self.create_client(admin_csrf,{
-            'name':'Alpha','slug':'alpha','identifier':'owner@alpha.com','password':'alpha-owner-password',
-            'accounts':[{'account_name':'Demand','customer_id':'111-111-1111'},
-                        {'account_name':'Supply','customer_id':'222-222-2222'}]})
-        self.assertEqual(created.status_code,200,created.text)
-        login=self.client.post('/auth/login',json={'identifier':'owner@alpha.com','password':'alpha-owner-password'})
-        csrf=login.json()['csrf']
-        accounts={row['account_name']:row['id'] for row in self.client.get('/api/accounts').json()}
-        source=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
-        self.app.state.store.run('''UPDATE conversations SET agent_session_id=?,workspace_id=?,title=? WHERE id=?''',
-                                 ('demand-thread','demand-workspace','Demand history',source))
-        self.app.state.store.run('INSERT INTO messages (id,conversation_id,role,content,status,created_at) VALUES (?,?,?,?,?,?)',
-                                 ('demand-message',source,'user','Keep this demand context','completed','2026-09-13T00:00:00+00:00'))
 
-        switched=self.client.post(f'/api/conversations/{source}/account',headers={'X-CSRF-Token':csrf},
-                                  json={'account_id':accounts['Supply']})
-        self.assertEqual(switched.status_code,200,switched.text)
-        target=switched.json()
-        # B5: every resource is in scope, so changing the focus keeps the thread and its history.
-        self.assertEqual((target['conversation_id'],target['created'],target['account_id']),(source,False,accounts['Supply']))
-        source_row=self.app.state.store.one('SELECT resource_id,agent_session_id,workspace_id,title FROM conversations WHERE id=?',(source,))
-        self.assertEqual(tuple(source_row),(accounts['Supply'],'demand-thread','demand-workspace','Demand history'))
-        self.assertEqual(self.client.get(f'/api/conversations/{source}').json()['messages'][0]['content'],'Keep this demand context')
-        info=self.client.get('/api/agent-info',params={'conversation_id':source})
-        self.assertEqual(info.status_code,200,info.text)
-        self.assertEqual(info.json()['account_name'],'Supply')
 
-    def test_account_switch_is_rejected_while_the_loaded_conversation_has_a_running_job(self):
-        admin_csrf=self.bootstrap(); self.app.state.runner=SlowRunner()
-        created=self.create_client(admin_csrf,{
-            'name':'Alpha','slug':'alpha','identifier':'owner@alpha.com','password':'alpha-owner-password',
-            'accounts':[{'account_name':'Demand','customer_id':'111-111-1111'},
-                        {'account_name':'Supply','customer_id':'222-222-2222'}]})
-        login=self.client.post('/auth/login',json={'identifier':'owner@alpha.com','password':'alpha-owner-password'})
-        csrf=login.json()['csrf']
-        accounts={row['account_name']:row['id'] for row in self.client.get('/api/accounts').json()}
-        source=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
-        job=self.client.post(f'/api/conversations/{source}/messages',headers={'X-CSRF-Token':csrf},json={'content':'slow report'})
-        self.assertEqual(job.status_code,200,job.text)
-        blocked=self.client.post(f'/api/conversations/{source}/account',headers={'X-CSRF-Token':csrf},json={'account_id':accounts['Supply']})
-        self.assertEqual(blocked.status_code,409,blocked.text)
-        import time; time.sleep(.4)
 
-    def test_different_conversations_get_isolated_account_runtime(self):
-        admin_csrf=self.bootstrap()
-        configured=self.configure_google(admin_csrf,{
-            'developer_token':'dev-token','client_id':'client-id','client_secret':'client-secret','mcc_id':'1234567890'})
-        self.assertEqual(configured.status_code,200,configured.text)
-        created=self.create_client(admin_csrf,{
-            'name':'Alpha','slug':'alpha','identifier':'owner@alpha.com','password':'alpha-owner-password',
-            'accounts':[{'account_name':'Demand','customer_id':'111-111-1111'},
-                        {'account_name':'Supply','customer_id':'222-222-2222'}]})
-        self.assertEqual(created.status_code,200,created.text)
-        login=self.client.post('/auth/login',json={'identifier':'owner@alpha.com','password':'alpha-owner-password'})
-        csrf=login.json()['csrf']
-        with patch('kernel.identity.sign_in._exchange',return_value={'refresh_token':'user-refresh','scope':'https://www.googleapis.com/auth/adwords'}):
-            start=self.client.post('/api/plugins/google-ads/sign-in/start',headers={'X-CSRF-Token':csrf})
-            state=parse_qs(urlparse(start.json()['authorization_url']).query)['state'][0]
-            callback=self.client.get('/api/sign-in/callback',params={'code':'auth-code','state':state})
-        self.assertEqual(callback.status_code,200,callback.text)
-        one=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()
-        client_id=created.json()['client']['id']
-        demand=self.app.state.store.one('SELECT id FROM resources WHERE client_instance_id=? AND name=?',(client_id,'Demand'))['id']
-        supply=self.app.state.store.one('SELECT id FROM resources WHERE client_instance_id=? AND name=?',(client_id,'Supply'))['id']
-        demand_conversation=self.client.post(f"/api/conversations/{one['id']}/account",headers={'X-CSRF-Token':csrf},json={'account_id':demand}).json()['conversation_id']
-        two=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()
-        supply_conversation=self.client.post(f"/api/conversations/{two['id']}/account",headers={'X-CSRF-Token':csrf},json={'account_id':supply}).json()['conversation_id']
-        job1=self.client.post(f"/api/conversations/{demand_conversation}/messages",headers={'X-CSRF-Token':csrf},json={'content':'hello demand'}).json()['job_id']
-        job2=self.client.post(f"/api/conversations/{supply_conversation}/messages",headers={'X-CSRF-Token':csrf},json={'content':'hello supply'}).json()['job_id']
-        import time; time.sleep(.05)
-        self.client.get(f'/api/jobs/{job1}/events')
-        self.client.get(f'/api/jobs/{job2}/events')
-        self.assertEqual(len(self.app.state.runner.calls),2)
-        envs=[call['environment'] for call in self.app.state.runner.calls[-2:]]
-        workspaces=[call['workspace'] for call in self.app.state.runner.calls[-2:]]
-        self.assertNotEqual(workspaces[0], workspaces[1])
-        from kernel.runtime.cli import conversation_resource
-        chosen=[conversation_resource('google-ads',environment=env)['external_id'] for env in envs]
-        self.assertEqual(sorted(chosen),['1111111111','2222222222'])   # each chat's commands use its own account
 
-    def test_client_users_only_see_and_select_permitted_accounts(self):
-        admin_csrf=self.bootstrap()
-        created=self.create_client(admin_csrf,{
-            'name':'Alpha','slug':'alpha','identifier':'owner@alpha.com','password':'alpha-owner-password',
-            'accounts':[{'account_name':'Demo Demand','customer_id':'123-456-7890'},
-                        {'account_name':'Demo Brand','customer_id':'987-654-3210'}]})
-        self.assertEqual(created.status_code,200,created.text)
-        client_id=created.json()['client']['id']
-        added=self.client.post(f'/api/admin/clients/{client_id}/users',headers={'X-CSRF-Token':admin_csrf},json={
-            'identifier':'analyst@alpha.com','password':'analyst-password-123'})
-        self.assertEqual(added.status_code,200,added.text)
-        detail=self.client.get(f'/api/admin/clients/{client_id}',headers={'X-CSRF-Token':admin_csrf}).json()
-        owner_id=next(u['id'] for u in detail['users'] if u['email_or_identifier']=='owner@alpha.com')
-        analyst_id=next(u['id'] for u in detail['users'] if u['email_or_identifier']=='analyst@alpha.com')
-        demand_id=next(a['id'] for a in detail['resources'] if a['name']=='Demo Demand')
-        brand_id=next(a['id'] for a in detail['resources'] if a['name']=='Demo Brand')
-        self.client.delete(f'/api/admin/clients/{client_id}/resources/{brand_id}/grants/{owner_id}',headers={'X-CSRF-Token':admin_csrf})
-        self.client.post(f'/api/admin/clients/{client_id}/resources/{brand_id}/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':analyst_id,'permission':'read'})
-        owner=self.client.post('/auth/login',json={'identifier':'owner@alpha.com','password':'alpha-owner-password'})
-        owner_csrf=owner.json()['csrf']
-        owner_accounts=self.client.get('/api/accounts').json()
-        self.assertEqual([a['account_name'] for a in owner_accounts],['Demo Demand'])
-        self.client.post('/auth/logout',headers={'X-CSRF-Token':owner_csrf})
-        analyst_login=self.client.post('/auth/login',json={'identifier':'analyst@alpha.com','password':'analyst-password-123'})
-        analyst_csrf=analyst_login.json()['csrf']
-        analyst_accounts=self.client.get('/api/accounts').json()
-        self.assertEqual([a['account_name'] for a in analyst_accounts],['Demo Brand'])
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':analyst_csrf}).json()
-        self.assertEqual(conversation['resource_id'],brand_id)
-        blocked=self.client.post(f"/api/conversations/{conversation['id']}/account",headers={'X-CSRF-Token':analyst_csrf},json={'account_id':demand_id})
-        self.assertEqual(blocked.status_code,404,blocked.text)
-        self.client.post('/auth/logout',headers={'X-CSRF-Token':analyst_csrf})
-        owner_login=self.client.post('/auth/login',json={'identifier':'owner@alpha.com','password':'alpha-owner-password'})
-        owner_csrf=owner_login.json()['csrf']
-        owner_conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':owner_csrf}).json()
-        selected=self.client.get('/api/conversations/'+owner_conversation['id']).json()['conversation']['resource_id']
-        self.assertEqual(selected,demand_id)
-
-    def test_read_user_can_use_saved_context_without_google_auth(self):
-        admin_csrf=self.bootstrap(); s=self.app.state.store
-        client_id=s.one('SELECT id FROM client_instances')['id']; stamp='2026-08-31T00:00:00+00:00'
-        add_google_account(s,client_id,'saved-account','1234567890','Saved account',active=1)
-        added=self.client.post(f'/api/admin/clients/{client_id}/users',headers={'X-CSRF-Token':admin_csrf},json={
-            'identifier':'reader@example.com','password':'reader-password'})
-        self.assertEqual(added.status_code,200,added.text)
-        user_id=s.one('SELECT id FROM users WHERE email_or_identifier=?',('reader@example.com',))['id']
-        grant=self.client.post(f'/api/admin/clients/{client_id}/resources/saved-account/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':user_id,'permission':'read'})
-        self.assertEqual(grant.status_code,200,grant.text)
-        login=self.client.post('/auth/login',json={'identifier':'reader@example.com','password':'reader-password'})
-        self.assertEqual(login.status_code,200,login.text); csrf=login.json()['csrf']
-        self.assertEqual([a['account_name'] for a in self.client.get('/api/accounts').json()],['Saved account'])
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()
-        job=self.client.post(f"/api/conversations/{conversation['id']}/messages",headers={'X-CSRF-Token':csrf},json={'content':'What is in the saved wiki?'})
-        self.assertEqual(job.status_code,200,job.text); self.assertIsNotNone(job.json()['job_id'])
-        import time; time.sleep(.05)
-        events=self.client.get(f"/api/jobs/{job.json()['job_id']}/events").text
-        self.assertIn('COMPLETED',events)
-        call=self.app.state.runner.calls[-1]
-        self.assertEqual(call['environment'].get('BOB_ACCOUNT_PERMISSION'),'read')
-        self.assertNotIn('BOB_GOOGLE_ADS_RUNTIME_CONFIG',call['environment'])
-        self.assertIn('(permission read)',call['prompt'])
 
     def test_turn_whose_shell_cannot_start_gets_the_fixed_reply(self):
         admin_csrf=self.bootstrap(); s=self.app.state.store
@@ -1489,46 +1130,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(live['state'],'SANDBOX BROKEN')
         self.assertIn('could not run shell commands',live['diagnosis'])
 
-    def test_live_fetch_without_google_auth_gets_setup_handoff(self):
-        admin_csrf=self.bootstrap(); s=self.app.state.store
-        client_id=s.one('SELECT id FROM client_instances')['id']; stamp='2026-08-31T00:00:00+00:00'
-        add_google_account(s,client_id,'fetch-account','1234567890','Fetch account',active=1)
-        added=self.client.post(f'/api/admin/clients/{client_id}/users',headers={'X-CSRF-Token':admin_csrf},json={'identifier':'fetch-reader@example.com','password':'reader-password'})
-        self.assertEqual(added.status_code,200,added.text)
-        user_id=s.one('SELECT id FROM users WHERE email_or_identifier=?',('fetch-reader@example.com',))['id']
-        grant=self.client.post(f'/api/admin/clients/{client_id}/resources/fetch-account/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':user_id,'permission':'read'})
-        self.assertEqual(grant.status_code,200,grant.text)
-        login=self.client.post('/auth/login',json={'identifier':'fetch-reader@example.com','password':'reader-password'})
-        csrf=login.json()['csrf']; self.app.state.runner=FetchRunner()
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()
-        response=self.client.post(f"/api/conversations/{conversation['id']}/messages",headers={'X-CSRF-Token':csrf},json={'content':'What happened last week?'})
-        self.assertIsNotNone(response.json()['job_id'])
-        import time; time.sleep(.1)
-        messages=self.client.get(f"/api/conversations/{conversation['id']}").json()['messages']
-        self.assertEqual(messages[-1]['content'],'You need to sign in before I can do this. Click google-ads (sign in) under PLUGINS in the Agent Info panel.')
-        job=self.client.get(f"/api/jobs/{response.json()['job_id']}").json()
-        self.assertEqual(job['status'],'completed')
-        events=s.all('SELECT payload FROM job_events WHERE job_id=?',(response.json()['job_id'],))
-        self.assertTrue(any(json.loads(event['payload'])=={'type':'bob.error','code':'SIGN_IN_REQUIRED'} for event in events))
 
-    def test_live_fetch_with_forced_reauth_gets_reconnect_handoff(self):
-        admin_csrf=self.bootstrap(); s=self.app.state.store
-        self.configure_google(admin_csrf,{
-            'developer_token':'dev-token','client_id':'client-id','client_secret':'client-secret'})
-        client_id=s.one('SELECT id FROM client_instances')['id']; stamp='2026-08-31T00:00:00+00:00'
-        add_google_account(s,client_id,'reauth-account','1234567890','Fetch account',active=1)
-        added=self.client.post(f'/api/admin/clients/{client_id}/users',headers={'X-CSRF-Token':admin_csrf},json={'identifier':'reauth-reader@example.com','password':'reader-password'})
-        user_id=added.json()['user']['id']
-        self.client.post(f'/api/admin/clients/{client_id}/resources/reauth-account/grants',headers={'X-CSRF-Token':admin_csrf},json={'user_id':user_id,'permission':'read'})
-        refresh_ref=self.app.state.secrets.put('expired-refresh-token')
-        connect_google(s,user_id,client_id,refresh_ref=refresh_ref,status='sign_in_again')
-        login=self.client.post('/auth/login',json={'identifier':'reauth-reader@example.com','password':'reader-password'})
-        csrf=login.json()['csrf']; self.app.state.runner=FetchRunner()
-        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()
-        response=self.client.post(f"/api/conversations/{conversation['id']}/messages",headers={'X-CSRF-Token':csrf},json={'content':'What happened last week?'})
-        import time; time.sleep(.1)
-        messages=self.client.get(f"/api/conversations/{conversation['id']}").json()['messages']
-        self.assertEqual(messages[-1]['content'],'You need to sign in before I can do this. Click google-ads (sign in again) under PLUGINS in the Agent Info panel.')
 
     def test_command_name_does_not_turn_unrelated_failure_into_google_setup(self):
         csrf=self.bootstrap(); self.app.state.runner=UnrelatedFetchFailureRunner()

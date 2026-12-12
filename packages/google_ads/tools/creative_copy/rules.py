@@ -1,2 +1,0 @@
-"""Moved to apply.rules (runs in the plugin sandbox); kept for existing imports."""
-from ...apply.rules import *  # noqa: F401,F403

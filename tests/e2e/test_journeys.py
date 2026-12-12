@@ -33,6 +33,26 @@ class AskAndAnswer(Journey):
         # The agent was told about the plugin and its commands.
         self.assertIn("e2e-ads", self.agent.prompts[-1] + Path(answer["turn"].workspace, "AGENTS.md").read_text())
 
+    def test_the_record_of_what_ran_credits_the_installed_plugin_however_the_agent_ran_it(self):
+        self.install_plugin()
+        accounts = self.set_up_client()
+        asha = self.login("asha")
+        self.sign_in("asha", asha)
+
+        async def by_tool(turn):
+            return (await turn.tool("bob_plugin_run", plugin="e2e-ads", command="report --from 2026-11-01 --to 2026-11-02"))["output"]
+
+        async def by_shell(turn):     # ./bob <command>: the plugin here that declares it; refused, it needs its key
+            code, output = await turn.shell("report", "--from", "2026-11-01", "--to", "2026-11-02")
+            self.assertIn("bob_plugin_run", output)
+            return "I could not get that."
+
+        jobs = [self.say(asha, self.conversation(asha, accounts["Main"]), "Spend?", script)["job"]["id"]
+                for script in (by_tool, by_shell)]
+        listed = {job["job_id"]: job["plugins_used"] for job in self._ok(self.client.get("/api/admin/codex-sessions"))}
+        self.assertEqual(listed[jobs[0]], [{"name": "e2e-ads", "label": "e2e-ads", "ok": True}])
+        self.assertEqual(listed[jobs[1]], [{"name": "e2e-ads", "label": "e2e-ads", "ok": False}])
+
 
 
 def _hash(output: str) -> str:
@@ -90,6 +110,10 @@ class ProposeApproveMakeLive(WithProposals):
         again = self.make_live(headers, chat, found)                            # never sent twice
         self.assertIn("already live", again.get("error", ""))
         self.assertEqual(len(self.platform.changes), 1)
+        # The ledger records it by type, from what ran, and everyone who may open Main sees it.
+        kinds = lambda person: {post["kind"] for post in person.client.get("/api/ledger", headers=person).json()}
+        self.assertLessEqual({"proposal", "receipt"}, kinds(headers))
+        self.assertLessEqual({"proposal", "receipt"}, kinds(self.login("ravi")))
 
     def test_nothing_goes_live_without_the_exact_approval_or_with_read_access(self):
         headers, chat, found = self.propose("asha", 150)

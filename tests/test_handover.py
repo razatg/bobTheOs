@@ -214,35 +214,6 @@ class HandoverTests(unittest.TestCase):
         self.assertIn("'bash' is not a command of plugin maker", err)
 
 
-    def test_a_keyed_plugin_runs_through_bobs_tool_not_the_shell(self):
-        from lib.bob.mcp.server import bob_plugin_run
-        from server.agent_runner import compact_codex_event
-
-        env = {**self.env, "BOB_EXPLORATION_DIR": str(self.workspace / "exploration")}
-        with patch.dict(os.environ, env):
-            answer = bob_plugin_run("maker", f"make --images {self.image_set}")
-        self.assertEqual(answer["exit_code"], 0, answer)
-        self.assertIn("made one", answer["output"])
-        self.assertIn("Saved to the wiki", answer["output"])
-        shell = {key: value for key, value in self.env.items() if key != handover.ENV_CONNECTIONS}
-        out, err = io.StringIO(), io.StringIO()
-        with patch.dict(os.environ, shell, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = cli.run_package_command(argparse.Namespace(package_name="maker", package_command="make",
-                                                              list=False, args=["--images", str(self.image_set)]))
-        self.assertEqual(code, 2)
-        self.assertIn("run it with the bob_plugin_run tool", err.getvalue())
-        event = compact_codex_event({"type": "item.completed", "item": {
-            "type": "mcp_tool_call", "server": "bob", "tool": "bob_plugin_run", "status": "completed",
-            "arguments": {"plugin": "maker", "command": "make --resource Studio --images x.json"}}})
-        self.assertEqual({k: event["item"].get(k) for k in ("tool", "subcommand", "action", "command_name", "resource")},
-                         {"tool": "bob", "subcommand": "run", "action": "maker", "command_name": "make",
-                          "resource": "Studio"})   # recorded as the ./bob run it performs: label, method, sources
-        from lib.bob.mcp.tools import BOB_TOOLS
-        from server.app import _step_plugin
-        self.assertEqual([_step_plugin(item, BOB_TOOLS) for item in (
-            event["item"], {"tool": "bob", "subcommand": "fetch"}, {"type": "mcp_tool_call", "tool": "bob_analyze", "plugin": "google-ads"},
-            {"type": "mcp_tool_call", "tool": "bob_memory_save"}, {"tool": "bob", "subcommand": "ledger"})],
-            ["maker", "google-ads", "google-ads", None, None])   # what the Sessions page lists as plugins used
 
 
 if __name__ == "__main__":

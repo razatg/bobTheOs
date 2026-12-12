@@ -12,7 +12,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import google_facade as dp  # noqa: E402
 
 
 BOB_HANDLERS = {
@@ -70,29 +69,8 @@ def google_parsers():
 
 
 class CliContractTests(unittest.TestCase):
-    def test_complete_command_set_and_handler_routing(self):
-        for (_, commands), expected in ((command_parsers(), BOB_HANDLERS), (google_parsers(), GOOGLE_HANDLERS)):
-            self.assertEqual(set(commands), set(expected))
-            for command, handler in expected.items():
-                self.assertEqual(commands[command].get_default("func").__name__, handler)
 
-    def test_google_declares_every_command_it_has(self):
-        from kernel.catalog.manifest import load_manifest_text
-        manifest = load_manifest_text((ROOT / "packages/google_ads/package.yaml").read_text())
-        _, commands = google_parsers()
-        self.assertEqual({name for name in manifest.commands if not name.endswith("-apply")}, set(commands))
 
-    def test_representative_defaults_and_choices_remain_stable(self):
-        parser, _ = google_parsers()
-        fetch = parser.parse_args(["fetch", "--query", "campaign_daily"])
-        self.assertEqual((fetch.days, fetch.force, fetch.quiet), (None, False, False))
-
-        compare = parser.parse_args(["compare-weeks"])
-        self.assertEqual((compare.grain, compare.summary, compare.top), ("both", False, 10))
-
-        from lib.bob.cli import build_parser as bob_parser
-        partial = bob_parser().parse_args(["resolve-dates", "--period", "partial-wow"])
-        self.assertEqual(partial.n, 3)
 
     def test_datapull_remains_a_direct_executable(self):
         environment = dict(os.environ)
@@ -139,29 +117,3 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class CapabilityInstallTests(unittest.TestCase):
-    def test_installed_tools_are_not_reinstalled(self):
-        from unittest.mock import patch
-        from lib.bob import support as core
-        with patch.object(core, "_capability_installed", return_value=True), \
-                patch.object(core.subprocess, "check_call") as install:
-            core._install_capability("write")
-        install.assert_not_called()
-
-    def test_a_missing_extra_is_added_without_removing_others(self):
-        from unittest.mock import patch
-        from lib.bob import support as core
-        with patch.object(core, "_capability_installed", return_value=False), \
-                patch.object(core, "_uv_executable", return_value="uv"), \
-                patch.object(core.subprocess, "check_call") as install:
-            core._install_capability("video")
-        command = install.call_args.args[0]
-        self.assertIn("--inexact", command)
-        self.assertEqual(command[command.index("--extra") + 1], "video")
-
-    def test_the_check_reads_the_extra_from_pyproject(self):
-        from unittest.mock import patch
-        from lib.bob import support as core
-        self.assertIsInstance(core._capability_installed("write"), bool)
-        with patch.object(core.importlib_metadata, "version", side_effect=core.importlib_metadata.PackageNotFoundError):
-            self.assertFalse(core._capability_installed("write"))

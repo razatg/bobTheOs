@@ -182,14 +182,5 @@ class SandboxTests(unittest.TestCase):
                         args.index(str(env.resolve())))           # hidden state first, then the environment shown
 
 
-class GoogleCarriesItsOwnHelpersTests(unittest.TestCase):
-    def test_its_plan_hash_is_the_one_bob_checks_at_make_live(self):
-        from kernel.runtime.make_live import RECEIPT_KEYS, plan_hash
-        from packages.google_ads.tools.platform import plans
-        plan = {"customer_id": "1", "changes": [{"campaign_id": "2", "proposed_target_cpa": 110.5}], "applied": False}
-        self.assertEqual(plans.plan_hash(plan), plan_hash(plan))
-        self.assertEqual(plans.RECEIPT_KEYS, RECEIPT_KEYS)
-
-
 if __name__ == "__main__":
     unittest.main()

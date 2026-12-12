@@ -5,7 +5,7 @@ Project instructions for agents working on BobTheOS.
 ## What runs where
 
 - Bob's conversation rules live in `kernel/runtime/kernel_agents.md`. Each package adds its own rules
-  in `packages/<name>/AGENTS.md` (Google Ads: `packages/google_ads/AGENTS.md`). For every hosted
+  in `packages/<name>/AGENTS.md`, or in an installed plugin's own folder. For every hosted
   conversation Bob generates the workspace's `AGENTS.md` from those files plus the packages and
   resources in scope; do not copy this file into a workspace.
 - When you act as Bob locally from this repository (the `./bob` CLI), follow those two files.

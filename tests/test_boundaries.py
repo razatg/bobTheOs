@@ -11,8 +11,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # (file, imported module prefix) -> why it is still allowed
 KERNEL_IMPORT_EXCEPTIONS: dict[tuple[str, str], str] = {}
-# Files outside packages/google_ads that may import it: the entry points that register its commands.
-GOOGLE_ADS_ENTRY_POINTS: dict[str, str] = {}
 GOOGLE_TERMS = re.compile(r"garf|google|customer_id|in_app_conversions|installs|campaign", re.IGNORECASE)
 KERNEL_TERM_EXCEPTIONS = {
     "kernel/memory/search.py": "plan search matches plans by the customer_id field they carry",
@@ -75,17 +73,6 @@ class BoundaryTests(unittest.TestCase):
                     offenders.append(f"{relative} imports {module}")
         self.assertEqual(offenders, [])
 
-    def test_google_ads_package_is_reached_only_through_its_entry_points(self):
-        offenders = []
-        for folder in ("lib", "kernel", "server", "packages"):
-            for path in python_files(folder):
-                relative = path.relative_to(ROOT).as_posix()
-                if relative.startswith("packages/google_ads/") or relative in GOOGLE_ADS_ENTRY_POINTS:
-                    continue
-                if any(m.startswith("packages.google_ads") for m in imported_modules(path)):
-                    offenders.append(relative)
-        self.assertEqual(offenders, [])
-
     def test_kernel_names_no_google_ads_terms_beyond_named_exceptions(self):
         offenders = [path.relative_to(ROOT).as_posix() for path in python_files("kernel")
                      if GOOGLE_TERMS.search(path.read_text())
@@ -96,21 +83,10 @@ class BoundaryTests(unittest.TestCase):
         """Remove an exception as soon as it is no longer needed."""
         for relative in KERNEL_TERM_EXCEPTIONS:
             self.assertRegex((ROOT / relative).read_text(), GOOGLE_TERMS, relative)
-        for relative in GOOGLE_ADS_ENTRY_POINTS:
-            self.assertTrue(any(m.startswith("packages.google_ads") for m in imported_modules(ROOT / relative)), relative)
-
-    def test_creative_studio_and_google_ads_never_import_each_other(self):
-        # They meet only through Bob's handoff files (kernel/handoff); Creative Studio runs as a plugin
-        # in its own process, so it imports nothing of Bob's either.
-        for path in python_files("packages/creative_studio"):
-            bob = {m for m in imported_modules(path) if m.split(".")[0] in {"kernel", "lib", "server", "packages"}}
-            self.assertEqual(bob, set(), path)
-        for path in python_files("packages/google_ads"):
-            self.assertFalse(any("creative_studio" in m for m in imported_modules(path)), path)
 
     def test_every_plugin_imports_nothing_of_bobs(self):
         # A plugin's commands run in its sandbox and may live in their own repository: each carries its own
-        # helpers (e.g. google_ads/tools/platform, meta_ads/tools/helpers) and meets Bob only through the contract.
+        # helpers and meets Bob only through the contract.
         for package in sorted(p for p in (ROOT / "packages").iterdir() if (p / "package.yaml").exists()):
             for path in sorted(package.rglob("*.py")):
                 relative = path.relative_to(package).as_posix()
@@ -120,11 +96,6 @@ class BoundaryTests(unittest.TestCase):
                 bob = {m for m in own_imports(path) if m != own and not m.startswith(own + ".")}
                 self.assertEqual(bob, set(), f"{package.name}/{relative}")
 
-    def test_google_ads_package_follows_the_contract_layout(self):
-        package = ROOT / "packages" / "google_ads"
-        for required in ("package.yaml", "skills", "tools", "tests/questions.yaml", "queries"):
-            self.assertTrue((package / required).exists(), required)
-        self.assertTrue(list((package / "skills").glob("*/SKILL.md")))
 
 
 if __name__ == "__main__":

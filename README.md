@@ -22,8 +22,9 @@ FTU target last month, and why?") and Bob runs the right tools, does the maths a
 happening and what to do about it.
 
 BobOS is a small kernel (people, clients, chat, memory, safety) with everything else as **plugins**:
-Google Ads, Meta Ads, Creative Studio, the Scheduler (JTBD), and plugins your team brings from the
-folders that already work on their machines.
+the Scheduler (JTBD) and the Plugin Builder ship with Bob; Google Ads, Meta Ads and Creative Studio live in
+their own repository (`bobTheOs-plugins`) and an Admin installs them like any plugin your
+team brings from the folders that already work on their machines.
 
 ---
 
@@ -66,19 +67,21 @@ won't start if the sandbox can't.
 
 - Project instructions for coding agents: [AGENTS.md](AGENTS.md). Bob's voice: [SOUL.md](SOUL.md).
 - Layout: `kernel/` (identity, catalog, runtime, memory), `server/` (web app and job runner),
-  `packages/<plugin>/` (built-in plugins with their skills), `skills/` (Bob's own skills),
-  `lib/bob/` (the `./bob` commands Bob runs in chat for Google Ads).
+  `packages/<plugin>/` (the plugins that ship with Bob: Scheduler, Plugin Builder), `skills/` (Bob's own skills),
+  `lib/bob/` (Bob's own `./bob` commands), `contract/` (what a plugin's `package.yaml` may say, and its check).
 - **Run all tests:**
 
   ```bash
   uv run python -m unittest $(ls tests/test_*.py | sed 's#/#.#; s#\.py$##')
   ```
 
-- **Pre-commit hook** (once per clone; runs the core test before each commit):
+- **End-to-end journeys** (real Bob, an example plugin, a made-up ad platform): `tests/e2e/README.md`.
+
+- **Pre-commit hook** (once per clone; runs the journeys before each commit):
 
   ```bash
   git config core.hooksPath scripts/hooks
   ```
 
-  `tests/test_core.py` locks the metric formulas, the zero-denominator → `NA` rule, period windows and
-  aggregation. If you change one **on purpose**, update its expected value there.
+  A plugin's own behaviour (Google Ads' metric formulas, its checks before a change goes live) is tested in the
+  plugin's repository.

@@ -65,20 +65,6 @@ class GoogleCommandsTests(unittest.TestCase):
                          ["BOB_SETTINGS"], '{"n": 2}')
         self.assertEqual(plugin_environment("google-ads", environment=self.env(package("Demand", "Supply"))), {})
 
-    def test_google_reads_only_the_account_its_run_was_handed(self):
-        from packages.google_ads.tools.platform.errors import CommandError
-        from packages.google_ads.tools.platform.core import load_profile
-        handed = {"BOB_RESOURCE_ID": "111-111-1111", "BOB_RESOURCE_NAME": "Demand", "BOB_SETTINGS": '{"currency": "INR"}',
-                  "BOB_GOALS": '{"north_star": "installs"}'}
-        with patch.dict(os.environ, handed):
-            profile = load_profile()
-            self.assertEqual((profile["google_ads_customer_id"], profile["account_name"], profile["currency"]),
-                             ("1111111111", "Demand", "INR"))
-            self.assertEqual(profile["goals"]["north_star"], "installs")
-            with self.assertRaises(CommandError), patch("sys.stderr"):
-                load_profile(customer="2222222222")
-        with patch.dict(os.environ, {"BOB_RESOURCE_ID": ""}), self.assertRaises(CommandError), patch("sys.stderr"):
-            load_profile()
 
     def test_bob_resource_option_is_taken_out_before_the_command_parses_it(self):
         from lib.bob.cli import _take_resource

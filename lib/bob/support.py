@@ -1,23 +1,17 @@
 """Bob's own command helpers (self-improvement signals, dates, snapshots): what `./bob`'s own commands share.
-Moved unchanged from lib/bob/platform/core.py, which held them with Google Ads' helpers before Google Ads became a
-plugin that carries its own (packages/google_ads/tools/platform)."""
+Google Ads, once in Bob, is a plugin in its own repository and carries its own helpers."""
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import importlib.metadata as importlib_metadata
 import json
 import os
-import re
-import shutil
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
-from kernel.dates import normalize_period_name, resolve_period_dates, today
-from kernel.errors import die
+from kernel.dates import normalize_period_name, resolve_period_dates, today  # noqa: F401  (others import today and die from here)
+from kernel.errors import die  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE_ROOT = Path(os.getenv("BOB_STATE_ROOT", str(ROOT))).expanduser().resolve()
@@ -25,8 +19,6 @@ SIGNAL_LOG_PATH = STATE_ROOT / "logs" / "session-signals.jsonl"
 SELF_IMPROVE_DIR = STATE_ROOT / "wiki" / "_self-improve"
 SNAPSHOT_DEFAULT_DIR = ROOT / ".local" / "vm-snapshot"
 VENV_DIR = ROOT / ".venv"
-UV_RUNTIME_DIR = ROOT / "runtime" / "uv"
-UV_BINARY = UV_RUNTIME_DIR / ("uv.exe" if os.name == "nt" else "uv")
 
 
 def chat_resource_folder() -> str:
@@ -131,27 +123,8 @@ def _venv_python() -> Path:
     return VENV_DIR / "bin" / "python3"
 
 
-def _uv_executable() -> str | None:
-    """Return uv from PATH or Bob's private runtime location."""
-    found = shutil.which("uv")
-    if found:
-        return found
-    if UV_BINARY.exists() and os.access(UV_BINARY, os.X_OK):
-        return str(UV_BINARY)
-    return None
 
 
-def _uv_sync_command(extra: str | None = None) -> list[str]:
-    uv = _uv_executable()
-    if not uv:
-        die(
-            "Bob needs its local runtime manager (uv), but it is not available. "
-            "Run ./bob again with network access enabled so Bob can install it."
-        )
-    command = [uv, "sync", "--project", str(ROOT), "--python", "3.12"]
-    if extra:
-        command.extend(["--extra", extra])
-    return command
 
 
 
@@ -211,24 +184,5 @@ def _write_bob_launcher() -> None:
 
 
 
-def _capability_installed(capability: str) -> bool:
-    """True when every package of this optional extra in pyproject.toml is already installed."""
-    import tomllib
-    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
-    for requirement in extras[capability]:
-        name = re.split(r"[\s<>=!~;\[]", requirement, maxsplit=1)[0]
-        try:
-            importlib_metadata.version(name)
-        except importlib_metadata.PackageNotFoundError:
-            return False
-    return True
 
 
-def _install_capability(capability: str) -> None:
-    """Install an optional capability into Bob's uv-managed environment, if it is missing.
-    The hosted image ships every extra and is read-only to the brains, so there this does nothing.
-    `--inexact` adds the extra without removing another one already installed."""
-    if _capability_installed(capability):
-        return
-    print(f"  Adding Bob's {capability} tools...")
-    subprocess.check_call([*_uv_sync_command(extra=capability), "--inexact"], cwd=ROOT)

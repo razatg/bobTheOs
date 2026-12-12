@@ -1,38 +1,33 @@
 #!/bin/sh
-# Bob pre-commit hook: run the core smoke test before every commit.
+# Bob pre-commit hook: run the end-to-end journeys before every commit.
 #
 # Wired in per-clone with:
 #     git config core.hooksPath scripts/hooks
 #
-# Keeps the extracted deterministic core and stable CLI contract (metric formulas,
-# zero-denominator rule, period-date math, aggregation, and command routing) from
-# regressing silently. Bypass in an emergency with: git commit --no-verify
+# Runs Bob's end-to-end journeys (tests/e2e): install, ask, propose, make live, sign-in, access, memory.
+# Bypass in an emergency with: git commit --no-verify
 set -e
 
 # Repo root = two levels up from scripts/hooks/.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-TEST="$ROOT/tests/test_core.py"
+TEST="$ROOT/tests/e2e/test_journeys.py"
 
 # Never wedge a clone that doesn't have the test yet.
 if [ ! -f "$TEST" ]; then
     exit 0
 fi
 
-# Prefer the project venv; fall back to system python3 (test is pure stdlib).
+# Prefer the project venv; fall back to system python3.
 if [ -x "$ROOT/.venv/bin/python" ]; then
     PY="$ROOT/.venv/bin/python"
 else
     PY=python3
 fi
 
-echo "pre-commit: running core, CLI, platform, and account-context contract tests..."
-if ! (cd "$ROOT" && "$PY" -m unittest tests.test_core tests.test_cli_contract tests.test_platform \
-    tests.test_hosted_gateway.GatewayTests.test_account_switch_opens_a_durable_account_conversation_without_mutating_the_source \
-    tests.test_hosted_gateway.GatewayTests.test_account_switch_is_rejected_while_the_loaded_conversation_has_a_running_job \
-    tests.test_hosted_gateway.GatewayTests.test_different_conversations_get_isolated_account_runtime \
-    tests.test_hosted_gateway.GatewayTests.test_browser_shell_and_app_bundle_always_revalidate); then
+echo "pre-commit: running Bob's end-to-end journeys..."
+if ! (cd "$ROOT" && "$PY" -m unittest tests.e2e.test_journeys); then
     echo "pre-commit: fast code gate FAILED — commit aborted." >&2
-    echo "  Fix the regression, or deliberately update the corresponding contract test." >&2
+    echo "  Fix the regression, or deliberately update the journey." >&2
     echo "  Bypass in an emergency with: git commit --no-verify" >&2
     exit 1
 fi

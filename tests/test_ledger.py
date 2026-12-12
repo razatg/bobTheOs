@@ -9,9 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from kernel.memory import ledger
-from tests.google_fixtures import manifest as google_manifest
 
-POST_KINDS = google_manifest().ledger
+POST_KINDS = {"bid-budget-validate": "proposal"}    # a plugin's `ledger:` (the type of a post whose turn ran it)
 
 
 class ClassifyTests(unittest.TestCase):
@@ -114,34 +113,6 @@ class ThreadAndLedgerGatewayTests(unittest.TestCase):
         self.assertNotIn(new_chat["id"], (first["id"], fresh["id"]))
         self.assertEqual(len(self.client.get("/api/conversations").json()), 3)
 
-    def test_proposal_approval_and_receipt_are_typed_and_shared_with_users_of_that_account(self):
-        ana = self.login("ana")
-        cid = self.client.post("/api/threads/open", headers=ana).json()["id"]
-        self.app.state.runner = Runner(["bid-budget-propose", "bid-budget-validate"], "Proposal ready for Demand.")
-        self.send(ana, cid, "Propose budget changes")
-        self.app.state.runner = Runner(["bob_make_live"], "Applied 2 changes.")
-        self.send(ana, cid, "Yes, apply exactly that")
-        messages = self.client.get(f"/api/conversations/{cid}").json()["messages"]
-        self.assertEqual([m["kind"] for m in messages], ["message", "proposal", "approval", "receipt"])
-        self.assertTrue(all(m["resource_id"] == "demand" for m in messages))
-
-        # Bo may open Demand: he sees the typed posts, not Ana's plain messages. Cy (Supply only) sees nothing.
-        self.login("bo")
-        kinds = [p["kind"] for p in self.client.get("/api/ledger").json()]
-        self.assertEqual(sorted(kinds), ["approval", "proposal", "receipt"])
-        self.login("cy")
-        self.assertEqual(self.client.get("/api/ledger").json(), [])
-
-        # ./bob ledger gives Bob the same view, read-only, inside a conversation.
-        import contextlib
-        import io
-        from kernel.runtime.cli import ledger_cli
-        out = io.StringIO()
-        with patch.dict(os.environ, {"BOB_SCHEDULE_USER_ID": self.users["bo"], "BOB_CLIENT_INSTANCE_ID": self.client_id}), \
-                contextlib.redirect_stdout(out):
-            ledger_cli(type("Args", (), {"kind": ["receipt"], "days": 7, "limit": 10})())
-        posts = json.loads(out.getvalue())["posts"]
-        self.assertEqual([(p["kind"], p["resource"], p["summary"]) for p in posts], [("receipt", "Demand", "Applied 2 changes.")])
 
 
 if __name__ == "__main__":

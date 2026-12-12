@@ -165,14 +165,6 @@ class ProvenanceTests(unittest.TestCase):
         provenance, _ = job_provenance(self.env, {"bob_analyze": "google-ads"})
         self.assertEqual(provenance.folders, ["4445556666", "irf-nov22"])
 
-    def test_a_bob_command_draws_on_the_resource_of_the_plugin_that_declares_it(self):
-        self.add({"type": "item.completed", "item": {"type": "command_execution", "tool": "bob", "subcommand": "brief",
-                                                       "exit_code": 0}})
-        provenance, _ = job_provenance(self.env, {})
-        self.assertEqual(provenance.folders, ["4445556666", "irf-nov22"])
-        self.add({"type": "item.completed", "item": {"type": "command_execution", "tool": "bob", "subcommand": "nope",
-                                                       "exit_code": 0}})
-        self.assertEqual(job_provenance(self.env, {})[0].folders, ["4445556666", "irf-nov22"])   # no plugin declares it
 
     def test_saving_from_a_turn_places_attaches_and_links(self):
         attachment = Path(self.tmp.name) / "workspace" / "out.csv"

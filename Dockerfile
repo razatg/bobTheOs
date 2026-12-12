@@ -15,7 +15,7 @@ RUN curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_CODE_VERSION}" \
 USER root
 WORKDIR /app
 COPY pyproject.toml uv.lock* ./
-RUN uv sync --no-dev --extra write --extra video --no-install-project
+RUN uv sync --no-dev --no-install-project
 COPY . .
 COPY docker/entrypoint.sh /usr/local/bin/bob-entrypoint
 RUN .venv/bin/python -c "from lib.datapull import _write_bob_launcher; _write_bob_launcher()" \

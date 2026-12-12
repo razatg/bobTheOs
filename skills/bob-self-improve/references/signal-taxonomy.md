@@ -14,7 +14,7 @@ log-signal` (see the "Signal logging" section in `AGENTS.md`) and stored one-per
   "note": "routed 'this week vs last' to compare-weeks but user meant closed ISO weeks",
   "user_text": "I meant iso week 21 vs 20",
   "intent": "compare-weeks",
-  "artifact": "packages/google_ads/skills/bob-performance-analysis/references/calendar-period-comparison.md",
+  "artifact": "skills/bob-performance-analysis/references/calendar-period-comparison.md",
   "severity": "wrong",
   "source": "debrief",
   "account": "1234567890"
