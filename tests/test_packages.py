@@ -980,6 +980,29 @@ class GatewayPackageTests(unittest.TestCase):
         self.assertEqual(seen["pins"], ["newlib==1.0", "pyyaml==6.0.3"])     # Bob's own pyyaml stays as pinned
         self.assertEqual(seen["command"][-1], "newlib==1.0")                  # only what is missing is installed
 
+    def test_a_plugin_with_a_lock_gets_exactly_its_lock_and_nothing_of_bobs(self):
+        import shutil
+        import subprocess
+        from kernel.catalog.deps import DependencyError, ensure_environment
+
+        plugin = Path(self.tmp.name) / "plugin"
+        shutil.copytree(Path(__file__).resolve().parent / "e2e" / "plugin", plugin)
+        handed = []
+        environment = ensure_environment(Path(self.tmp.name) / "home", (), installer=lambda python, args: handed.append(args),
+                                         locked=plugin)
+        self.assertTrue(environment.python.startswith(str(Path(self.tmp.name) / "home")))   # its own environment
+        self.assertTrue(Path(handed[0][0]).name.endswith(".txt"))                         # the lock, exported
+        # Bob's libraries are not there to fall back on: what the lock leaves out, the plugin doesn't have.
+        found = subprocess.run([environment.python, "-c", "import fastapi"], capture_output=True)
+        self.assertNotEqual(found.returncode, 0)
+        # A lock that no longer matches pyproject.toml is refused, not quietly resolved again.
+        project = plugin / "pyproject.toml"
+        project.write_text(project.read_text().replace("dependencies = []", 'dependencies = ["pyyaml==6.0.3"]'))
+        with self.assertRaises(DependencyError) as caught:
+            ensure_environment(Path(self.tmp.name) / "home", ("pyyaml==6.0.3",), installer=lambda *_: None,
+                               locked=plugin)
+        self.assertIn("does not match its pyproject.toml", str(caught.exception))
+
     def test_a_library_outside_the_list_needs_the_admin(self):
         from kernel.catalog.deps import DependencyError, allowed_libraries, ensure_environment
 

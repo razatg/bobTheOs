@@ -230,7 +230,8 @@ class PackageRegistry:
         manifest = record.manifest()
         try:
             environment = ensure_environment(self.home(package_id), self.libraries(record), self.installer,
-                                             allowed=allowed_libraries(self.approved_libraries()))
+                                             allowed=allowed_libraries(self.approved_libraries()),
+                                             locked=self.package_dir(package_id) if manifest.python_project else None)
         except (DependencyError, ManifestError) as exc:
             raise LifecycleError(str(exc)) from exc
         _make_read_only(self.package_dir(package_id))

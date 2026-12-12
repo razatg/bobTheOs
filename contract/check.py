@@ -168,7 +168,8 @@ def _run(folder: Path, manifest: PackageManifest, requirements: tuple[str, ...])
     findings = []
     with tempfile.TemporaryDirectory() as tmp:
         try:
-            environment = ensure_environment(Path(tmp) / "home", requirements)
+            environment = ensure_environment(Path(tmp) / "home", requirements,
+                                             locked=folder if manifest.python_project else None)
         except (DependencyError, subprocess.CalledProcessError) as exc:
             return [Finding("error", f"its libraries could not be installed: {exc}")]
         sandbox = "bwrap" if _bwrap_works() else "process"

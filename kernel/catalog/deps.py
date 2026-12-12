@@ -1,7 +1,9 @@
 """Give a package the Python libraries it declares, without changing Bob's own environment.
 
-Libraries Bob already has are reused read-only. Missing ones are installed into a per-package
-environment once, at test time, and their exact versions are recorded.
+A plugin with a lock (`python: pyproject.toml` and its `uv.lock`) gets an environment of its own with exactly the
+locked versions: what its author tested is what runs, and nothing of Bob's is mixed in. Otherwise, libraries Bob
+already has are reused read-only and missing ones are installed into a per-package environment. Either way this
+happens once, at test time, and the exact versions are recorded.
 """
 
 from __future__ import annotations
@@ -61,13 +63,17 @@ def allowed_libraries(approved: set[str] = frozenset()) -> set[str]:
 
 
 def ensure_environment(package_home: Path, declared: tuple[str, ...], installer: Installer | None = None,
-                       allowed: set[str] | None = None) -> PackageEnvironment:
-    """`allowed`: when given, a library Bob does not ship must be on it (so a near-miss name is never installed)."""
+                       allowed: set[str] | None = None, locked: Path | None = None) -> PackageEnvironment:
+    """`allowed`: when given, a library Bob does not ship must be on it (so a near-miss name is never installed).
+    `locked`: the plugin's folder, when its libraries come from its pyproject.toml; with a uv.lock there, the
+    environment is exactly that lock."""
     missing = missing_libraries(declared)
     unknown = unapproved_libraries(declared, allowed) if allowed is not None else []
     if unknown:
         raise DependencyError(f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} not on Bob's approved "
                               "library list; ask your Admin to approve it, or use a library Bob already has")
+    if locked is not None and (locked / "uv.lock").is_file():
+        return _locked_environment(package_home, locked, declared, installer)
     if not missing:
         return PackageEnvironment(python=sys.executable, installed=_versions(sys.executable, list(declared)))
     venv = package_home / ".venv"
@@ -83,6 +89,42 @@ def ensure_environment(package_home: Path, declared: tuple[str, ...], installer:
     pins = [name for name in declared if "==" in name]
     (installer or (lambda target, names: _uv_install(target, names, pins)))(python, missing)
     return PackageEnvironment(python=str(python), installed=_versions(str(python), list(declared)))
+
+
+def _locked_environment(package_home: Path, project: Path, declared: tuple[str, ...],
+                        installer: Installer | None) -> PackageEnvironment:
+    """An environment of the plugin's own with exactly what its uv.lock holds: every library, including those its
+    libraries bring in, at the locked version and hash. A lock that no longer matches pyproject.toml is refused."""
+    uv = shutil.which("uv")
+    if not uv:
+        raise DependencyError("installing a plugin's locked libraries needs uv on this machine")
+    venv = package_home / ".venv"
+    if venv.exists():
+        shutil.rmtree(venv)        # nothing left from an earlier install: the lock alone decides
+    package_home.mkdir(parents=True, exist_ok=True)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True, capture_output=True)
+    python = venv / "bin" / "python"
+    requirements = package_home / "locked-requirements.txt"
+    try:
+        subprocess.run([uv, "export", "--project", str(project), "--locked", "--no-dev", "--no-emit-project",
+                        "--no-header", "--format", "requirements-txt", "--output-file", str(requirements)],
+                       check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS)
+    except subprocess.CalledProcessError as exc:
+        raise DependencyError("its uv.lock does not match its pyproject.toml (run `uv lock` and release again): "
+                              f"{(exc.stderr or '').strip()[-400:]}") from exc
+    (installer or _uv_sync)(python, [str(requirements)])
+    return PackageEnvironment(python=str(python), installed=_versions(str(python), list(declared)))
+
+
+def _uv_sync(python: Path, arguments: list[str]) -> None:
+    """Make the environment exactly the exported lock: pre-built wheels only, each checked against its hash."""
+    command = [shutil.which("uv"), "pip", "sync", "--python", str(python), "--only-binary", ":all:",
+               "--require-hashes", *arguments]
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        raise DependencyError(f"could not install its locked libraries: {detail.strip()[-500:]}") from exc
 
 
 def _uv_install(python: Path, libraries: list[str], pins: list[str] = ()) -> None:
