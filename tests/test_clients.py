@@ -64,9 +64,11 @@ class MultiClientTests(unittest.TestCase):
         alpha_thread = self.client.post("/api/threads/open", headers=ana).json()["id"]
         self.app.state.store.run("INSERT INTO client_packages VALUES (?,?,?,?)", (first, "irf", "test", "now"))
         packages = {p["name"]: p for p in self.client.get("/api/packages").json()}
-        # Every package switched on for the client is listed, with what is missing when it can't be used.
+        # Every package switched on for the client is listed, with what is missing when it can't be used. Neither
+        # is installed here: accounts kept for one (google-ads) don't make it usable, and it offers no sign-in.
         self.assertEqual(sorted(packages), ["google-ads", "irf"])
-        self.assertEqual((packages["google-ads"]["state"], packages["irf"]["state"]), ("ready", "not_live"))
+        self.assertEqual((packages["google-ads"]["state"], packages["irf"]["state"]), ("not_live", "not_live"))
+        self.assertNotIn("sign_in", packages["google-ads"])
 
         other = self.beta if first == self.alpha else self.alpha
         self.assertEqual(self.client.post("/api/clients/current", headers=ana, json={"client_id": other}).status_code, 200)

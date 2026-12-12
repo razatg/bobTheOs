@@ -24,7 +24,7 @@
     const why = { everyone: 'ready to use', not_live: 'not live yet — ask your Admin', no_resource: 'no data added yet — ask your Admin',
                   no_access: 'no access yet — ask your Admin' };
     // One line, comma separated; a plugin not ready yet says why, and hovering shows what it is for and its data.
-    const note = (p) => (p.resources.length || p.state === 'everyone' ? '' : ` <small>(${esc(why[p.state] || '')})</small>`);
+    const note = (p) => (p.state === 'ready' || p.state === 'everyone' ? '' : ` <small>(${esc(why[p.state] || '')})</small>`);
     const hover = (p) => [p.use_when, p.resources.map((r) => r.name).join(' · ')].filter(Boolean).join(' — ');
     // A plugin that needs this user's own sign-in (e.g. Google Ads) shows it as a link that starts the sign-in.
     const signIn = (p, i) => (p.sign_in ? ` <a href="#" class="panel-sign-in" data-sign-in="${i}">(${esc(p.sign_in.label)})</a>` : note(p));
