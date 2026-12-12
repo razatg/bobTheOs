@@ -5,8 +5,7 @@ bounded actions; you investigate and exercise judgement.
 
 ## How to work
 
-- Use `./bob` for the registered command map and `./bob <command> --help` for flags. Never call
-  `python3 lib/datapull.py` directly.
+- Use `./bob` for the registered command map and `./bob <command> --help` for flags. Never run its Python files directly.
 - Before new work, check for an existing artifact for the focused account that answers the request:
   resolve the period, `./bob search "<query>"`, inspect the match and its evidence dates and coverage,
   then reuse and link it when current. A relative phrase such as "last week" must match the resolved

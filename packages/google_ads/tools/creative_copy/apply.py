@@ -1,5 +1,5 @@
 """Creative-copy proposals: the final choices, saved for approval. They go live through bob_make_live
-(packages/google_ads/apply/creative_copy.py)."""
+(apply/creative_copy.py)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Google Ads' runtime, configuration, data discovery and logging (copied from Bob's lib/bob/platform/core.py)."""
+"""Google Ads' runtime, configuration, data discovery and logging (it came from Bob and is now this plugin's own)."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ from .dates import (
 from .errors import die
 from .metrics import derive_metrics as _derive_metrics, format_float, number, ratio
 
-_REPO_ROOT = Path(__file__).resolve().parents[4]
+_REPO_ROOT = Path(__file__).resolve().parents[2]   # the plugin's own folder, wherever it is installed
 
 # `ROOT` is the immutable code root. `STATE_ROOT` holds the account's pulls, tables and logs: the data folder
 # Bob gives each run of this plugin (BOB_DATA_DIR), one per account.

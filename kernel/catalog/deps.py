@@ -11,6 +11,7 @@ import re
 import json
 import shutil
 import subprocess
+import tempfile
 import sys
 import sysconfig
 from collections.abc import Callable
@@ -77,20 +78,28 @@ def ensure_environment(package_home: Path, declared: tuple[str, ...], installer:
         site = Path(subprocess.check_output([str(python), "-c", "import sysconfig;print(sysconfig.get_paths()['purelib'])"],
                                             text=True).strip())
         (site / "bob-base.pth").write_text(sysconfig.get_paths()["purelib"] + "\n")
-    (installer or _uv_install)(python, missing)
+    # What it pins holds for the libraries put in its environment and what those bring with them: a pin of a
+    # library Bob already has is not put in again, but stops another library pulling in a different version.
+    pins = [name for name in declared if "==" in name]
+    (installer or (lambda target, names: _uv_install(target, names, pins)))(python, missing)
     return PackageEnvironment(python=str(python), installed=_versions(str(python), list(declared)))
 
 
-def _uv_install(python: Path, libraries: list[str]) -> None:
+def _uv_install(python: Path, libraries: list[str], pins: list[str] = ()) -> None:
     uv = shutil.which("uv")
     # Pre-built wheels only: an install never runs a library's own setup code.
     command = [uv, "pip", "install", "--only-binary", ":all:", "--python", str(python), *libraries] if uv else \
         [str(python), "-m", "pip", "install", "--only-binary", ":all:", *libraries]
-    try:
-        subprocess.run(command, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS)
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        detail = getattr(exc, "stderr", "") or str(exc)
-        raise DependencyError(f"could not install {', '.join(libraries)}: {detail.strip()[-500:]}") from exc
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as constraints:
+        if pins:
+            constraints.write("\n".join(pins) + "\n")
+            constraints.flush()
+            command[-len(libraries):-len(libraries)] = ["--constraint", constraints.name]
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            detail = getattr(exc, "stderr", "") or str(exc)
+            raise DependencyError(f"could not install {', '.join(libraries)}: {detail.strip()[-500:]}") from exc
 
 
 def _versions(python: str, libraries: list[str]) -> dict[str, str]:

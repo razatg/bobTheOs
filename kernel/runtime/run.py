@@ -219,7 +219,9 @@ def _bwrap(argv: list[str], package_dir: Path, resource: ResourcePaths, python: 
             "--unshare-all", "--die-with-parent", *(["--share-net"] if extras.network else [])]
     for mount in state_mounts:
         args += ["--tmpfs", mount]
-    for path in {package_dir.resolve(), python.resolve().parent.parent}:
+    # The plugin's own environment (python is <env>/bin/python, which may sit under Bob's hidden state) and the
+    # interpreter it links to.
+    for path in sorted({package_dir.resolve(), python.parent.parent.resolve(), python.resolve().parent.parent}):
         args += ["--ro-bind", str(path), str(path)]
     args += ["--ro-bind", str(resource.inputs.resolve()), str(resource.inputs.resolve()),
              "--bind", str(resource.data.resolve()), str(resource.data.resolve())]

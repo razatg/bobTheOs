@@ -415,7 +415,7 @@ def slice_campaigns(args: argparse.Namespace) -> None:
                 missing.append(f"{windows[1][0]}_{windows[1][1]}")
             die(
                 f"processed campaign-network files not found for: {', '.join(missing)}\n"
-                "Run: python3 lib/datapull.py aggregate --grain campaign_network_period"
+                "Run: ./bob aggregate --grain campaign_network_period"
             )
 
     all_cur = read_csv(current_path)
@@ -480,8 +480,8 @@ def slice_campaigns(args: argparse.Namespace) -> None:
             for start, end in windows:
                 raw_path = find_raw_file_for_period("campaign_reach_period", start, end, customer_id)
                 if not raw_path:
-                    print(f"  python3 lib/datapull.py fetch --query campaign_reach_period --from {start} --to {end}")
-                print(f"  python3 lib/datapull.py aggregate --grain campaign_reach_period --from {start} --to {end}")
+                    print(f"  ./bob fetch --query campaign_reach_period --from {start} --to {end}")
+                print(f"  ./bob aggregate --grain campaign_reach_period --from {start} --to {end}")
             raise SystemExit(1)
         cur_reach_all = read_csv(reach_cur_path)
         base_reach_all = read_csv(reach_base_path)
@@ -581,8 +581,8 @@ def compare_weeks(args: argparse.Namespace) -> None:
             for _, start, end in missing_windows:
                 raw_path = find_raw_file_for_period(grain_name, start, end, customer_id)
                 if not raw_path:
-                    print(f"  python3 lib/datapull.py fetch --query {grain_name} --from {start} --to {end}")
-                print(f"  python3 lib/datapull.py aggregate --grain {grain_name} --from {start} --to {end}")
+                    print(f"  ./bob fetch --query {grain_name} --from {start} --to {end}")
+                print(f"  ./bob aggregate --grain {grain_name} --from {start} --to {end}")
             continue
 
         cur_rows = read_csv(cur_path)
@@ -642,8 +642,8 @@ def compare_weeks(args: argparse.Namespace) -> None:
                 for start, end in [(cur_start, cur_end), (base_start, base_end)]:
                     raw_path = find_raw_file_for_period("campaign_reach_period", start, end, customer_id)
                     if not raw_path:
-                        print(f"  python3 lib/datapull.py fetch --query campaign_reach_period --from {start} --to {end}")
-                    print(f"  python3 lib/datapull.py aggregate --grain campaign_reach_period --from {start} --to {end}")
+                        print(f"  ./bob fetch --query campaign_reach_period --from {start} --to {end}")
+                    print(f"  ./bob aggregate --grain campaign_reach_period --from {start} --to {end}")
                 all_ok = False
             else:
                 cur_reach_rows = read_csv(reach_cur_path)
@@ -754,8 +754,8 @@ def compare_months(args: argparse.Namespace) -> None:
             print(f"\n[{grain_name}] processed files missing for: {', '.join(missing)}")
             print("Fetch and aggregate:")
             for start, end in [(cur_start, cur_end), (base_start, base_end)]:
-                print(f"  python3 lib/datapull.py fetch --query {grain_name} --from {start} --to {end}")
-                print(f"  python3 lib/datapull.py aggregate --grain {grain_name} --from {start} --to {end}")
+                print(f"  ./bob fetch --query {grain_name} --from {start} --to {end}")
+                print(f"  ./bob aggregate --grain {grain_name} --from {start} --to {end}")
             continue
 
         cur_rows = read_csv(cur_path)
@@ -814,8 +814,8 @@ def compare_months(args: argparse.Namespace) -> None:
                 print(f"\n[campaign_reach_period] processed files missing for: {', '.join(missing)}")
                 print("Fetch and aggregate:")
                 for start, end in [(cur_start, cur_end), (base_start, base_end)]:
-                    print(f"  python3 lib/datapull.py fetch --query campaign_reach_period --from {start} --to {end}")
-                    print(f"  python3 lib/datapull.py aggregate --grain campaign_reach_period --from {start} --to {end}")
+                    print(f"  ./bob fetch --query campaign_reach_period --from {start} --to {end}")
+                    print(f"  ./bob aggregate --grain campaign_reach_period --from {start} --to {end}")
                 all_ok = False
             else:
                 cur_reach_rows = read_csv(reach_cur_path)

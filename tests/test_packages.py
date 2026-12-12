@@ -990,6 +990,19 @@ class GatewayPackageTests(unittest.TestCase):
         listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
         self.assertEqual((listed["notes"]["review"], listed["notes"]["changes"]), ("", None))
 
+    def test_an_install_keeps_every_pin_the_plugin_declares(self):
+        from kernel.catalog import deps
+
+        seen = {}
+
+        def run(command, **_):
+            constraint = command[command.index("--constraint") + 1]
+            seen["command"], seen["pins"] = command, Path(constraint).read_text().split()
+        with patch.object(deps.subprocess, "run", side_effect=run):
+            deps._uv_install(Path("/env/bin/python"), ["newlib==1.0"], ["newlib==1.0", "pyyaml==6.0.3"])
+        self.assertEqual(seen["pins"], ["newlib==1.0", "pyyaml==6.0.3"])     # Bob's own pyyaml stays as pinned
+        self.assertEqual(seen["command"][-1], "newlib==1.0")                  # only what is missing is installed
+
     def test_a_library_outside_the_list_needs_the_admin(self):
         from kernel.catalog.deps import DependencyError, allowed_libraries, ensure_environment
 

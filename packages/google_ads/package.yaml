@@ -1,13 +1,12 @@
 name: google-ads
-version: 1
-contract: ver_1.0
+version: 2                 # this plugin's release; each release has a CHANGELOG.md entry
+contract: ver_1.1
 owner: engineering
 use_when: >-
   Google Ads app-campaign performance: period comparisons, delta diagnosis, campaign segments,
   creative underperformance, change history, bid and budget recommendations, and replacing
   low-performing text and static assets.
 writes: bid-budget, creative-copy, static-banners
-connection: google-ads-oauth
 sign_in:                   # each user's own Google sign-in (kernel.identity.sign_in); runs get their own
   oauth2:
     authorize_url: https://accounts.google.com/o/oauth2/v2/auth
@@ -81,34 +80,343 @@ metrics:                     # what a decision may predict, measured by metric-v
   command: metric-values
   names: [cost, installs, in_app_conversions, cpi, cpa, ctr_percent, cpc]
 timeout: 1800
-python: [garf-executors, garf-google-ads, google-ads]
+python: pyproject.toml       # garf-executors, garf-google-ads, google-ads, pyyaml, pinned
+test: python -m unittest discover -s tests -t .
 proposals: [bid-budget, creative-copy, static-banners]
 produces: [analysis, proposal, review, creative, report]
 inputs: []
-commands:
-  brief: python run.py brief
-  fetch: python run.py fetch
-  bootstrap: python run.py bootstrap
-  log-pull: python run.py log-pull
-  aggregate: python run.py aggregate
-  data-manifest: python run.py data-manifest
-  analysis: python run.py analysis
-  metric-values: python run.py metric-values
-  compare-weeks: python run.py compare-weeks
-  compare-months: python run.py compare-months
-  slice-campaigns: python run.py slice-campaigns
-  slice-creatives: python run.py slice-creatives
-  validate-manual: python run.py validate-manual
-  check-config: python run.py check-config
-  bid-budget-recommend: python run.py bid-budget-recommend
-  bid-budget-propose: python run.py bid-budget-propose
-  bid-budget-validate: python run.py bid-budget-validate
-  bid-budget-apply: python -m apply bid-budget         # made live by bob_make_live
-  bid-budget-retrospective: python run.py bid-budget-retrospective
-  suggest-creative-copy: python run.py suggest-creative-copy
-  creative-copy-propose: python run.py creative-copy-propose
-  creative-copy-apply: python -m apply creative-copy
-  suggest-static-banners: python run.py suggest-static-banners
-  suggest-static-variants: python run.py suggest-static-variants
-  static-variants-propose: python run.py static-variants-propose
-  static-variants-apply: python -m apply static-variants
+commands:                    # each: what it runs, what it does, the --options it takes (contract ver_1.1)
+  brief:
+    run: python run.py brief
+    about: 'Situation evidence for one question: performance, goals, rules and earlier decisions, in bounded form'
+    args:
+      focus:
+        type: choice
+        about: what to gather
+        choices:
+        - all
+        - performance
+        - bids
+        - creative
+        default: all
+      period:
+        type: text
+        about: 'a Bob period: wow, yesterday_vs_sdlw, mtd, last week, YYYY-MM-DD..YYYY-MM-DD'
+        default: wow
+      campaigns:
+        type: text
+        about: only campaigns whose name contains this
+      question:
+        type: text
+        about: the person's question, in their words
+      offline:
+        type: flag
+        about: use stored data only; fetch nothing
+  fetch:
+    run: python run.py fetch
+    about: Pull one Google Ads query for the account into its data folder
+    args:
+      query:
+        type: text
+        about: the query's name (a file in queries/, without .sql)
+        required: true
+      from:
+        type: text
+        about: first day, YYYY-MM-DD
+      to:
+        type: text
+        about: last day, YYYY-MM-DD
+      days:
+        type: number
+        about: the last N days, instead of from and to
+      reason:
+        type: text
+        about: why this pull is needed, for the pull log
+      dry-run:
+        type: flag
+        about: say what would be pulled, without pulling
+  bootstrap:
+    run: python run.py bootstrap
+    about: First pull of every query an account needs, for a date range
+    args:
+      from:
+        type: text
+        about: first day, YYYY-MM-DD
+      to:
+        type: text
+        about: last day, YYYY-MM-DD
+      dry-run:
+        type: flag
+        about: say what would be pulled, without pulling
+  log-pull:
+    run: python run.py log-pull
+    about: Record in the pull log that a query was answered from stored data, without fetching
+  aggregate:
+    run: python run.py aggregate
+    about: Build a processed table (a grain) from pulled data
+    args:
+      grain:
+        type: choice
+        about: the table to build
+        choices:
+        - account_daily
+        - account_network_period
+        - campaign_network_period
+        - campaign_reach_period
+        - adgroup_network_period
+        - campaign_primary_conversion_period
+        - adgroup_primary_conversion_period
+        - bid_budget_inputs
+        - change_history
+        - creative_period
+        - campaign_weekly_trend
+        default: account_daily
+      from:
+        type: text
+        about: first day, YYYY-MM-DD
+      to:
+        type: text
+        about: last day, YYYY-MM-DD
+      goal: &id001
+        type: choice
+        about: the conversion to count; the account's primary goal when left out
+        choices:
+        - installs
+        - in_app_conversions
+  data-manifest:
+    run: python run.py data-manifest
+    about: What raw and processed data the account has, by query and date range
+    args:
+      query:
+        type: text
+        about: only this query
+      from:
+        type: text
+        about: first day, YYYY-MM-DD
+      to:
+        type: text
+        about: last day, YYYY-MM-DD
+  analysis:
+    run: python run.py analysis
+    about: One step of Bob's analysis tools (catalog, prepare, analyze, materialize, verify, publish, evidence); Bob
+      calls it
+  metric-values:
+    run: python run.py metric-values
+    about: A decision's metrics over one evidence file, for its review; Bob calls it
+  compare-weeks:
+    run: python run.py compare-weeks
+    about: 'Compare two ISO calendar weeks: account, campaign and ad group, with what drove the change'
+    args:
+      week:
+        type: number
+        about: the ISO week to look at; the last full week when left out
+      vs:
+        type: number
+        about: the ISO week to compare with; the week before when left out
+      year:
+        type: number
+        about: the ISO year; this year when left out
+      grain:
+        type: choice
+        about: which level to show
+        choices:
+        - account
+        - campaign
+        - adgroup
+        - both
+        default: both
+      name-contains:
+        type: text
+        about: only campaigns whose name contains this
+      goal: *id001
+      summary:
+        type: flag
+        about: a short summary instead of every row
+      top:
+        type: number
+        about: how many movers to list
+        default: 10
+  compare-months:
+    run: python run.py compare-months
+    about: Compare two calendar months, month to date or full months, with what drove the change
+    args:
+      month:
+        type: number
+        about: the month to look at (1-12); this month when left out
+      vs:
+        type: number
+        about: the month to compare with; the month before when left out
+      year:
+        type: number
+        about: the year; this year when left out
+      full:
+        type: flag
+        about: full months, not month to date
+      grain:
+        type: choice
+        about: which level to show
+        choices:
+        - account
+        - campaign
+        - adgroup
+        - both
+        default: both
+      name-contains:
+        type: text
+        about: only campaigns whose name contains this
+      goal: *id001
+      summary:
+        type: flag
+        about: a short summary instead of every row
+      top:
+        type: number
+        about: how many movers to list
+        default: 10
+  slice-campaigns:
+    run: python run.py slice-campaigns
+    about: Compare a segment of campaigns (by name) across two periods
+    args:
+      name-contains:
+        type: text
+        about: the text the campaigns' names contain
+        required: true
+      period:
+        type: choice
+        about: the two periods
+        choices:
+        - yesterday_vs_sdlw
+        - wow
+        - mom
+        - mtd
+        default: yesterday_vs_sdlw
+      current:
+        type: text
+        about: the period to look at, YYYY-MM-DD..YYYY-MM-DD, instead of period
+      baseline:
+        type: text
+        about: the period to compare with, YYYY-MM-DD..YYYY-MM-DD
+      goal: *id001
+      summary:
+        type: flag
+        about: a short summary instead of every row
+  slice-creatives:
+    run: python run.py slice-creatives
+    about: Creatives Google labels LOW, against their campaign's average
+    args:
+      min-impressions:
+        type: number
+        about: leave out creatives with fewer impressions; the account's setting when left out
+  validate-manual:
+    run: python run.py validate-manual
+    about: Check Bob's table against a table someone made by hand
+  check-config:
+    run: python run.py check-config
+    about: Check the Google Ads setup for this account without printing any key
+  bid-budget-recommend:
+    run: python run.py bid-budget-recommend
+    about: Bid and budget recommendations from the weekly trend, within the account's limits
+    args:
+      goal: *id001
+      dry-run:
+        type: flag
+        about: show them without saving
+  bid-budget-propose:
+    run: python run.py bid-budget-propose
+    about: Save the chosen bid and budget changes as a proposal to approve; changes nothing in Google Ads
+    args:
+      plan:
+        type: text
+        about: the recommendation file it starts from
+        required: true
+      changes-json:
+        type: text
+        about: the chosen changes, as JSON
+        required: true
+      output:
+        type: text
+        about: where to save the proposal
+        required: true
+  bid-budget-validate:
+    run: python run.py bid-budget-validate
+    about: Check a bid and budget proposal offline and give its approval hash; changes nothing
+    args:
+      plan:
+        type: text
+        about: the proposal file
+        required: true
+  bid-budget-apply:
+    run: python -m apply bid-budget
+    about: Make an approved bid and budget proposal live; runs only through bob_make_live
+  bid-budget-retrospective:
+    run: python run.py bid-budget-retrospective
+    about: Whether bid and budget changes made earlier are working
+    args:
+      plan:
+        type: text
+        about: the proposal that was made live
+        required: true
+  suggest-creative-copy:
+    run: python run.py suggest-creative-copy
+    about: A plan to replace LOW text assets, with the BEST ones as examples
+    args:
+      min-impressions:
+        type: number
+        about: leave out assets with fewer impressions; the account's setting when left out
+  creative-copy-propose:
+    run: python run.py creative-copy-propose
+    about: Save the chosen text replacements as a proposal to approve; changes nothing in Google Ads
+    args:
+      plan:
+        type: text
+        about: the copy plan it starts from
+        required: true
+      changes-json:
+        type: text
+        about: the chosen replacements, as JSON
+        required: true
+      output:
+        type: text
+        about: where to save the proposal
+        required: true
+  creative-copy-apply:
+    run: python -m apply creative-copy
+    about: Make an approved text-asset proposal live; runs only through bob_make_live
+  suggest-static-banners:
+    run: python run.py suggest-static-banners
+    about: The static banner design guide, from the account's BEST image assets
+    args:
+      min-impressions:
+        type: number
+        about: leave out assets with fewer impressions; the account's setting when left out
+      force:
+        type: flag
+        about: make it again even if this quarter's guide exists
+  suggest-static-variants:
+    run: python run.py suggest-static-variants
+    about: 'Static images to make new variants of: LOW ones, a campaign''s, or named assets'
+    args:
+      selection:
+        type: choice
+        about: which images
+        choices:
+        - low
+        - campaign
+        - assets
+        default: low
+      campaign-id:
+        type: text
+        about: the campaign, with selection campaign
+      asset-ids:
+        type: text
+        about: comma-separated asset ids, with selection assets
+  static-variants-propose:
+    run: python run.py static-variants-propose
+    about: The proposal to put a creative's ready images into its ads, checked offline, with its approval hash
+    args:
+      creative:
+        type: text
+        about: the creative folder made for it
+        required: true
+  static-variants-apply:
+    run: python -m apply static-variants
+    about: Make an approved static image proposal live; runs only through bob_make_live

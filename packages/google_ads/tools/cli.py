@@ -1,6 +1,6 @@
 """Google Ads' commands, as Bob runs them in the plugin's sandbox (run.py): `python run.py <command> ...`.
 
-The parsers moved here unchanged from Bob's own command line (lib/bob/cli.py).
+The parsers came unchanged from Bob's old command line.
 """
 
 from __future__ import annotations

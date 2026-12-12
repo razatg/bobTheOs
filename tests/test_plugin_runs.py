@@ -164,6 +164,24 @@ class PluginRunTests(unittest.TestCase):
             load_manifest_text(PLUGIN.format(wiki="everything"))
 
 
+class SandboxTests(unittest.TestCase):
+    def test_the_sandbox_shows_a_plugins_own_environment_even_under_bobs_hidden_state(self):
+        from kernel.runtime.run import ResourcePaths, _bwrap
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "state" / "packages" / "p1"
+            package, env = home / "package", home / ".venv"
+            (env / "bin").mkdir(parents=True)
+            package.mkdir()
+            (env / "bin" / "python").symlink_to("/usr/bin/env")      # a venv's python links outside it
+            with patch.dict(os.environ, {"BOB_STATE_ROOT": str(Path(tmp) / "state")}):
+                args = _bwrap(["python", "-V"], package, ResourcePaths(Path(tmp) / "r"), env / "bin" / "python")
+        binds = {args[i + 1] for i, word in enumerate(args) if word == "--ro-bind"}
+        self.assertIn(str(env.resolve()), binds)
+        self.assertIn(str(package.resolve()), binds)
+        self.assertLess(args.index("--tmpfs", args.index(str(Path(tmp) / "state")) - 1),
+                        args.index(str(env.resolve())))           # hidden state first, then the environment shown
+
+
 class GoogleCarriesItsOwnHelpersTests(unittest.TestCase):
     def test_its_plan_hash_is_the_one_bob_checks_at_make_live(self):
         from kernel.runtime.make_live import RECEIPT_KEYS, plan_hash
