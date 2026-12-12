@@ -7,10 +7,10 @@ import datetime as dt
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *  # noqa: F403
-from lib.bob.platform.data import *  # noqa: F403
-from packages.google_ads.tools.google_ads import *  # noqa: F403
-from lib.bob.platform.presentation import *  # noqa: F403
+from ..platform.core import *  # noqa: F403
+from ..platform.data import *  # noqa: F403
+from ..google_ads import *  # noqa: F403
+from ..platform.presentation import *  # noqa: F403
 
 def _write_plan_review(plan: dict, path: Path) -> dict:
     """Publish the exact saved choices and receipts as a customer-readable CSV."""

@@ -4,8 +4,9 @@ Bob's server records every completed command and tool call of a job in `job_even
 during the turn draws on:
   - each uploaded plugin run with `./bob run <plugin> ... [--resource NAME]` (the named resource, or
     the plugin's only resource in the conversation);
-  - for a built-in plugin (`./bob <command>`, or one of its tools on Bob's tool server), the resource
-    it works on this turn, which the server names in BOB_ENGINEERED_SOURCES ({plugin: resource id}).
+  - for `./bob <command>` (the plugin in the chat that declares that command) or a tool on Bob's tool server (its
+    plugin, or the plugin an ability's tool names), the resource that plugin works on this turn: its focus or only
+    resource, which the server names in BOB_TURN_SOURCES ({plugin: resource id}).
 """
 
 from __future__ import annotations
@@ -80,25 +81,28 @@ def _steps(db: sqlite3.Connection, job_id: str) -> list[dict]:
 
 def _sources(db: sqlite3.Connection, client: str, steps: list[dict], env: dict[str, str],
              tool_plugins: dict[str, str | None]) -> list[Source]:
-    uploaded, engineered = _uploaded_resources(env), _engineered_sources(env)
+    packages = _packages(env)
+    uploaded, turn = _uploaded_resources(packages), _turn_sources(env)
     found: dict[str, Source] = {}
     for item in steps:
-        for source in _step_sources(db, client, item, uploaded, engineered, tool_plugins):
+        for source in _step_sources(db, client, item, packages, uploaded, turn, tool_plugins):
             found[source.folder] = source
     return sorted(found.values(), key=lambda source: source.folder)
 
 
-def _step_sources(db, client: str, item: dict, uploaded: dict[str, list[str]], engineered: dict[str, str],
-                  tool_plugins: dict[str, str | None]) -> list[Source]:
+def _step_sources(db, client: str, item: dict, packages: dict[str, dict], uploaded: dict[str, list[str]],
+                  turn: dict[str, str], tool_plugins: dict[str, str | None]) -> list[Source]:
     if item.get("tool") == "bob" and item.get("subcommand") == "run" and item.get("action"):
         return _run_sources(db, client, item, uploaded)
     if item.get("tool") == "bob" and item.get("subcommand") not in KERNEL_SUBCOMMANDS:
-        plugins = list(engineered)   # a built-in plugin's ./bob command
+        plugins = _declaring(packages, str(item.get("subcommand") or ""))   # ./bob <command>
     elif item.get("type") in {"mcp_tool_call", "mcp_call"} and tool_plugins.get(item.get("tool")):
-        plugins = [tool_plugins[item["tool"]]]
+        owner = str(tool_plugins[item["tool"]])
+        # An ability's tool (e.g. analysis) works on the plugin it names, else on this turn's resources.
+        plugins = ([str(item["plugin"])] if item.get("plugin") else []) if owner.startswith("ability:") else [owner]
     else:
         return []
-    sources = [_id_source(db, client, plugin, engineered[plugin]) for plugin in plugins if plugin in engineered]
+    sources = [_id_source(db, client, plugin, turn[plugin]) for plugin in plugins if plugin in turn]
     return [source for source in sources if source]
 
 
@@ -110,19 +114,32 @@ def _run_sources(db, client: str, item: dict, uploaded: dict[str, list[str]]) ->
     return [source] if source else []
 
 
-def _engineered_sources(env: dict[str, str]) -> dict[str, str]:
+def _declaring(packages: dict[str, dict], command: str) -> list[str]:
+    """The plugin in this chat that declares `command`, as `./bob <command>` finds it (kernel.runtime.cli)."""
+    from kernel.runtime.cli import declared_commands
+    owners = [name for name, entry in packages.items()
+              if command and isinstance(entry, dict) and (entry.get("manifest") or entry.get("home"))
+              and command in declared_commands(entry)]
+    return owners if len(owners) == 1 else []
+
+
+def _turn_sources(env: dict[str, str]) -> dict[str, str]:
     try:
-        value = json.loads(env.get("BOB_ENGINEERED_SOURCES") or "{}")
+        value = json.loads(env.get("BOB_TURN_SOURCES") or "{}")
     except ValueError:
         return {}
     return {str(k): str(v) for k, v in value.items() if v} if isinstance(value, dict) else {}
 
 
-def _uploaded_resources(env: dict[str, str]) -> dict[str, list[str]]:
+def _packages(env: dict[str, str]) -> dict[str, dict]:
     try:
         packages = json.loads(Path(env.get("BOB_PACKAGES_FILE", "")).read_text())
     except (OSError, ValueError):
         return {}
+    return packages if isinstance(packages, dict) else {}
+
+
+def _uploaded_resources(packages: dict[str, dict]) -> dict[str, list[str]]:
     return {name: list((entry or {}).get("resources") or {}) for name, entry in packages.items()}
 
 

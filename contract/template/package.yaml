@@ -1,0 +1,22 @@
+# A Bob plugin. What each field means: contract/ver_1.1.md in Bob's repository.
+name: example-report
+version: 1                      # this plugin's release; bump it, and add a CHANGELOG.md entry, for each release
+contract: ver_1.1
+owner: your-team
+use_when: >-
+  Questions about the example metric in a CSV the person gives: totals and the change between two periods.
+  (Replace with when Bob should use your plugin, in the words people would use.)
+python: pyproject.toml          # its libraries, pinned, come from pyproject.toml
+inputs:
+  - name: table
+    description: a CSV with a date column and a value column
+commands:
+  summarise:
+    run: python run.py summarise --table {inputs.table} --out {data}
+    about: Total and average of the value column, overall or for one period
+    args:
+      period:
+        type: text
+        about: "YYYY-MM-DD..YYYY-MM-DD, or leave out for every row"
+test: python -m unittest discover -s tests
+timeout: 120

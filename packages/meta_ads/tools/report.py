@@ -2,7 +2,7 @@
 fields per level and default arguments from reports.yaml (which may use the account's settings), plus any of
 Meta's arguments the caller adds. What comes back is processed the same way whatever was asked: every page
 fetched, nested answers unpacked into columns, numbers cleaned, ratios worked out from totals, the rows checked
-against Meta's own total, and a CSV saved. Periods use Bob's date words (kernel.dates), so "last week" means
+against Meta's own total, and a CSV saved. Periods use Bob's date words (helpers/dates.py, Bob's own), so "last week" means
 what it means for Google Ads. With two periods, the second is the comparison: what changed, why spend and each
 funnel step moved, and which entities moved it.
 """
@@ -13,21 +13,22 @@ import datetime as dt
 import json
 import os
 import re
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[3]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-
-from kernel.catalog.settings import effective, parse_settings  # noqa: E402
-from kernel.dates import resolve_period_dates, today  # noqa: E402
-from kernel.errors import CommandError  # noqa: E402
-from lib.bob.platform.metrics import format_float, number, ratio  # noqa: E402
+if __package__:
+    from .helpers.dates import resolve_period_dates, today
+    from .helpers.errors import CommandError
+    from .helpers.metrics import format_float, number, ratio
+    from .helpers.settings import effective, parse_settings
+else:  # run as a script from the plugin folder (tools/ on the path)
+    from helpers.dates import resolve_period_dates, today
+    from helpers.errors import CommandError
+    from helpers.metrics import format_float, number, ratio
+    from helpers.settings import effective, parse_settings
 
 SPEC = yaml.safe_load(Path(__file__).with_name("reports.yaml").read_text())
 SUMMED: list[str] = list(SPEC["summed"])

@@ -15,10 +15,10 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *
-from lib.bob.platform.data import *
-from packages.google_ads.tools.google_ads import *
-from lib.bob.platform.presentation import *
+from ..platform.core import *
+from ..platform.data import *
+from ..google_ads import *
+from ..platform.presentation import *
 def _lang_canonical(ag_name: str) -> str:
     """Extract canonical language from ad group name (e.g. 'Tenglish' → 'Telugu')."""
     m = _LANG_RE.search(ag_name)

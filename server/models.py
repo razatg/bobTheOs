@@ -20,7 +20,8 @@ class Store:
         from kernel.catalog.registry import SCHEMA as PACKAGE_SCHEMA
         from kernel.identity.connections import SCHEMA as CONNECTION_SCHEMA
         from kernel.identity.resources import SCHEMA as RESOURCE_SCHEMA
-        self.db.executescript(PACKAGE_SCHEMA + RESOURCE_SCHEMA + CONNECTION_SCHEMA)
+        from kernel.identity.sign_in import SCHEMA as SIGN_IN_SCHEMA
+        self.db.executescript(PACKAGE_SCHEMA + RESOURCE_SCHEMA + CONNECTION_SCHEMA + SIGN_IN_SCHEMA)
         from kernel.memory.ledger import COLUMNS as LEDGER_COLUMNS
         for table, columns in LEDGER_COLUMNS.items():
             for column, definition in columns:

@@ -14,7 +14,7 @@ def sources_note(packages: list[ScopePackage]) -> str:
     lines = ["Plugins and resources in this conversation (pick by the question; the user need not name one):"]
     for package in packages:
         names = ", ".join(f"{r.name} ({r.permission}{', focus' if r.focus else ''})" for r in package.resources)
-        how = "./bob <command>" if package.engineered else f"bob_plugin_run tool, plugin {package.name}"
+        how = f"bob_plugin_run tool, plugin {package.name}, or ./bob <command> on stored data"
         lines.append(f"- {package.name} [{how}]: {package.use_when.strip()} Resources: {names}.")
     lines.append("When a question spans plugins, use each that applies, keep their numbers separate and compare "
                  "only at a grain both share; say when sources cannot be joined.")
@@ -22,15 +22,22 @@ def sources_note(packages: list[ScopePackage]) -> str:
 
 
 def conversation_prompt(prompt: str, packages: list[ScopePackage], *, continuity: str = "",
-                        media_instruction: str = "", off_scope_sentinel: str = OFF_SCOPE) -> str:
-    """The scope wrapper when no engineered package is in scope."""
+                        media_instruction: str = "", off_scope_sentinel: str = OFF_SCOPE, focus: str = "",
+                        permission: str = "read") -> str:
+    """The per-turn wrapper around the user's message. `focus`: the resource picked in the chat."""
+    focused = (f"Focus of this chat: {focus} (permission {permission}). Use it whenever the question does not name "
+               "another resource listed here; a name in the message that is not listed does not change it.\n\n"
+               if focus else "")
     return (
         "You are Bob for this client's workspace only. Answer questions about the resources below and their "
         f"data. If the user asks for unrelated general knowledge, reply with {off_scope_sentinel} followed by one "
         "short sentence refusing as out of scope.\n\n"
-        "Follow AGENTS.md. Use the plugins' skills and run uploaded plugins only with the bob_plugin_run tool. "
-        "Every number you report must come from a command you ran. Uploaded plugins can only read data.\n\n"
-        + sources_note(packages) + continuity + media_instruction
+        "Follow AGENTS.md: use the plugins' skills and run their commands as it describes. Every number you report "
+        "must come from a command you ran. Changes go live only through bob_make_live, after the user approved "
+        "the exact changes shown; keep approval hashes internal and report each change's receipt.\n\n"
+        "When the user says a blocker was fixed, or asks to retry, check it again now with the relevant command; "
+        "do not repeat an earlier failure from memory.\n\n"
+        + focused + sources_note(packages) + continuity + media_instruction
         + "Return user-facing Markdown directly.\n\n"
         + f"User message:\n{prompt}"
     )

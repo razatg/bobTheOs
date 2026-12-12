@@ -9,10 +9,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *
-from lib.bob.platform.data import *
-from packages.google_ads.tools.google_ads import *
-from lib.bob.platform.presentation import *
+from ..platform.core import *
+from ..platform.data import *
+from ..google_ads import *
+from ..platform.presentation import *
 from .suggest import *
 from .rules import validate_copy
 
@@ -111,7 +111,7 @@ def creative_copy_propose(args: argparse.Namespace) -> None:
         plan.pop(key, None)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(yaml.safe_dump(plan, sort_keys=False, allow_unicode=True))
-    from kernel.runtime.make_live import plan_hash
+    from ..platform.plans import plan_hash
     print(json.dumps({'saved': True, 'proposal': str(target), 'plan_hash': plan_hash(plan),
                       'status': 'Draft saved; not live. After the user approves these exact changes, make them '
                                 'live with bob_make_live (google-ads, creative-copy-apply); live checks run then.'}))

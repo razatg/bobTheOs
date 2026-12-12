@@ -31,25 +31,25 @@ from pathlib import Path
 
 # Import the module under test without packaging: lib/datapull.py.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-import datapull as dp  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import google_facade as dp  # noqa: E402
 from packages.google_ads.tools.performance import fetch as performance_fetch  # noqa: E402
 from packages.google_ads.tools.performance import validation as performance_validation  # noqa: E402
 
 
 class TestConfigurationCheck(unittest.TestCase):
-    def test_check_config_runs_account_config_normalization(self):
+    def test_check_config_reads_only_the_config_bob_hands_this_job(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "read.yaml"
             config.write_text("developer_token: token\nlogin_customer_id: 1234567890\n")
-            profile = {
-                "google_ads_customer_id": "9876543210",
-                "google_ads_read_config_path": str(config),
-            }
-            with mock.patch.object(performance_validation, "load_profile", return_value=profile), \
-                 mock.patch.object(performance_validation, "_normalize_account_config_files", return_value=[]) as normalize, \
-                 contextlib.redirect_stdout(io.StringIO()):
+            output = io.StringIO()
+            with mock.patch.dict(os.environ, {"BOB_GOOGLE_ADS_RUNTIME_CONFIG": str(config)}), \
+                 mock.patch.object(performance_validation, "load_profile", return_value={"google_ads_customer_id": "9876543210"}), \
+                 contextlib.redirect_stdout(output):
                 performance_validation.check_config(argparse.Namespace(config=None, account=None))
-        normalize.assert_called_once_with(profile)
+        self.assertIn(f"GARF read config: {config}", output.getvalue())
+        self.assertIn("developer_token: SET", output.getvalue())
+        self.assertNotIn("write config", output.getvalue())
 
 
 class TestMetricFormulas(unittest.TestCase):
@@ -410,7 +410,8 @@ class TestAggregation(unittest.TestCase):
         self.assertNotIn("B", text)
 
     def test_parser_exposes_compact_output_controls(self):
-        parser = dp.build_parser()
+        from packages.google_ads.tools.cli import build_parser
+        parser = build_parser()
         args = parser.parse_args(["compare-weeks", "--summary", "--top", "3"])
         self.assertTrue(args.summary)
         self.assertEqual(args.top, 3)
@@ -1231,7 +1232,17 @@ class TestCreativeCopyApply(unittest.TestCase):
 
 
 class TestUvRuntime(unittest.TestCase):
-    """The launcher and setup path use uv as the runtime authority."""
+    """The launcher and setup path use uv as the runtime authority (lib.bob.support)."""
+
+    def setUp(self):
+        global dp
+        self._facade = dp
+        from lib.bob import support
+        dp = support
+
+    def tearDown(self):
+        global dp
+        dp = self._facade
 
     def test_uv_sync_command_supports_optional_capability(self):
         with mock.patch.object(dp, "_uv_executable", return_value="/tmp/uv"):

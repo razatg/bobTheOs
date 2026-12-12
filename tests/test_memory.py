@@ -139,11 +139,14 @@ class ProvenanceTests(unittest.TestCase):
             db.executemany("INSERT INTO job_events VALUES ('job',?,'agent',?)",
                            [(i, json.dumps(e)) for i, e in enumerate(events)])
         packages = root / "packages.json"
-        packages.write_text(json.dumps({"irf": {"resources": {"IRF Nov22": "/x", "IRF Old": "/y"}}}))
+        google = Path(__file__).resolve().parents[1] / "packages" / "google_ads"
+        packages.write_text(json.dumps({"irf": {"resources": {"IRF Nov22": "/x", "IRF Old": "/y"}},
+                                        "google-ads": {"resources": {"Demand": "/z"}, "package_dir": str(google),
+                                                       "manifest": str(google / "package.yaml")}}))
         self.env = {"BOB_METADATA_DB": str(self.db), "BOB_CLIENT_INSTANCE_ID": "c1", "BOB_HOST_JOB_ID": "job",
                     "BOB_PACKAGES_FILE": str(packages), "BOB_SCHEDULE_CONVERSATION_ID": "conv",
                     "BOB_SCHEDULE_USER_ID": "u1", "BOB_SHARED_STATE_ROOT": str(root / "state"),
-                    "BOB_ENGINEERED_SOURCES": json.dumps({"google-ads": "r2"})}
+                    "BOB_TURN_SOURCES": json.dumps({"google-ads": "r2"})}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -161,6 +164,15 @@ class ProvenanceTests(unittest.TestCase):
         self.add({"type": "item.completed", "item": {"type": "mcp_tool_call", "tool": "bob_analyze", "status": "completed"}})
         provenance, _ = job_provenance(self.env, {"bob_analyze": "google-ads"})
         self.assertEqual(provenance.folders, ["4445556666", "irf-nov22"])
+
+    def test_a_bob_command_draws_on_the_resource_of_the_plugin_that_declares_it(self):
+        self.add({"type": "item.completed", "item": {"type": "command_execution", "tool": "bob", "subcommand": "brief",
+                                                       "exit_code": 0}})
+        provenance, _ = job_provenance(self.env, {})
+        self.assertEqual(provenance.folders, ["4445556666", "irf-nov22"])
+        self.add({"type": "item.completed", "item": {"type": "command_execution", "tool": "bob", "subcommand": "nope",
+                                                       "exit_code": 0}})
+        self.assertEqual(job_provenance(self.env, {})[0].folders, ["4445556666", "irf-nov22"])   # no plugin declares it
 
     def test_saving_from_a_turn_places_attaches_and_links(self):
         attachment = Path(self.tmp.name) / "workspace" / "out.csv"

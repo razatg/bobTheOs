@@ -2,8 +2,7 @@
 
 The workspace holds the skills of those packages and Bob's own (for Codex and Claude), one generated
 `AGENTS.md` (Bob's rules, what is in this conversation, each package's rules), `CLAUDE.md`, `SOUL.md`
-and a `./bob` launcher. The wiki view and any engineered package's runtime files are added by the
-caller. It never holds credentials.
+and a `./bob` launcher. The wiki view is added by the caller. It never holds credentials.
 """
 
 from __future__ import annotations
@@ -19,8 +18,8 @@ from kernel.handoff import HANDOFF_TYPES
 
 KERNEL_RULES = Path(__file__).with_name("kernel_agents.md")
 HARNESS_SKILL_DIRS = (Path(".agents") / "skills", Path(".claude") / "skills")
-# Left in a reused folder by an engineered package; removed when none is in scope.
-ENGINEERED_ENTRIES = (".bob", "data", "garf", "validation", "logs", "decisions", "search", ".wings-it", "pyproject.toml")
+# Left in a reused folder by Bob's older Google Ads runtime (before it ran as a plugin); removed.
+STALE_ENTRIES = (".bob", "data", "garf", "validation", "logs", "decisions", "search", "pyproject.toml")
 
 
 @dataclass(frozen=True)
@@ -36,7 +35,6 @@ class ScopePackage:
     name: str
     use_when: str
     package_dir: Path    # holds skills/ and an optional AGENTS.md
-    engineered: bool     # True: `./bob <command>`; False: `./bob run <name> <command>`
     resources: tuple[ScopeResource, ...]
     skip_skills: frozenset[str] = field(default_factory=frozenset)
     version: str = ""
@@ -47,13 +45,13 @@ class ScopePackage:
     needs_resources: bool = True         # False: needs no data; everyone in the client may use it
     personal: bool = False               # only its author's chats; no network or secrets until shared
     label: str = ""                      # the name people see, when the Admin renamed it
+    commands: dict = field(default_factory=dict)   # {command: {about, args}} for those its package.yaml describes
 
 
 def prepare_workspace(workspace: Path, packages: list[ScopePackage], app_root: Path, kernel_skills: Path) -> Path:
     workspace.mkdir(parents=True, exist_ok=True)
-    if not any(package.engineered for package in packages):
-        for name in ENGINEERED_ENTRIES:
-            _remove(workspace / name)
+    for name in STALE_ENTRIES:
+        _remove(workspace / name)
     _copy_skills(workspace, packages, kernel_skills)
     (workspace / "AGENTS.md").write_text(agents_text(packages))
     # Claude Code reads CLAUDE.md, not AGENTS.md, when both exist; the import loads the same instructions.
@@ -75,12 +73,13 @@ def agents_text(packages: list[ScopePackage]) -> str:
     if not packages:
         text += "No plugin resources are available to this user yet. Say so and suggest asking the Admin.\n"
     for package in packages:
-        how = "`./bob <command>`" if package.engineered else f"the `bob_plugin_run` tool, plugin `{package.name}`"
-        text += _heading(package, how)
-        if not package.engineered:
-            text += (f"Its files are in `{package.package_dir}` (links in its skills are relative to that folder). "
-                     f"Where its docs run `python`, `python3` or `.venv/bin/python`, call `bob_plugin_run` with plugin "
-                     f"`{package.name}` and command `python ...`: Bob runs it inside the plugin's folder.\n\n")
+        text += _heading(package, f"the `bob_plugin_run` tool, plugin `{package.name}`, or `./bob <command>`")
+        text += (f"`./bob <command>` in the shell runs its commands too, but without internet, its keys or the user's "
+                 f"sign-in: a command that needs them runs only through `bob_plugin_run`. Its files are in "
+                 f"`{package.package_dir}` (links in its skills are relative to that folder). Where its docs run "
+                 f"`python`, `python3` or `.venv/bin/python`, call `bob_plugin_run` with plugin `{package.name}` and "
+                 f"command `python ...`: Bob runs it inside the plugin's folder.\n\n")
+        text += _commands(package)
         text += _exchange(package)
         if package.personal:
             text += ("Personal: this user built it and only they can use it. It works on the files they give it, "
@@ -94,7 +93,7 @@ def agents_text(packages: list[ScopePackage]) -> str:
         for resource in package.resources:
             focus = " — **focus of this chat**" if resource.focus else ""
             text += f"- {resource.name}: wiki folder `wiki/{resource.folder}/`, permission {resource.permission}{focus}\n"
-        if not package.engineered and len(package.resources) > 1:
+        if len(package.resources) > 1:
             text += f"\nName the resource with `--resource \"<name>\"` when running `{package.name}` commands.\n"
         text += "\n"
     for package in packages:
@@ -112,6 +111,21 @@ def _heading(package: ScopePackage, how: str) -> str:
         return f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
     return (f"### Plugin {package.label} (id `{package.name}`) (commands: {how})\n\nUse when: {package.use_when}\n\n"
             f"People call it {package.label}; use that name with them.\n\n")
+
+
+def _commands(package: ScopePackage) -> str:
+    """The commands its package.yaml describes (ver_1.1 about and args): what each does and what it takes."""
+    if not package.commands:
+        return ""
+    lines = ["Its commands:"]
+    for name, info in package.commands.items():
+        line = f"- `{name}`" + (f": {info['about']}" if info.get("about") else "")
+        for arg, spec in (info.get("args") or {}).items():
+            kind = "/".join(str(c) for c in spec["choices"]) if spec.get("choices") else spec.get("type", "text")
+            extra = " (required)" if spec.get("required") else (f" (default {spec['default']})" if "default" in spec else "")
+            line += f"\n  - `--{arg}` {kind}{extra}: {spec.get('about', '')}"
+        lines.append(line)
+    return "\n".join(lines) + "\n\n"
 
 
 def _exchange(package: ScopePackage) -> str:

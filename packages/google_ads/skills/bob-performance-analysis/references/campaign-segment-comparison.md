@@ -8,7 +8,7 @@ Use for questions comparing performance of a named campaign group — e.g. "all 
 
 ## Required Inputs
 
-- The account's settings and goals (`./bob list-accounts` names the account; commands read its settings themselves)
+- The account's settings and goals (`./bob resources google-ads` names the account; commands read its settings themselves)
 - Two `campaign_network_period` processed files for the requested period (bootstrap pre-fetches yesterday_vs_sdlw, WoW, and 3-week rolling)
 
 ## CLI Commands

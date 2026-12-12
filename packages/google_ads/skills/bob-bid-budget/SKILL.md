@@ -48,7 +48,7 @@ At apply, eligible campaigns proceed while campaigns rejected by live checks are
 - Read Goals and account settings from the selected-account brief. Legacy CAC/change/cooldown fields are derived compatibility aliases; Goals is authoritative. The conservative recommender remains a reference; use a final proposal when judgement supports a departure.
 - For retrospective questions, require an applied YAML plan path. If not provided, ask the user which plan to evaluate.
 - **Always pass `--reason` when calling `fetch` or `bootstrap`.** This is logged to `logs/pull-log.jsonl`.
-- **Write all outputs to the active account's wiki only** — first get the account's customer ID from `./bob list-accounts` (the `[DEFAULT]` row), remove dashes, and use `wiki/{customer_id_no_hyphens}/analyses/` and `wiki/{customer_id_no_hyphens}/action-items/`. Never write to the flat `wiki/analyses/` or `wiki/action-items/` directories, agent brain directories, temp paths, or any other location.
+- **Write all outputs to the active account's wiki only** — first get the account's customer ID from `./bob resources google-ads` (the `[DEFAULT]` row), remove dashes, and use `wiki/{customer_id_no_hyphens}/analyses/` and `wiki/{customer_id_no_hyphens}/action-items/`. Never write to the flat `wiki/analyses/` or `wiki/action-items/` directories, agent brain directories, temp paths, or any other location.
 - **Do not use `--dry-run` in normal operation.** Run `bid-budget-recommend` directly — it writes the CSV and YAML plan that the user reviews. `--dry-run` is for development only and does not produce the files needed for review or apply.
 
 ## Intent Routing

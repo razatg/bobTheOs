@@ -1,11 +1,11 @@
 """Kernel commands in a conversation: `./bob run <package> <command> [--resource NAME] [options]` and
 `./bob ledger`.
 
-The conversation's uploaded packages and their resources are listed in the JSON file named by
-BOB_PACKAGES_FILE (written by the gateway for each turn; an `engineered` one, which runs as Bob's own commands,
-is there only for kernel.runtime.make_live):
+The conversation's plugins and their resources are listed in the JSON file named by BOB_PACKAGES_FILE (written by
+the gateway for each turn; a built-in plugin names its `package_dir` and `manifest` instead of a `home`):
     {"irf": {"home": ".../packages/<id>", "python": "...", "resources": {"IRF India": ".../resources/<c>/<r>"},
-             "resource_info": {"IRF India": {"external_id": "...", "settings": {...}}}, "focus": "IRF India"}}
+             "resource_info": {"IRF India": {"external_id": "...", "wiki_folder": "...", "settings": {...},
+                                             "goals": {...}}}, "focus": "IRF India"}}
 
 A command is for one resource: the one it names, else the only one, else the one the chat is focused on
 (pick_resource). Bob never guesses between several.
@@ -40,6 +40,66 @@ def register_commands(sub) -> None:
     ledger.add_argument("--days", type=int, default=30, help="look back this many days (default 30)")
     ledger.add_argument("--limit", type=int, default=50)
     ledger.set_defaults(func=ledger_cli)
+    resources = sub.add_parser("resources", help="the resources of each plugin in this chat; the default one is marked")
+    resources.add_argument("plugin", nargs="?", help="only this plugin")
+    resources.set_defaults(func=resources_cli)
+
+
+def resources_cli(args: argparse.Namespace) -> None:
+    """Each plugin's resources in this chat, with its own id; the one its commands use when none is named is
+    marked (pick_resource)."""
+    packages = packages_in_conversation() or {}
+    shown = {name: package for name, package in packages.items()
+             if package.get("resources") and (not args.plugin or name == args.plugin)}
+    if not shown:
+        print("No resources in this chat. Your Admin adds them on the client's PLUGINS page.")
+        return
+    for plugin, package in shown.items():
+        try:
+            default = pick_resource(plugin, package)
+        except RunError:
+            default = ""
+        info = package.get("resource_info") or {}
+        print(f"\n{plugin}")
+        for name in package["resources"]:
+            marker = "[DEFAULT]" if name == default else ""
+            print(f"  {marker:<9}  {name[:40]:<40}  {(info.get(name) or {}).get('external_id', '')}")
+        if not default:
+            print(f"  No default: add --resource NAME to {plugin}'s commands.")
+    print()
+
+
+def run_declared(argv: list[str]) -> int | None:
+    """`./bob <command> ...` for a command a plugin in this chat declares: the same as `./bob run <plugin> <command>
+    ...`. None when no plugin here declares it; when two do, Bob asks which."""
+    packages = packages_in_conversation() or {}
+    owners = sorted(name for name, package in packages.items() if argv[0] in declared_commands(package))
+    if not owners:
+        return None
+    if len(owners) > 1:
+        print(f"{argv[0]} is a command of {', '.join(owners)}: run it as ./bob run <plugin> {argv[0]}", file=sys.stderr)
+        return 2
+    return run_package_command(argparse.Namespace(package_name=owners[0], package_command=argv[0], list=False,
+                                                  args=argv[1:]))
+
+
+def declared_commands(package: dict) -> dict[str, str]:
+    try:
+        return dict(load_manifest_text(manifest_path(package).read_text()).commands)
+    except (OSError, ManifestError):
+        return {}
+
+
+def run_captured(plugin: str, command: str, words: list[str]) -> tuple[int, str, str]:
+    """A plugin command run as `./bob run` runs it, with what it printed."""
+    import contextlib
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = run_package_command(argparse.Namespace(package_name=plugin, package_command=command, list=False,
+                                                      args=words))
+    return code, out.getvalue(), err.getvalue()
 
 
 def run_cli(args: argparse.Namespace) -> None:
@@ -78,16 +138,19 @@ def run_package_command(args: argparse.Namespace) -> int:
         return _list(packages, args.package_name)
     try:
         package, resource_name, extra, target = _resolve(args, packages)
-        if package.get("engineered"):
-            raise RunError(f"{args.package_name} runs as Bob's own commands (./bob <command>); its changes go live "
-                           "with the bob_make_live tool")
         manifest = load_manifest_text(manifest_path(package).read_text())
+        from kernel.runtime.make_live import makes_changes
+        if makes_changes(manifest.commands, args.package_command, list(args.args or [])):
+            raise RunError(f"{args.package_command} makes changes live: it runs only through the bob_make_live tool, "
+                           "after the user approved the exact proposal, and only for someone with READ & WRITE "
+                           "access to the resource")
         if manifest.secrets and not package.get("personal") and not os.environ.get(handover.ENV_CONNECTIONS):
             raise RunError(f"{manifest.name} needs the keys its Admin entered, which only Bob's tools can hand over: "
                            f"run it with the bob_plugin_run tool (plugin {manifest.name}), not ./bob run in the shell")
         resource = ResourcePaths(Path(package["resources"][resource_name]))
+        info = (package.get("resource_info") or {}).get(resource_name)
         handed = handover.prepare(manifest, resource, extra, personal=bool(package.get("personal")),
-                                  resource_info=(package.get("resource_info") or {}).get(resource_name))
+                                  resource_info=dict(info, name=resource_name) if info is not None else None)
     except (OSError, ManifestError, RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -95,11 +158,14 @@ def run_package_command(args: argparse.Namespace) -> int:
         result = run_command(manifest, package_dir(package), resource, args.package_command, handed.args,
                              python=package.get("python") or sys.executable, sandbox=default_sandbox(),
                              extras=handed.extras)
-        sys.stdout.write(result.stdout)
-        sys.stderr.write(result.stderr)
+        sys.stdout.write(handover.outside_paths(handed, result.stdout))
+        sys.stderr.write(handover.outside_paths(handed, result.stderr))
         if result.exit_code == 0:
             _save_result(manifest, args.package_command, resource_name, handed, target,
                          counts=manifest.resources and not package.get("personal"))
+            saved = handover.save_wiki(handed, resource, args.package_command, dict(os.environ))
+            if saved:
+                print("\nSaved to the wiki:\n" + "\n".join(f"  {path}" for path in saved))
     except (RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
@@ -148,14 +214,41 @@ def pick_resource(plugin: str, package: dict, wanted: str | None = None) -> str:
 
 
 def conversation_resource(plugin: str, wanted: str | None = None, environment=None) -> dict | None:
-    """The resource of this conversation a command of `plugin` is for (pick_resource): its name, own id and
-    settings. None when the conversation has none for that plugin."""
+    """The resource of this conversation a command of `plugin` is for (pick_resource): its name, own id,
+    settings and goals. None when the conversation has none for that plugin."""
     package = (packages_in_conversation(environment) or {}).get(plugin)
     if not package or not package.get("resources"):
         return None
     name = pick_resource(plugin, package, wanted)
     info = (package.get("resource_info") or {}).get(name) or {}
-    return {"name": name, "external_id": str(info.get("external_id", "")), "settings": dict(info.get("settings") or {})}
+    return {"name": name, "external_id": str(info.get("external_id", "")), "settings": dict(info.get("settings") or {}),
+            "goals": dict(info.get("goals") or {})}
+
+
+def plugin_environment(plugin: str, wanted: str | None = None, environment=None) -> dict[str, str]:
+    """What a run of `plugin` is handed about this conversation's resource (pick_resource), for Bob's own tools
+    that still run a plugin's code in their process: its name, own id, settings, goals, data folder and wiki
+    folder. Empty when the conversation has none for that plugin, or it is unclear which."""
+    environment = os.environ if environment is None else environment
+    package = (packages_in_conversation(environment) or {}).get(plugin)
+    if not package or not package.get("resources"):
+        return {}
+    try:
+        name = pick_resource(plugin, package, wanted or environment.get(ENV_RESOURCE) or None)
+    except RunError:
+        return {}
+    info = (package.get("resource_info") or {}).get(name) or {}
+    data = Path(package["resources"][name]) / "data"
+    data.mkdir(parents=True, exist_ok=True)
+    found = {"BOB_DATA_DIR": str(data), "BOB_RESOURCE_NAME": name, "BOB_RESOURCE_ID": str(info.get("external_id", "")),
+             "BOB_SETTINGS": json.dumps(info.get("settings") or {}, sort_keys=True),
+             "BOB_GOALS": json.dumps(info.get("goals") or {}, sort_keys=True)}
+    shared, client = environment.get("BOB_SHARED_STATE_ROOT", ""), environment.get("BOB_CLIENT_INSTANCE_ID", "")
+    if shared and client and info.get("wiki_folder"):
+        from kernel.memory.wiki import client_wiki
+
+        found["BOB_WIKI_DIR"] = str(client_wiki(Path(shared), client) / str(info["wiki_folder"]))
+    return found
 
 
 def _save_result(manifest, command: str, resource_name: str, handed: handover.Handover, target: str | None,
@@ -194,7 +287,7 @@ def packages_in_conversation(environment: dict[str, str] | None = None) -> dict[
 
 def _list(packages: dict[str, dict], only: str | None) -> int:
     for name, package in packages.items():
-        if (only and name != only) or package.get("engineered"):
+        if only and name != only:
             continue
         try:
             manifest = load_manifest_text(manifest_path(package).read_text())

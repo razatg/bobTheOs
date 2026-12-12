@@ -9,16 +9,18 @@ from pathlib import Path
 
 
 def account_dir(root: Path, account: str) -> Path:
-    account = account.replace("-", "")
-    if not re.fullmatch(r"\d+", account):
-        raise ValueError("a numeric account identifier is required")
+    """The decisions of one resource, by its wiki folder name (kernel.memory.wiki.wiki_folder)."""
+    account = account.replace("-", "") if account.replace("-", "").isdigit() else account
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", account):
+        raise ValueError("a resource's wiki folder name is required")
     return root / "decisions" / account
 
 
-def preserve(root: Path, account: str, source: str, operation: dict) -> dict:
+def preserve(root: Path, account: str, source: str, operation: dict, data_dir: Path | None = None) -> dict:
+    """An immutable copy of one evidence file: from the resource's wiki folder or its own data folder."""
     path = (root / source).resolve()
     allowed = ((root / "data" / "processed" / account).resolve(),
-               (root / "wiki" / account).resolve())
+               (root / "wiki" / account).resolve(), *((data_dir.resolve(),) if data_dir else ()))
     if not any(path.is_relative_to(directory) for directory in allowed):
         raise ValueError("evidence must belong to the selected account")
     if path.stat().st_size > 25_000_000:

@@ -25,7 +25,7 @@ from pathlib import Path
 
 KINDS = ("message", "finding", "proposal", "approval", "receipt", "review")
 PRECEDENCE = ("receipt", "review", "proposal", "finding")
-# Bob's own commands and tools; packages add theirs (see each package's `ledger.py`).
+# Bob's own commands and tools; plugins add theirs (package.yaml `ledger`).
 KERNEL_KINDS = {"decision record": "finding", "decision review": "review",
                 "bob_record_decision": "finding", "bob_publish_result": "finding",
                 "bob_make_live": "receipt"}

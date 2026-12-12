@@ -18,7 +18,7 @@ Use for questions like:
 
 ## Required Inputs
 
-- The account's settings and goals (`./bob list-accounts` names the account; commands read its settings themselves)
+- The account's settings and goals (`./bob resources google-ads` names the account; commands read its settings themselves)
 - Two `account_network_period` processed slices — one for yesterday, one for SDLW
 
 ## CLI Commands

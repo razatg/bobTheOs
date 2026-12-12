@@ -10,7 +10,6 @@ from pathlib import Path
 
 import yaml
 
-from kernel.catalog.manifest import ManifestError, load_manifest_text
 from kernel.memory.decisions.records import database, get
 from kernel.runtime.make_live import (MakeLiveError, Request, check_plan, make_live, plan_hash, settle)
 
@@ -46,7 +45,9 @@ class MakeLiveTests(unittest.TestCase):
         (plugin / "package.yaml").write_text(textwrap.dedent('''
             name: thing
             use_when: test
-            sign_in: per-user
+            sign_in:
+              oauth2: {authorize_url: "https://auth.example/a", token_url: "https://auth.example/t", scopes: [ads]}
+              app: {client_id: Client ID, client_secret: Client secret}
             commands:
               report: python apply.py
               thing-apply: python apply.py
@@ -189,15 +190,6 @@ class SettleTests(unittest.TestCase):
         self.assertFalse(plan["applied"])
         plan = settle({}, {"complete": True}, 0, "x-apply", "now")
         self.assertEqual(plan["apply_results"][0]["status"], "unknown")
-
-
-class SignInManifestTests(unittest.TestCase):
-    def test_a_plugin_may_ask_for_each_users_own_sign_in(self):
-        manifest = load_manifest_text("name: thing\nuse_when: test\nsign_in: per-user\n")
-        self.assertEqual(manifest.sign_in, "per-user")
-        self.assertEqual(manifest.to_dict()["sign_in"], "per-user")
-        with self.assertRaisesRegex(ManifestError, "sign_in may only be"):
-            load_manifest_text("name: thing\nuse_when: test\nsign_in: shared\n")
 
 
 if __name__ == "__main__":

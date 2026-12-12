@@ -1,8 +1,9 @@
-"""Shared runtime, configuration, data discovery, and logging infrastructure."""
+"""Google Ads' runtime, configuration, data discovery and logging (copied from Bob's lib/bob/platform/core.py)."""
 
 from __future__ import annotations
 
 import argparse
+import atexit
 import csv
 import datetime as dt
 import hashlib
@@ -23,7 +24,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from kernel.dates import (
+from .dates import (
     bid_budget_week_windows,
     iso_week_to_dates,
     last_complete_iso_week,
@@ -33,23 +34,18 @@ from kernel.dates import (
     split_date_range,
     today,
 )
-from kernel.errors import die
+from .errors import die
 from .metrics import derive_metrics as _derive_metrics, format_float, number, ratio
 
-_REPO_ROOT = Path(__file__).resolve().parents[3]
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
-# `ROOT` is the immutable code/instructions root. Hosted deployments set
-# `BOB_STATE_ROOT` to the persistent client volume so Bob's existing commands
-# keep their layout while accounts, data, Wiki, and logs survive image updates.
+# `ROOT` is the immutable code root. `STATE_ROOT` holds the account's pulls, tables and logs: the data folder
+# Bob gives each run of this plugin (BOB_DATA_DIR), one per account.
 ROOT = _REPO_ROOT
-STATE_ROOT = Path(os.getenv("BOB_STATE_ROOT", str(ROOT))).expanduser().resolve()
+STATE_ROOT = Path(os.getenv("BOB_DATA_DIR") or os.getenv("BOB_STATE_ROOT") or str(ROOT)).expanduser().resolve()
 BOB_DIR = STATE_ROOT / ".bob"
 PROFILE_PATH = BOB_DIR / "profile.json"
-ACCOUNTS_DIR = BOB_DIR / "accounts"
-VENV_DIR = ROOT / ".venv"
-UV_RUNTIME_DIR = ROOT / "runtime" / "uv"
-UV_BINARY = UV_RUNTIME_DIR / ("uv.exe" if os.name == "nt" else "uv")
-QUERIES_DIR = ROOT / "packages" / "google_ads" / "queries"
+QUERIES_DIR = Path(__file__).resolve().parents[2] / "queries"
 RAW_DIR = STATE_ROOT / "garf" / "outputs" / "raw"
 PROCESSED_DIR = STATE_ROOT / "data" / "processed"
 REPORTS_DIR = STATE_ROOT / "validation" / "reports"
@@ -57,7 +53,6 @@ PULL_LOG_PATH = STATE_ROOT / "logs" / "pull-log.jsonl"
 PULL_LOCKS_DIR = STATE_ROOT / "logs" / "pull-locks"
 SIGNAL_LOG_PATH = STATE_ROOT / "logs" / "session-signals.jsonl"
 SELF_IMPROVE_DIR = STATE_ROOT / "wiki" / "_self-improve"
-SNAPSHOT_DEFAULT_DIR = ROOT / ".local" / "vm-snapshot"
 
 DEFAULT_BOOTSTRAP = [
     {"query": "account_network_period", "period": "yesterday_vs_sdlw"},
@@ -331,24 +326,22 @@ _NETWORK_PERIOD_SUBDIR: dict[str, str] = {
 
 
 def load_profile(required: bool = True, customer: str | None = None) -> dict[str, Any]:
-    """The Google Ads account this command is for, with its settings and goals, from the conversation's
-    packages file: the one named (`customer`, or `./bob --resource`), else the only one, else the chat's
-    focus (kernel.runtime.cli.pick_resource). Bob never guesses between several."""
-    from kernel.runtime.cli import ENV_RESOURCE, conversation_resource
-    from kernel.runtime.run import RunError
-    from packages.google_ads.apply.goals import with_goal_aliases
+    """The Google Ads account this run is for, with its settings and goals, as Bob handed them (BOB_RESOURCE_ID,
+    BOB_RESOURCE_NAME, BOB_SETTINGS, BOB_GOALS). Bob picks the account; naming another one is refused."""
+    from ...apply.goals import with_goal_aliases
 
-    try:
-        found = conversation_resource("google-ads", customer or os.environ.get(ENV_RESOURCE) or None)
-    except RunError as exc:
-        die(str(exc))
-    if not found:
+    account = os.environ.get("BOB_RESOURCE_ID", "").replace("-", "")
+    if customer and account and customer.replace("-", "") != account:
+        die(f"this run is for account {account}; to use {customer}, run the command with --resource {customer}")
+    if not account:
         if required:
             die("No Google Ads account in this chat. Your Admin adds Google Ads accounts on the client's "
                 "PLUGINS → google-ads page.")
         return {}
-    return with_goal_aliases({**found["settings"], "account_name": found["name"],
-                              "google_ads_customer_id": found["external_id"].replace("-", "")})
+    settings = json.loads(os.environ.get("BOB_SETTINGS") or "{}")
+    goals = json.loads(os.environ.get("BOB_GOALS") or "{}")
+    return with_goal_aliases({**settings, "goals": goals, "account_name": os.environ.get("BOB_RESOURCE_NAME") or account,
+                              "google_ads_customer_id": account})
 
 
 def account_processed_dir(customer_id: str, subdir: str) -> Path:
@@ -357,8 +350,9 @@ def account_processed_dir(customer_id: str, subdir: str) -> Path:
 
 
 def account_wiki_dir(customer_id: str) -> Path:
-    """wiki/{customer_id}/ — per-account wiki store."""
-    return STATE_ROOT / "wiki" / customer_id.replace("-", "")
+    """The account's wiki folder as Bob handed it to this run (BOB_WIKI_DIR): Bob saves what is written there."""
+    handed = os.getenv("BOB_WIKI_DIR", "")
+    return Path(handed) if handed else STATE_ROOT / "wiki" / customer_id.replace("-", "")
 
 
 def _resolve_processed_dir(subdir: str, customer_id: str | None) -> Path:
@@ -370,21 +364,31 @@ def _resolve_processed_dir(subdir: str, customer_id: str | None) -> Path:
     return PROCESSED_DIR / subdir
 
 
+SIGN_IN_FIELDS = ("developer_token", "client_id", "client_secret", "refresh_token")
+
+
 def _profile_read_config_value(profile: dict[str, Any]) -> str:
-    runtime_config = os.getenv("BOB_GOOGLE_ADS_RUNTIME_CONFIG", "").strip()
-    if runtime_config:
-        return runtime_config
-    return str(profile.get("google_ads_read_config_path", "") or "").strip()
+    """A Google Ads config for this run, from the user's own sign-in Bob hands it (BOB_SIGN_IN_FILE) and the
+    client's manager account (MCC) setting. It is written where only this run can read it and gone after."""
+    sign_in = os.getenv("BOB_SIGN_IN_FILE", "")
+    if not sign_in:
+        return os.getenv("BOB_GOOGLE_ADS_RUNTIME_CONFIG", "").strip()
+    values = json.loads(Path(sign_in).read_text())
+    config = {key: str(values[key]) for key in SIGN_IN_FIELDS if values.get(key)}
+    mcc = re.sub(r"\D", "", str(profile.get("mcc_id") or ""))
+    if mcc:
+        config["login_customer_id"] = mcc
+    handle, path = tempfile.mkstemp(prefix="google-ads-", suffix=".yaml")
+    with os.fdopen(handle, "w") as file:
+        file.write("".join(f"{key}: {json.dumps(value)}\n" for key, value in config.items()) + "use_proto_plus: true\n")
+    atexit.register(lambda: Path(path).unlink(missing_ok=True))
+    return path
 
 
 def _resolve_state_path(value: str | Path) -> Path:
     """Resolve legacy relative account paths against the persistent state root."""
     path = Path(value).expanduser()
     return path if path.is_absolute() else STATE_ROOT / path
-
-
-def _set_profile_read_config_value(profile: dict[str, Any], value: str) -> None:
-    profile["google_ads_read_config_path"] = value
 
 
 def resolve_range(args: argparse.Namespace) -> tuple[dt.date, dt.date]:
@@ -447,149 +451,14 @@ def render_query(query_name: str, start: dt.date, end: dt.date, substitutions: d
 
 
 def ensure_dirs() -> None:
-    for path in [RAW_DIR, PROCESSED_DIR, REPORTS_DIR, ACCOUNTS_DIR]:
+    for path in [RAW_DIR, PROCESSED_DIR, REPORTS_DIR]:
         path.mkdir(parents=True, exist_ok=True)
 
 
-def _venv_python() -> Path:
-    if os.name == "nt":
-        return VENV_DIR / "Scripts" / "python.exe"
-    return VENV_DIR / "bin" / "python3"
-
-
-def _uv_executable() -> str | None:
-    """Return uv from PATH or Bob's private runtime location."""
-    found = shutil.which("uv")
-    if found:
-        return found
-    if UV_BINARY.exists() and os.access(UV_BINARY, os.X_OK):
-        return str(UV_BINARY)
-    return None
-
-
-def _uv_sync_command(extra: str | None = None) -> list[str]:
-    uv = _uv_executable()
-    if not uv:
-        die(
-            "Bob needs its local runtime manager (uv), but it is not available. "
-            "Run ./bob again with network access enabled so Bob can install it."
-        )
-    command = [uv, "sync", "--project", str(ROOT), "--python", "3.12"]
-    if extra:
-        command.extend(["--extra", extra])
-    return command
-
-
-
-
-def _write_bob_launcher() -> None:
-    launcher = ROOT / "bob"
-    launcher.write_text(
-        "#!/bin/bash\n"
-        "# bob - launcher backed by uv-managed, self-healing Python dependencies.\n"
-        "set -e\n"
-        "\n"
-        'SOURCE="${BASH_SOURCE[0]}"\n'
-        'while [ -h "$SOURCE" ]; do\n'
-        '    SOURCE_DIR="$(cd "$(dirname "$SOURCE")" && pwd)"\n'
-        '    SOURCE_TARGET="$(readlink "$SOURCE")"\n'
-        '    if [[ "$SOURCE_TARGET" = /* ]]; then SOURCE="$SOURCE_TARGET"; else SOURCE="$SOURCE_DIR/$SOURCE_TARGET"; fi\n'
-        'done\n'
-        'DIR="$(cd "$(dirname "$SOURCE")" && pwd)"\n'
-        "\n"
-        'UV_DIR="$DIR/runtime/uv"\n'
-        'UV_BIN="$UV_DIR/uv"\n'
-        "\n"
-        'if command -v uv >/dev/null 2>&1; then\n'
-        '    UV_BIN="$(command -v uv)"\n'
-        'elif [ ! -x "$UV_BIN" ]; then\n'
-        '    if ! command -v curl >/dev/null 2>&1; then\n'
-        '        echo "Bob needs uv to manage its local runtime, and curl to install uv automatically." >&2\n'
-        '        exit 1\n'
-        '    fi\n'
-        '    mkdir -p "$UV_DIR"\n'
-        '    UV_INSTALLER="$(mktemp "${TMPDIR:-/tmp}/bob-uv.XXXXXX.sh")"\n'
-        '    trap "rm -f \\\"$UV_INSTALLER\\\"" EXIT\n'
-        '    echo "Bob is installing its local runtime manager..."\n'
-        '    if ! curl --fail --location --silent --show-error https://astral.sh/uv/install.sh --output "$UV_INSTALLER"; then\n'
-        '        echo "Bob could not download its runtime manager. Check network access and try again." >&2\n'
-        '        exit 1\n'
-        '    fi\n'
-        '    UV_INSTALL_DIR="$UV_DIR" UV_NO_MODIFY_PATH=1 sh "$UV_INSTALLER" >/dev/null\n'
-        'fi\n'
-        '\n'
-        'if [ ! -x "$UV_BIN" ] && ! command -v uv >/dev/null 2>&1; then\n'
-        '    echo "Bob could not find a usable uv runtime manager." >&2\n'
-        '    exit 1\n'
-        'fi\n'
-        'if [ ! -x "$UV_BIN" ]; then UV_BIN="$(command -v uv)"; fi\n'
-        '# Inside the brain\'s sandbox the home folder is read-only, and uv stops if it cannot write its cache.\n'
-        'if [ -z "${UV_CACHE_DIR:-}" ]; then\n'
-        '    UV_HOME_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/uv"\n'
-        '    if ! { mkdir -p "$UV_HOME_CACHE" && [ -w "$UV_HOME_CACHE" ]; } 2>/dev/null; then\n'
-        '        export UV_CACHE_DIR="${TMPDIR:-/tmp}/bob-uv-cache"\n'
-        '    fi\n'
-        'fi\n'
-        'exec "$UV_BIN" run --project "$DIR" --python 3.12 python "$DIR/lib/datapull.py" "$@"\n'
-    )
-    launcher.chmod(0o755)
-
-
-
-
-def _capability_installed(capability: str) -> bool:
-    """True when every package of this optional extra in pyproject.toml is already installed."""
-    import tomllib
-    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
-    for requirement in extras[capability]:
-        name = re.split(r"[\s<>=!~;\[]", requirement, maxsplit=1)[0]
-        try:
-            importlib_metadata.version(name)
-        except importlib_metadata.PackageNotFoundError:
-            return False
-    return True
-
-
-def _install_capability(capability: str) -> None:
-    """Install an optional capability into Bob's uv-managed environment, if it is missing.
-    The hosted image ships every extra and is read-only to the brains, so there this does nothing.
-    `--inexact` adds the extra without removing another one already installed."""
-    if _capability_installed(capability):
-        return
-    print(f"  Adding Bob's {capability} tools...")
-    subprocess.check_call([*_uv_sync_command(extra=capability), "--inexact"], cwd=ROOT)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def garf_command(query_path: Path, output_dir: Path, account: str, config: str | None) -> list[str]:
-    uv = _uv_executable()
-    garf_exe = shutil.which("garf")
-    prefix: list[str] = []
-    if uv:
-        prefix = [uv, "run", "--project", str(ROOT), "--python", "3.12", "--no-sync"]
-    if not garf_exe:
-        candidate = Path(sys.executable).parent / "garf"
-        if candidate.exists():
-            garf_exe = str(candidate)
-    if not garf_exe:
-        garf_exe = "garf"
-    cmd = prefix + [
+    candidate = Path(sys.executable).parent / "garf"   # the plugin's own Python environment
+    garf_exe = str(candidate) if candidate.exists() else (shutil.which("garf") or "garf")
+    cmd = [
         garf_exe,
         str(query_path),
         "--source",

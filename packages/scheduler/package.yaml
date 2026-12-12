@@ -1,5 +1,6 @@
 name: scheduler
 version: 1
+contract: ver_1.0
 owner: bob
 use_when: >-
   Someone wants Bob to do something on a schedule, or to manage a scheduled job: "every Monday and Friday at

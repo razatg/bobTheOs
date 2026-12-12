@@ -6,33 +6,15 @@ import argparse
 import json
 from typing import Any
 
-from lib.bob.platform.core import *
-def log_pull_cmd(args: argparse.Namespace) -> None:
-    """Write a pull-log entry without hitting the API — used for cache-hit recording."""
-    profile = load_profile(required=False)
-    account = args.account or str(profile.get("google_ads_customer_id", "")).replace("-", "")
-    log_pull(
-        query=args.query,
-        from_date=args.from_date or "",
-        to_date=args.to or "",
-        account=account,
-        run_id_val="",
-        output_file="",
-        reason=args.reason,
-        question=args.question,
-        outcome=args.outcome,
-    )
-    print(f"logged: {args.outcome} — {args.query} {args.from_date or ''}..{args.to or ''}")
-
-
+from lib.bob.support import (SELF_IMPROVE_DIR, SIGNAL_LOG_PATH, STATE_ROOT, _read_signal_log, chat_resource_folder,
+                             die, log_signal, today)
 def log_signal_cmd(args: argparse.Namespace) -> None:
     """Append one self-improvement signal — a friction moment in this session.
 
     For an immediate, single critical (chiefly `failsafe`). Routine friction is batched
     into one `session-debrief` call at a success beat instead — see that command.
     """
-    profile = load_profile(required=False)
-    account = args.account or str(profile.get("google_ads_customer_id", "")).replace("-", "")
+    account = args.account or chat_resource_folder()
     entry = log_signal(
         event_type=args.type,
         note=args.note,
@@ -56,8 +38,7 @@ def session_debrief(args: argparse.Namespace) -> None:
     so it depends on no runtime internals. An empty list is a clean no-op (no nagging), and
     a malformed batch is validated up front so nothing is half-written.
     """
-    profile = load_profile(required=False)
-    account = args.account or str(profile.get("google_ads_customer_id", "")).replace("-", "")
+    account = args.account or chat_resource_folder()
     try:
         signals = json.loads(args.signals)
     except json.JSONDecodeError as exc:

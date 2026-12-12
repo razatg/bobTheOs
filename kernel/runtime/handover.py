@@ -3,24 +3,32 @@
 Before the command: every option value that names a file in this conversation (its workspace, its state
 folder or the client wiki) is copied into the run, read-only, and the option is pointed at the copy. A
 handoff file (kernel.handoff) brings every file it lists. The plugin's secrets for this client are
-written to a file only this run can read. The resource's own id (BOB_RESOURCE_ID, e.g. an ad account) and its
-settings, defaults filled in (BOB_SETTINGS, JSON; kernel.catalog.settings), come with it.
+written to a file only this run can read. The resource's name (BOB_RESOURCE_NAME), own id (BOB_RESOURCE_ID, e.g. an ad account), its
+settings and the client's, defaults filled in (BOB_SETTINGS, JSON; kernel.catalog.settings), and its goals
+(BOB_GOALS, JSON) come with it.
 
-A plugin that signs each user in (`sign_in: per-user`) gets this user's sign-in in a file only this run can
+A plugin that signs each user in (its manifest's `sign_in`; kernel.identity.sign_in) gets this user's sign-in in a file only this run can
 read (BOB_SIGN_IN_FILE); Bob's shell never holds it. A run that makes a proposal live
 (kernel.runtime.make_live) gets the approved proposal and the files it lists, read-only (BOB_PROPOSAL_FILE).
 
+A plugin that declares `wiki: read` or `wiki: write` gets a copy of its resource's wiki folder (BOB_WIKI_DIR),
+and an option naming a file in that folder, there or not yet, is pointed at the same place in the copy.
+
 After the command: a `result.json` the command left in BOB_RESULT_DIR is saved to Bob's memory by the
-kernel, with where it came from (kernel.memory.provenance.run_provenance); the plugin never writes the wiki.
+kernel, with where it came from (kernel.memory.provenance.run_provenance). For `wiki: write`, the kernel saves
+back the files the run added or changed in its copy (save_wiki), and records which run wrote them. The plugin
+never writes the wiki itself.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from kernel import handoff
@@ -28,12 +36,26 @@ from kernel.catalog.manifest import PackageManifest
 from kernel.runtime.run import ResourcePaths, RunExtras
 
 RESULT_FILE = "result.json"
+WIKI_COPY = "wiki"                         # the run's copy of its resource's wiki folder, in its result folder
+WIKI_LOG = "wiki-writes.jsonl"             # in the resource's logs: which run saved which wiki files
 ENV_CONNECTIONS = "BOB_CONNECTIONS_FILE"   # {plugin: {secret name: value}}, in the job's secret folder
 ENV_SIGN_INS = "BOB_SIGN_INS_FILE"         # {plugin: {name: value}}: this user's own sign-ins, same folder
 
 
+WIKI_FOLDER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+
+
 class HandoverError(ValueError):
     """A file or secret the run cannot be given."""
+
+
+@dataclass(frozen=True)
+class WikiCopy:
+    """The run's copy of its resource's wiki folder: where it came from, and what it held when handed over."""
+    real: Path
+    work: Path
+    access: str
+    before: dict[str, tuple[int, int]]   # path in the folder -> (size, modified ns)
 
 
 @dataclass
@@ -42,6 +64,7 @@ class Handover:
     extras: RunExtras
     handed: list[dict] = field(default_factory=list)   # source of each handoff file given to the run
     cleanup: list[Path] = field(default_factory=list)
+    wiki: WikiCopy | None = None
 
     def close(self) -> None:
         for path in self.cleanup:
@@ -65,17 +88,20 @@ def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
     result_dir.mkdir(parents=True)
     roots = _conversation_roots(env)
     handed: list[dict] = []
-    new_args = [_stage_option(item, staged, roots, handed, manifest) for item in args]
+    wiki = _hand_wiki(manifest, resource_info or {}, env, result_dir)
+    new_args = [_stage_option(item, staged, roots, handed, manifest, wiki) for item in args]
     values = {} if personal else _secret_values(manifest, env)
     secrets, secret_dir, variables = _hand_secrets(manifest, values, env, run_id)
     variables += _resource_variables(resource_info or {})
-    sign_in = None if personal else _hand_sign_in(manifest, env, run_id)
+    if wiki:
+        variables += (("BOB_WIKI_DIR", str(wiki.work)),)
+    sign_in = None if personal else _hand_sign_in(manifest, env, run_id, required=proposal is not None)
     handed_plan = _hand_proposal(*proposal, staged) if proposal else None
     extras = RunExtras(staged=staged if staged.exists() else None, secrets_file=secrets, result_dir=result_dir,
                        network=bool(manifest.network) and not personal, variables=variables, secret_dir=secret_dir,
                        sign_in_file=sign_in, proposal_file=handed_plan)
-    cleanup = [path for path in (staged, secrets, secret_dir, sign_in) if path]
-    return Handover(new_args, extras, handed, cleanup)
+    cleanup = [path for path in (staged, secrets, secret_dir, sign_in, wiki and wiki.work) if path]
+    return Handover(new_args, extras, handed, cleanup, wiki)
 
 
 def result(handover: Handover) -> dict | None:
@@ -94,15 +120,103 @@ def result(handover: Handover) -> dict | None:
     return value
 
 
-def _hand_sign_in(manifest: PackageManifest, env: dict[str, str], run_id: str) -> Path | None:
-    """This user's own sign-in for a plugin that signs each user in, in a file only this run can read."""
-    if manifest.sign_in != "per-user":
+def save_wiki(handover: Handover, resource: ResourcePaths, command: str, environment: dict[str, str]) -> list[str]:
+    """After a run that succeeded: the files it added or changed in its wiki copy, saved into the resource's wiki
+    folder (never a file it removed, never outside the folder), as `wiki/<folder>/<path>`. Each save is logged."""
+    wiki = handover.wiki
+    if not wiki or wiki.access != "write" or not wiki.work.is_dir():
+        return []
+    saved = []
+    for relative, stat in sorted(_listing(wiki.work).items()):
+        if wiki.before.get(relative) == stat:
+            continue
+        target = wiki.real / relative
+        if any(part.is_symlink() for part in (target, *target.parents) if part.is_relative_to(wiki.real)):
+            raise HandoverError(f"{relative} in the wiki is a link; the run's copy was not saved over it")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(wiki.work / relative, target)
+        saved.append(relative)
+    if saved:
+        _show_saved(environment, wiki.real, saved)
+        _log_wiki(resource, command, wiki.real.name, saved)
+    return [f"wiki/{wiki.real.name}/{relative}" for relative in saved]
+
+
+def outside_paths(handover: Handover, text: str) -> str:
+    """The run's own output, with its wiki copy's paths written as the wiki paths the conversation uses."""
+    if not handover.wiki:
+        return text
+    return text.replace(str(handover.wiki.work), f"wiki/{handover.wiki.real.name}")
+
+
+def _hand_wiki(manifest: PackageManifest, info: dict, env: dict[str, str], result_dir: Path) -> WikiCopy | None:
+    """A copy of the resource's wiki folder, for a plugin that declares `wiki`; links in it are left out."""
+    folder = str(info.get("wiki_folder") or "")
+    shared, client = env.get("BOB_SHARED_STATE_ROOT", ""), env.get("BOB_CLIENT_INSTANCE_ID", "")
+    if not manifest.wiki or not folder or not shared or not client:
+        return None
+    if not WIKI_FOLDER.match(folder):
+        raise HandoverError(f"'{folder}' cannot be a wiki folder")
+    from kernel.memory.wiki import client_wiki
+
+    real = client_wiki(Path(shared), client) / folder
+    work = result_dir / WIKI_COPY
+    work.mkdir()
+    for relative in _listing(real) if real.is_dir() and not real.is_symlink() else {}:
+        (work / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(real / relative, work / relative)
+    return WikiCopy(real, work, manifest.wiki, _listing(work))
+
+
+def _listing(folder: Path) -> dict[str, tuple[int, int]]:
+    """Every file under `folder` that is not a link or inside one: its path, size and modified time."""
+    found = {}
+    for root, folders, files in os.walk(folder):
+        folders[:] = [name for name in folders if not (Path(root) / name).is_symlink()]
+        for name in files:
+            path = Path(root) / name
+            if not path.is_symlink():
+                stat = path.stat()
+                found[path.relative_to(folder).as_posix()] = (stat.st_size, stat.st_mtime_ns)
+    return found
+
+
+def _show_saved(environment: dict[str, str], folder: Path, saved: list[str]) -> None:
+    """The conversation's copy of the wiki shows what was just saved."""
+    from kernel.memory.wiki import show_in_view
+
+    state = environment.get("BOB_STATE_ROOT", "")
+    if not state:
+        return
+    for relative in saved:
+        try:
+            show_in_view(Path(state) / "wiki", folder.parent, f"{folder.name}/{relative}")
+        except OSError:
+            continue
+
+
+def _log_wiki(resource: ResourcePaths, command: str, folder: str, saved: list[str]) -> None:
+    log = resource.root / "logs" / WIKI_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    record = {"timestamp": datetime.now(timezone.utc).isoformat(), "command": command, "folder": folder,
+              "files": saved}
+    with log.open("a") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def _hand_sign_in(manifest: PackageManifest, env: dict[str, str], run_id: str, required: bool) -> Path | None:
+    """This user's own sign-in for a plugin that signs each user in, in a file only this run can read. Without
+    one (not signed in, or run from the shell, which never holds sign-ins) a run goes ahead without it and the
+    plugin says so when it needs it; making a proposal live (`required`) stops instead."""
+    if manifest.sign_in is None:
         return None
     source = env.get(ENV_SIGN_INS, "")
     try:
         values = json.loads(Path(source).read_text()).get(manifest.name) if source else None
     except (OSError, ValueError, AttributeError):
         values = None
+    if (not isinstance(values, dict) or not values) and not required:
+        return None
     if not isinstance(values, dict) or not values:
         raise HandoverError(f"{manifest.name} needs your own sign-in, and you are not signed in for this client: "
                             f"sign in to {manifest.name} in Bob first")
@@ -132,12 +246,17 @@ def conversation_file(value: str, environment: dict[str, str]) -> Path | None:
 
 
 def _resource_variables(info: dict) -> tuple[tuple[str, str], ...]:
-    """The resource's own id and settings, for plugins that read them (a plugin without either gets neither)."""
-    found = []
+    """The resource's name, own id, Bob's id for it (BOB_RESOURCE_KEY: what a handed-over file's `source.resource`
+    names), settings and goals, for plugins that read them (a plugin without one gets none)."""
+    found = [("BOB_RESOURCE_NAME", str(info["name"]))] if info.get("name") else []
+    if info.get("id"):
+        found.append(("BOB_RESOURCE_KEY", str(info["id"])))
     if info.get("external_id"):
         found.append(("BOB_RESOURCE_ID", str(info["external_id"])))
     if info.get("settings"):
         found.append(("BOB_SETTINGS", json.dumps(info["settings"], sort_keys=True)))
+    if info.get("goals"):
+        found.append(("BOB_GOALS", json.dumps(info["goals"], sort_keys=True)))
     return tuple(found)
 
 
@@ -154,9 +273,13 @@ def _conversation_roots(env: dict[str, str]) -> list[Path]:
     return [root.resolve() for root in roots if root.exists()]
 
 
-def _stage_option(item: str, staged: Path, roots: list[Path], handed: list[dict], manifest: PackageManifest) -> str:
+def _stage_option(item: str, staged: Path, roots: list[Path], handed: list[dict], manifest: PackageManifest,
+                  wiki: WikiCopy | None = None) -> str:
     prefix, value = (item.split("=", 1)[0] + "=", item.split("=", 1)[1]) if item.startswith("--") and "=" in item \
         else ("", item)
+    in_copy = _in_wiki_copy(value, wiki)
+    if in_copy:
+        return prefix + in_copy
     path = _conversation_file(value, roots)
     if not path:
         return item
@@ -170,6 +293,22 @@ def _stage_option(item: str, staged: Path, roots: list[Path], handed: list[dict]
         target.mkdir(parents=True)
         shutil.copyfile(path, target / path.name)
     return prefix + str(target / path.name)
+
+
+def _in_wiki_copy(value: str, wiki: WikiCopy | None) -> str:
+    """The same place in the run's wiki copy, when `value` names a file in the resource's wiki folder (there or
+    not yet); else empty."""
+    if not wiki or not value or value.startswith("-") or len(value) > 4096 or "\n" in value:
+        return ""
+    try:
+        path = Path(os.path.normpath((Path.cwd() / Path(value).expanduser())))
+        real = path.parent.resolve() / path.name   # the folders on the way resolved, never the file itself
+        folder = wiki.real.resolve()
+    except (OSError, ValueError, RuntimeError):
+        return ""
+    if real == folder:
+        return str(wiki.work)
+    return str(wiki.work / real.relative_to(folder)) if real.is_relative_to(folder) else ""
 
 
 def _conversation_file(value: str, roots: list[Path]) -> Path | None:

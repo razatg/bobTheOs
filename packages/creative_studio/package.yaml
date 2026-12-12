@@ -1,5 +1,6 @@
 name: creative-studio
 version: 1
+contract: ver_1.0
 owner: creative
 use_when: >-
   Making or revising images and videos: edits of given images, new concepts from a brief and the brand's

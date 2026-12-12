@@ -223,19 +223,19 @@ class EntryPointTests(unittest.TestCase):
                 self.assertEqual(main(["bid-budget"], env, client=object()), 2)
             self.assertFalse((Path(tmp) / "result.json").exists())   # nothing sent, nothing reported
 
-    def test_the_users_sign_in_becomes_the_google_ads_client(self):
+    def test_the_users_sign_in_becomes_the_google_ads_client_through_the_clients_manager_account(self):
         with tempfile.TemporaryDirectory() as tmp:
             sign_in = Path(tmp) / "sign-in.json"
             sign_in.write_text(json.dumps({"developer_token": "d", "client_id": "c", "client_secret": "s",
-                                           "refresh_token": "r", "login_customer_id": "5"}))
+                                           "refresh_token": "r"}))
             loaded = Mock()
             modules = test_core.TestCreativeCopyApply()._modules(None)
             modules["google.ads.googleads.client"].GoogleAdsClient = NS(load_from_dict=loaded)
             with patch.dict(sys.modules, modules):
                 from packages.google_ads.apply.main import google_client
-                google_client(str(sign_in))
+                google_client(str(sign_in), "123-456-7890")   # the client's MCC, a client setting
             self.assertEqual(loaded.call_args.args[0], {"developer_token": "d", "client_id": "c", "client_secret": "s",
-                                                        "refresh_token": "r", "login_customer_id": "5",
+                                                        "refresh_token": "r", "login_customer_id": "1234567890",
                                                         "use_proto_plus": True})
 
 

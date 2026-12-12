@@ -46,7 +46,7 @@ class Finding:
 
 def check_package(package_dir: Path, manifest: PackageManifest, *, uploaded: bool,
                   cli_commands: set[str] | None = None) -> list[Finding]:
-    """`cli_commands`: the `./bob` subcommands an engineered package may declare as `bob <name>`."""
+    """`cli_commands`: the `./bob` subcommands a built-in plugin may declare as `bob <name>`."""
     findings: list[Finding] = []
     findings += _check_capabilities(manifest, uploaded)
     findings += _check_commands(package_dir, manifest, None if uploaded else cli_commands)
@@ -90,15 +90,30 @@ def command_script(template: str, package_dir: Path | None = None) -> str | None
 
 
 def _check_capabilities(manifest: PackageManifest, uploaded: bool) -> list[Finding]:
-    if not uploaded:
-        return []
+    """A plugin that changes things does so only in its `*-apply` commands, which run only through make_live: after
+    a user approved the exact proposal, and only for people with READ & WRITE on the resource. The Admin approves
+    the plugin knowing that."""
     findings = []
-    if manifest.writes != "none" or manifest.proposals:
-        findings.append(Finding("error", "Uploaded packages can only read data. Changes (writes) must be "
-                                         "built and reviewed by an engineer; set writes: none."))
+    changes = manifest.writes != "none" or bool(manifest.proposals)
+    applies = sorted(name for name in manifest.commands if name.endswith("-apply"))
+    if changes and not applies:
+        findings.append(Finding("error", "It says it changes things (writes or proposals) but has no *-apply "
+                                         "command. Changes are made only by commands named <kind>-apply, which Bob "
+                                         "runs only after a user approved the exact proposal."))
+    if applies and not changes:
+        findings.append(Finding("error", f"{', '.join(applies)} would make changes, but package.yaml does not say "
+                                         "what it changes: list it under writes (and its proposal kinds under "
+                                         "proposals)."))
+    if not uploaded:
+        return findings
+    if changes and applies:
+        findings.append(Finding("warning", f"It can change things after approval ({manifest.writes}; through "
+                                           f"{', '.join(applies)}). A change goes live only when a user approves "
+                                           "the exact proposal, and only people with READ & WRITE access to the "
+                                           "resource can do that. Review it before approving."))
     if manifest.connection:
         findings.append(Finding("error", "Uploaded packages cannot declare a connection. Connections are "
-                                         "provided by Bob for engineered packages."))
+                                         "provided by Bob for the plugins that ship with it."))
     return findings
 
 

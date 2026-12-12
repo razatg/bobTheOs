@@ -1,7 +1,7 @@
 """What a conversation can use: every resource the user may open in the client, grouped by package.
 
-The resource picked in the chat is only the focus. Google Ads (engineered, `./bob <command>`) and
-uploaded packages (`./bob run <package> <command>`) share one workspace and one client wiki view.
+The resource picked in the chat is only the focus. Every plugin, built in or uploaded, runs the same way (its
+commands through `./bob` or the bob_plugin_run tool) and they share one workspace and one client wiki view.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from kernel.catalog.builtin import builtin_packages
+from kernel.catalog.manifest import ManifestError, load_manifest_text
 from kernel.catalog.settings import effective
 from kernel.catalog.registry import PackageRegistry
 from kernel.identity import resources as res
@@ -20,9 +21,6 @@ from kernel.runtime.cli import ENV_PACKAGES, write_packages_file
 from kernel.runtime.run import default_sandbox
 from kernel.runtime.workspace import ScopePackage, ScopeResource
 
-GOOGLE = "google-ads"
-BUILT_IN_CHAT = {GOOGLE}  # engineered: run through Bob's own commands (`./bob <command>`)
-# Every other plugin, built in (packages/<name>/, e.g. Creative Studio) or uploaded, runs through `./bob run`.
 APP_ROOT = Path(__file__).resolve().parents[1]
 HOSTED_SKIPPED_SKILLS: dict[str, frozenset[str]] = {}  # a plugin's skills chats should not offer, by plugin
 
@@ -30,14 +28,22 @@ HOSTED_SKIPPED_SKILLS: dict[str, frozenset[str]] = {}  # a plugin's skills chats
 @dataclass(frozen=True)
 class Scope:
     packages: list[ScopePackage]
-    uploaded: dict[str, dict[str, object]]   # for BOB_PACKAGES_FILE (Google Ads too, marked engineered)
+    uploaded: dict[str, dict[str, object]]   # for BOB_PACKAGES_FILE
     folders: dict[str, str]                  # wiki folder -> resource name
-    google_account_id: str | None            # the Google Ads account Bob's commands use
-    permission: str                          # on that account, else on the focus
+    focus: res.Resource | None               # the resource picked in the chat, when the user may still open it
+    permission: str                          # on the focus
 
-    @property
-    def has_google(self) -> bool:
-        return any(package.name == GOOGLE for package in self.packages)
+    def sources(self) -> dict[str, str]:
+        """{plugin: resource id} a turn's work draws on by default: each plugin's focus or only resource
+        (kernel.memory.provenance)."""
+        found = {}
+        for name, entry in self.uploaded.items():
+            info = entry.get("resource_info") or {}
+            resources = list(entry.get("resources") or {})
+            pick = entry.get("focus") or (resources[0] if len(resources) == 1 else "")
+            if pick and (info.get(pick) or {}).get("id"):
+                found[name] = str(info[pick]["id"])
+        return found
 
 
 def picker_entries(store, user, client_instance_id: str) -> list[dict[str, object]]:
@@ -68,66 +74,48 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
     _add_resourceless(store, row["client_instance_id"], user, builtin, state_root, packages, uploaded)
     if user:
         _add_personal(store, user["id"], row["client_instance_id"], state_root, packages, uploaded)
-    if not packages and GOOGLE in builtin:
-        packages.append(_engineered(builtin[GOOGLE], ()))  # nothing to open yet: setup and help still work
     labels = res.plugin_labels(store)
     packages = [replace(package, label=labels.get(package.name, "")) for package in packages]
     in_scope = [r for package in packages if package.needs_resources for r in by_package.get(package.name, [])]
-    google_id = _google_account(by_package.get(GOOGLE, []), focus)
     folders = {wiki_folder(r.external_id, r.id): r.name for r in in_scope}
-    return Scope(packages, uploaded, folders, google_id, permissions.get(google_id) or permissions.get(focus) or "read")
+    focused = next((r for r in in_scope if r.id == focus), None)
+    return Scope(packages, uploaded, folders, focused, permissions.get(focus) or "read")
 
 
 def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: dict, focus: str | None,
               state_root: Path) -> tuple[list[ScopePackage], dict[str, dict[str, object]], dict[str, str]]:
     registry = PackageRegistry(store, state_root / "packages", sandbox=default_sandbox())
     packages, uploaded, permissions = [], {}, {}
-    for name in sorted(by_package, key=lambda item: (item != GOOGLE, item)):
+    for name in sorted(by_package):
         items = by_package[name]
         scoped = tuple(_scoped(store, user, r, focus, permissions) for r in items)
-        entry = _entry(registry, builtin, name, items, scoped, state_root, packages)
+        entry = _entry(store, registry, builtin, name, items, scoped, state_root, packages)
         if entry is not None:
             # The chat's focus is the resource a command is for when it names none (kernel.runtime.cli).
             uploaded[name] = dict(entry, **{"focus": r.name for r in items if r.id == focus})
     return packages, uploaded, permissions
 
 
-def _entry(registry: PackageRegistry, builtin: dict, name: str, items: list[res.Resource],
+def _entry(store, registry: PackageRegistry, builtin: dict, name: str, items: list[res.Resource],
            scoped: tuple[ScopeResource, ...], state_root: Path, packages: list[ScopePackage]) -> dict | None:
     """The package's line in the conversation's packages file; None when it has no live version."""
-    if name in builtin and name in BUILT_IN_CHAT:
-        packages.append(_engineered(builtin[name], scoped))
-        # Its own commands run as ./bob; only its apply commands run as a plugin (kernel.runtime.make_live).
-        return dict(_builtin_entry(builtin[name].folder, items, state_root, builtin[name].manifest()), engineered=True)
     if name in builtin:
         packages.append(_plugin(builtin[name].manifest(), builtin[name].folder, scoped))
-        return _builtin_entry(builtin[name].folder, items, state_root, builtin[name].manifest())
+        return _builtin_entry(store, builtin[name].folder, items, state_root, builtin[name].manifest())
     live = registry.live(name)
     if not live:
         return None
     packages.append(_plugin(live.manifest(), registry.package_dir(live.id), scoped))
-    return _uploaded_entry(registry, live, items, state_root)
-
-
-def _google_account(accounts: list[res.Resource], focus: str | None) -> str | None:
-    """The focused Google Ads account, else the first one the user may open."""
-    if any(r.id == focus for r in accounts):
-        return focus
-    return accounts[0].id if accounts else None
-
-
-def _engineered(package, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
-    manifest = package.manifest()
-    return ScopePackage(manifest.name, manifest.use_when, package.folder, True, scoped,
-                        HOSTED_SKIPPED_SKILLS.get(manifest.name, frozenset()), str(manifest.version),
-                        manifest.produces, manifest.knowledge)
+    return _uploaded_entry(store, registry, live, items, state_root)
 
 
 def _plugin(manifest, package_dir: Path, scoped: tuple[ScopeResource, ...]) -> ScopePackage:
-    """A plugin run through `./bob run`, built in or uploaded."""
-    return ScopePackage(manifest.name, manifest.use_when, package_dir, False, scoped, version=str(manifest.version),
+    """A plugin in the chat, built in or uploaded."""
+    return ScopePackage(manifest.name, manifest.use_when, package_dir, scoped,
+                        HOSTED_SKIPPED_SKILLS.get(manifest.name, frozenset()), version=str(manifest.version),
                         produces=manifest.produces, knowledge=manifest.knowledge, accepts=manifest.accepts,
-                        secrets=tuple(manifest.secrets), needs_resources=manifest.resources)
+                        secrets=tuple(manifest.secrets), needs_resources=manifest.resources,
+                        commands=dict(manifest.command_info))
 
 
 def _add_personal(store, user_id: str, client: str, state_root: Path, packages: list[ScopePackage],
@@ -157,7 +145,7 @@ def _add_resourceless(store, client: str, user, builtin: dict, state_root: Path,
     keep their files in one folder per client."""
     registry = PackageRegistry(store, state_root / "packages")
     for name in sorted(res.enabled_packages(store, client)):
-        if name in BUILT_IN_CHAT or any(package.name == name for package in packages):
+        if any(package.name == name for package in packages):
             continue
         found = _source(name, builtin, registry)
         if not found or found[0].resources or not _may_use(store, client, user, found[0]):
@@ -167,6 +155,7 @@ def _add_resourceless(store, client: str, user, builtin: dict, state_root: Path,
         python = sys.executable if live is None else str(live.environment.get("python") or "")
         uploaded[name] = {"home": str(folder if live is None else registry.home(live.id)), "python": python,
                           "resources": {name: str(state_root / "plugins" / client / name)},
+                          "resource_info": {name: {"external_id": "", "settings": client_settings(store, client, manifest)}},
                           **({"package_dir": str(folder), "manifest": str(folder / "package.yaml")} if live is None else {})}
 
 
@@ -178,23 +167,34 @@ def _source(name: str, builtin: dict, registry: PackageRegistry):
     return (live.manifest(), registry.package_dir(live.id), live) if live else None
 
 
-def _builtin_entry(folder: Path, items: list[res.Resource], state_root: Path, manifest) -> dict[str, object]:
+def _builtin_entry(store, folder: Path, items: list[res.Resource], state_root: Path, manifest) -> dict[str, object]:
     """A built-in plugin runs from Bob's code with Bob's own Python (its libraries ship with Bob)."""
     return {"home": str(folder), "package_dir": str(folder), "manifest": str(folder / "package.yaml"),
             "python": sys.executable, "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items},
-            "resource_info": _resource_info(manifest, items)}
+            "resource_info": _resource_info(store, manifest, items)}
 
 
-def _resource_info(manifest, items: list[res.Resource]) -> dict[str, dict[str, object]]:
-    """Each resource's own id and settings (defaults filled in), handed to its runs (kernel.runtime.handover)."""
-    return {r.name: {"external_id": r.external_id, "settings": effective(manifest.resource_settings, r.settings)}
-            for r in items}
+def _resource_info(store, manifest, items: list[res.Resource]) -> dict[str, dict[str, object]]:
+    """Each resource's own id, its settings with the client's (defaults filled in) and its goals, handed to its
+    runs (kernel.runtime.handover)."""
+    shared = client_settings(store, items[0].client_instance_id, manifest) if items else {}
+    return {r.name: {"id": r.id, "external_id": r.external_id, "wiki_folder": wiki_folder(r.external_id, r.id),
+                     "settings": {**shared, **effective(manifest.resource_settings, r.settings)},
+                     **({"goals": r.goals} if r.goals else {})} for r in items}
+
+
+def client_settings(store, client_instance_id: str, manifest) -> dict[str, object]:
+    """The plugin's settings for the whole client (package.yaml `client_settings`), defaults filled in."""
+    from kernel.identity.connections import connection
+
+    if not manifest.client_settings:
+        return {}
+    return effective(manifest.client_settings, connection(store, client_instance_id, manifest.name).settings)
 
 
 def plugin_manifests(store, state_root: Path) -> dict[str, object]:
-    """Every plugin run through `./bob run`: built-in ones and the live version of each upload."""
-    found = {b.manifest().name: b.manifest() for b in builtin_packages(APP_ROOT / "packages")
-             if b.manifest().name not in BUILT_IN_CHAT}
+    """Every plugin: built-in ones (Google Ads too) and the live version of each upload."""
+    found = {b.manifest().name: b.manifest() for b in builtin_packages(APP_ROOT / "packages")}
     for record in PackageRegistry(store, state_root / "packages").list():
         if record.status == "live" and record.name not in found:
             try:
@@ -204,10 +204,15 @@ def plugin_manifests(store, state_root: Path) -> dict[str, object]:
     return found
 
 
-def _uploaded_entry(registry: PackageRegistry, live, items: list[res.Resource], state_root: Path) -> dict[str, object]:
+def sign_in_specs(store, state_root: Path) -> dict[str, object]:
+    """Every plugin that signs each user in (its manifest's `sign_in`), Google Ads too, by name."""
+    return {name: manifest.sign_in for name, manifest in plugin_manifests(store, state_root).items() if manifest.sign_in}
+
+
+def _uploaded_entry(store, registry: PackageRegistry, live, items: list[res.Resource], state_root: Path) -> dict[str, object]:
     return {"home": str(registry.home(live.id)), "python": str(live.environment.get("python") or ""),
             "resources": {r.name: str(res.resource_paths(state_root, r).root) for r in items},
-            "resource_info": _resource_info(live.manifest(), items)}
+            "resource_info": _resource_info(store, live.manifest(), items)}
 
 
 def _may_use(store, client: str, user, manifest) -> bool:
@@ -236,7 +241,7 @@ def connections(store, secrets, client_instance_id: str, scope: Scope) -> dict[s
 
     found = {}
     for package in scope.packages:
-        if package.engineered or not package.secrets:
+        if not package.secrets:
             continue
         refs = connection(store, client_instance_id, package.name).secrets
         values = {}
@@ -247,11 +252,6 @@ def connections(store, secrets, client_instance_id: str, scope: Scope) -> dict[s
                 values[name] = ""
         found[package.name] = values
     return found
-
-
-def writable_wiki_folders(scope: Scope) -> list[str]:
-    """Folders Bob's built-in Google Ads commands write into this turn: its accounts in scope."""
-    return [r.folder for package in scope.packages if package.name == GOOGLE for r in package.resources]
 
 
 def declared_knowledge(scope: Scope) -> list[tuple[Page, Provenance]]:
@@ -272,11 +272,25 @@ def declared_knowledge(scope: Scope) -> list[tuple[Page, Provenance]]:
     return found
 
 
+def _abilities(packages) -> list[str]:
+    """Kernel abilities a plugin in scope declares that come with tools of their own (BOB_TOOLS "ability:...")."""
+    found = set()
+    for package in packages:
+        try:
+            manifest = load_manifest_text((package.package_dir / "package.yaml").read_text())
+        except (OSError, ManifestError):
+            continue
+        if manifest.analysis:
+            found.add("analysis")
+    return sorted(found)
+
+
 def scope_environment(scope: Scope, state_dir: Path) -> dict[str, str]:
     """Environment for Bob's commands; uploaded scripts themselves never see it."""
     environment = {"BOB_PACKAGE_SANDBOX": default_sandbox(),
                    # Which packages' tools this turn offers (see server.agent_runner.BOB_TOOLS).
-                   "BOB_SCOPE_PACKAGES": ",".join(package.name for package in scope.packages)}
+                   "BOB_SCOPE_PACKAGES": ",".join(package.name for package in scope.packages),
+                   "BOB_SCOPE_ABILITIES": ",".join(_abilities(scope.packages))}
     if scope.uploaded:
         environment[ENV_PACKAGES] = str(write_packages_file(state_dir / "packages.json", scope.uploaded))
     return environment
@@ -286,3 +300,14 @@ def _scoped(store, user, resource: res.Resource, focus: str | None, permissions:
     permission = res.resource_permission(store, user["id"], user["role"], resource)
     permissions[resource.id] = permission
     return ScopeResource(resource.name, wiki_folder(resource.external_id, resource.id), permission, resource.id == focus)
+
+
+def post_kinds(scope: Scope) -> dict[str, str]:
+    """{command: post type} of the plugins in scope (package.yaml `ledger`), for the ledger (kernel.memory.ledger)."""
+    found: dict[str, str] = {}
+    for package in scope.packages:
+        try:
+            found.update(load_manifest_text((package.package_dir / "package.yaml").read_text()).ledger)
+        except (OSError, ManifestError):
+            continue
+    return found

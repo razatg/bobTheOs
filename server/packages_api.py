@@ -12,12 +12,12 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from kernel.catalog.builtin import BuiltinPackage, builtin_packages
 from kernel.catalog.check import check_package, has_errors
 from kernel.catalog.deps import allowed_libraries, unapproved_libraries
-from kernel.catalog.manifest import ManifestError
+from kernel.catalog.manifest import ManifestError, python_requirements
 from kernel.catalog.settings import SettingsError, check_values, effective, merged
 from kernel.catalog.registry import LifecycleError, PackageRecord, PackageRegistry, copy_input
 from kernel.catalog.upload import UploadError
@@ -44,6 +44,26 @@ class ResourceIn(BaseModel):
 
 class ResourceSettingsIn(BaseModel):
     settings: dict[str, object]
+
+
+class ResourceUpdateIn(BaseModel):
+    name: str | None = None
+    is_active: bool | None = None
+
+
+class GoalsIn(BaseModel):
+    """What the client wants from one resource (an ad account): the same shape for every plugin. Bob's decision
+    review and a plugin's checks read it (BOB_GOALS)."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    objective: str = ""
+    targets: dict[str, float] = {}
+    usual_approach: dict[str, float | None] = {}
+    priority_order: list[str] = []
+    budget_envelope: dict[str, float] = {}
+    risk_constraints: list[str] = []
+    excluded_entities: list[str] = []
+    protected_names: list[str] = []
+    review_date: str | None = None
 
 
 EXTERNAL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -84,16 +104,6 @@ async def admin_for(request: Request, client_id: str):
     return user
 
 
-def admin_script(package: BuiltinPackage, name: str) -> str:
-    """URL of a built-in package's admin screen, versioned by content so browsers never run a stale copy."""
-    import hashlib
-
-    script = package.folder / "static" / "admin.js"
-    if not script.exists():
-        return ""
-    return f"/packages/{name}/admin.js?v={hashlib.sha256(script.read_bytes()).hexdigest()[:12]}"
-
-
 def builtins() -> list[BuiltinPackage]:
     from server import app as gateway
 
@@ -125,7 +135,8 @@ def package_payload(reg: PackageRegistry, record: PackageRecord) -> dict[str, ob
     try:
         manifest = record.manifest()
         summary = {"use_when": manifest.use_when, "inputs": [asdict(i) for i in manifest.inputs],
-                   "commands": manifest.commands, "python": list(manifest.python)}
+                   "commands": manifest.commands, "python": list(reg.libraries(record)),
+                    "sign_in": manifest.sign_in is not None}
     except ManifestError:
         summary = None
     sample = reg.sample_resource(record.id)
@@ -151,9 +162,13 @@ def setup_needed(reg: PackageRegistry, record: PackageRecord) -> list[dict[str, 
         return [{"label": "Fix package.yaml (see CHECKS)", "done": False, "hint": ""}]
     live = record.status == "live"
     steps = []
-    waiting = unapproved_libraries(manifest.python, allowed_libraries(reg.approved_libraries()))
-    if waiting or record.status == "draft" and manifest.python:
-        steps.append({"label": f"Approve {', '.join(waiting or manifest.python)} under APPROVED LIBRARIES at the "
+    try:
+        libraries = reg.libraries(record)
+    except ManifestError:
+        return [{"label": "Fix pyproject.toml (see CHECKS)", "done": False, "hint": ""}]
+    waiting = unapproved_libraries(libraries, allowed_libraries(reg.approved_libraries()))
+    if waiting or record.status == "draft" and libraries:
+        steps.append({"label": f"Approve {', '.join(waiting or libraries)} under APPROVED LIBRARIES at the "
                                "bottom of this page", "done": not waiting,
                       "hint": "Libraries Bob does not have yet. Approve only ones you expect."})
     steps.append(_reach_step(manifest, live))
@@ -201,7 +216,8 @@ def _personal(reg: PackageRegistry, record: PackageRecord) -> dict[str, str] | N
     client = reg.store.one("SELECT display_name FROM client_instances WHERE id=?", (record.personal_client_id,))
     try:
         manifest = record.manifest()
-        uses = [f"uses {', '.join(manifest.python)}" if manifest.python else "",
+        libraries = reg.libraries(record)
+        uses = [f"uses {', '.join(libraries)}" if libraries else "",
                 f"calls {', '.join(manifest.network)}" if manifest.network else "",
                 f"needs {', '.join(manifest.secrets.values())}" if manifest.secrets else ""]
         line = " · ".join([manifest.use_when, *[item for item in uses if item]])
@@ -233,18 +249,18 @@ def builtin_payload(package: BuiltinPackage) -> dict[str, object]:
     findings = check_package(package.folder, manifest, uploaded=False, cli_commands=cli_commands())
     notes = ["Ships with Bob's code; engineered and reviewed, so it is not edited here."]
     if manifest.connection:
-        notes.append(f"Connection: {manifest.connection}. App settings are below; each client's setup is on its client page.")
+        notes.append(f"Connection: {manifest.connection}. Each client's setup is on its client page.")
     if manifest.proposals:
         notes.append("Can change things after explicit approval: " + ", ".join(manifest.proposals) + ".")
     return {
         "id": f"builtin:{manifest.name}", "name": manifest.name, "version": manifest.version, "status": "live",
         "origin": "built-in", "manifest_yaml": package.manifest_yaml,
         "summary": {"use_when": manifest.use_when, "inputs": [asdict(i) for i in manifest.inputs],
-                    "commands": manifest.commands, "python": list(manifest.python)},
+                    "commands": manifest.commands, "python": list(python_requirements(manifest, package.folder)),
+                    "sign_in": manifest.sign_in is not None},
         "files": {"kept": [], "ignored": [], "inputs": []}, "notes": notes, "questions": package.questions,
         "test": {}, "environment": {}, "findings": [asdict(f) for f in findings], "can_test": False,
         "sample_inputs": [],
-        "admin_script": admin_script(package, manifest.name),
     }
 
 
@@ -477,7 +493,7 @@ def resource_payload(store, resource: res.Resource) -> dict[str, object]:
     manifest = plugin_manifests(store, state_root()).get(resource.package_name)
     specs = manifest.resource_settings if manifest else ()
     return {"id": resource.id, "name": resource.name, "external_id": resource.external_id,
-            "package_name": resource.package_name, "is_active": resource.is_active,
+            "package_name": resource.package_name, "is_active": resource.is_active, "goals": resource.goals,
             "grants": res.grants_for(store, resource), "inputs": inputs,
             "settings": effective(specs, resource.settings), "set_settings": sorted(k for k in resource.settings
                                                                                    if any(s.name == k for s in specs))}
@@ -491,7 +507,8 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
         items.append({"name": manifest.name, "version": manifest.version, "origin": "built-in", "status": "live",
                       "use_when": manifest.use_when, "inputs": [], "secrets": manifest.secrets,
                       "secret_help": manifest.secret_help, "needs_resources": manifest.resources,
-                      "resource_settings": _setting_specs(manifest), "admin_script": admin_script(package, manifest.name)})
+                      "resource_settings": _setting_specs(manifest),
+                      "client_settings": _setting_specs(manifest, "client_settings"), "resource_id": manifest.resource_id})
     seen: set[str] = set()
     records = registry(request).list()
     for record in sorted(records, key=lambda r: (r.name, r.status != "live", -r.version)):
@@ -502,17 +519,19 @@ def live_catalog(request: Request) -> list[dict[str, object]]:
             manifest = record.manifest()
             use_when, inputs, secrets = manifest.use_when, [asdict(i) for i in manifest.inputs], manifest.secrets
             needs, help_text, settings = manifest.resources, manifest.secret_help, _setting_specs(manifest)
+            shared, resource_id = _setting_specs(manifest, "client_settings"), manifest.resource_id
         except ManifestError:
-            use_when, inputs, secrets, needs, help_text, settings = "", [], {}, True, {}, []
+            use_when, inputs, secrets, needs, help_text, settings, shared, resource_id = "", [], {}, True, {}, [], [], {}
         items.append({"name": record.name, "version": record.version, "origin": "uploaded", "status": record.status,
                       "use_when": use_when, "inputs": inputs, "secrets": secrets, "secret_help": help_text,
-                      "needs_resources": needs, "resource_settings": settings, "admin_script": ""})
+                      "needs_resources": needs, "resource_settings": settings, "client_settings": shared,
+                      "resource_id": resource_id})
     return items
 
 
-def _setting_specs(manifest) -> list[dict[str, object]]:
-    """What the Admin may set per resource, for the client's PLUGINS tab to draw its form from."""
-    return [{"name": spec.name, **spec.to_dict()} for spec in manifest.resource_settings]
+def _setting_specs(manifest, key: str = "resource_settings") -> list[dict[str, object]]:
+    """What the Admin may set per resource (or per client), for the client's PLUGINS tab to draw its form from."""
+    return [{"name": spec.name, **spec.to_dict()} for spec in getattr(manifest, key)]
 
 
 @router.get("/api/admin/clients/{client_id}/packages")
@@ -524,8 +543,19 @@ async def client_packages(client_id: str, request: Request):
     resources = res.list_resources(store, client_id)
     return [{**item, "enabled": item["name"] in enabled,
              "connected": sorted(connection(store, client_id, item["name"]).secrets) if item.get("secrets") else [],
+             **_client_values(store, client_id, item),
              "resources": [resource_payload(store, r) for r in resources if r.package_name == item["name"]]}
             for item in labelled(store, live_catalog(request))]
+
+
+def _client_values(store, client_id: str, item: dict) -> dict[str, object]:
+    """The client's values for the plugin's client settings, defaults filled in, and which ones the Admin set."""
+    manifest = plugin_manifests(store, state_root()).get(item["name"])
+    specs = manifest.client_settings if manifest else ()
+    if not specs:
+        return {}
+    stored = connection(store, client_id, item["name"]).settings
+    return {"client_values": effective(specs, stored), "client_set": sorted(s.name for s in specs if s.name in stored)}
 
 
 class PluginUserIn(BaseModel):
@@ -572,6 +602,24 @@ async def set_client_connection(client_id: str, name: str, body: ConnectionIn, r
     return {"name": name, "connected": sorted(refs)}
 
 
+@router.put("/api/admin/clients/{client_id}/packages/{name}/settings")
+async def set_client_settings(client_id: str, name: str, body: ResourceSettingsIn, request: Request):
+    """The plugin's settings for this whole client (package.yaml `client_settings`); a blank value goes back to the
+    default. Every run of the plugin in this client gets them from the next one on."""
+    await admin_for(request, client_id)
+    store = request.app.state.store
+    manifest = plugin_manifests(store, state_root()).get(name)
+    if not manifest or not manifest.client_settings:
+        raise HTTPException(404, f"{name} has no client settings")
+    try:
+        cleaned = check_values(manifest.client_settings, body.settings)
+    except SettingsError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    saved = connection(store, client_id, name)
+    save_connection(store, client_id, name, merged(saved.settings, cleaned), saved.secrets)
+    return {"name": name, **_client_values(store, client_id, {"name": name})}
+
+
 @router.put("/api/admin/clients/{client_id}/packages/{name}/enabled")
 async def set_client_package(client_id: str, name: str, body: EnabledIn, request: Request):
     user = await admin_for(request, client_id)
@@ -602,6 +650,9 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
     external = body.external_id.strip()
     if external and not EXTERNAL_ID.match(external):
         raise HTTPException(400, "the id may use letters, digits, dot, dash and underscore (up to 64), e.g. 123456789")
+    declared = manifest.resource_id if manifest else {}
+    if declared and not re.fullmatch(declared["pattern"], external):
+        raise HTTPException(400, f"enter the {declared['label']}")
     resource = _lifecycle(lambda: res.create_resource(store, client_id, body.package_name, body.name, user["id"],
                                                       external_id=external or wiki_slug(body.name)))
     paths = res.resource_paths(state_root(), resource)
@@ -642,6 +693,41 @@ async def set_resource_settings(client_id: str, resource_id: str, body: Resource
     except SettingsError as exc:
         raise HTTPException(400, str(exc)) from exc
     updated = res.update_resource(store, resource, settings=merged(resource.settings, cleaned))
+    return resource_payload(store, updated)
+
+
+@router.patch("/api/admin/clients/{client_id}/resources/{resource_id}")
+async def update_client_resource(client_id: str, resource_id: str, body: ResourceUpdateIn, request: Request):
+    """Rename a resource (its wiki folder stays put) or switch it off (its chats can no longer open it)."""
+    await admin_for(request, client_id)
+    store = request.app.state.store
+    resource = _resource(store, client_id, resource_id)
+    name = body.name.strip() if body.name is not None else None
+    if name == "":
+        raise HTTPException(400, "a resource needs a name")
+    updated = _lifecycle(lambda: res.update_resource(store, resource, name=name, is_active=body.is_active))
+    return resource_payload(store, updated)
+
+
+@router.put("/api/admin/clients/{client_id}/resources/{resource_id}/goals")
+async def set_resource_goals(client_id: str, resource_id: str, body: GoalsIn, request: Request):
+    """What the client wants from this resource. Fields left out keep what was saved."""
+    from datetime import datetime
+
+    await admin_for(request, client_id)
+    store = request.app.state.store
+    resource = _resource(store, client_id, resource_id)
+    numbers = (*body.targets.values(), *body.budget_envelope.values(),
+               *(v for v in body.usual_approach.values() if v is not None))
+    if any(value < 0 for value in numbers):
+        raise HTTPException(400, "targets, budget and usual approach values must be zero or more")
+    if body.review_date:
+        try:
+            datetime.strptime(body.review_date, "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(400, "review date must be YYYY-MM-DD") from exc
+    goals = {**resource.goals, **body.model_dump(include=body.model_fields_set)}
+    updated = res.update_resource(store, resource, goals=goals)
     return resource_payload(store, updated)
 
 

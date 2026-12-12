@@ -7,8 +7,12 @@ resource's `settings` and hands each run its resource's values, defaults filled 
 
     resource_settings:
       attribution_window: {label: Window to judge results on, choices: [1d_click, 7d_click], default: 7d_click}
-      target_cost: {label: Target cost per result, type: number}
+      target_cost: {label: Target cost per result, type: number, min: 0}
       note_for_reports: {label: Line printed on every report, type: text, default: ""}
+
+A number may say `min` and `max`; a text may say `pattern` (a regular expression the whole value must match).
+`client_settings` are declared the same way and set once per client (one value for every resource), stored with
+the client's connection to the plugin; a run gets both in BOB_SETTINGS.
 """
 from __future__ import annotations
 
@@ -36,6 +40,9 @@ class SettingSpec:
     kind: str                           # choice | number | text
     choices: tuple[str, ...] = ()
     default: object = None              # None: no value until the Admin sets one
+    minimum: float | None = None        # number: the smallest value allowed
+    maximum: float | None = None        # number: the largest value allowed
+    pattern: str = ""                   # text: a regular expression the whole value must match
 
     def to_dict(self) -> dict[str, object]:
         data: dict[str, object] = {"label": self.label}
@@ -43,16 +50,19 @@ class SettingSpec:
             data["choices"] = list(self.choices)
         else:
             data["type"] = self.kind
+        for key, value in (("min", self.minimum), ("max", self.maximum), ("pattern", self.pattern or None)):
+            if value is not None:
+                data[key] = value
         if self.default is not None:
             data["default"] = self.default
         return data
 
 
-def parse_settings(value: object, problems: list[str]) -> tuple[SettingSpec, ...]:
+def parse_settings(value: object, problems: list[str], key: str = "resource_settings") -> tuple[SettingSpec, ...]:
     if value in (None, ""):
         return ()
     if not isinstance(value, Mapping):
-        problems.append("resource_settings must map each setting name to {label, choices or type, default}")
+        problems.append(f"{key} must map each setting name to {{label, choices or type, default}}")
         return ()
     specs = []
     for name, raw in value.items():
@@ -73,7 +83,10 @@ def _spec(name: object, raw: object, problems: list[str]) -> SettingSpec | None:
     if not kind:
         problems.append(f"setting '{name}' needs choices: [...] or type: number or text")
         return None
-    spec = SettingSpec(name, " ".join(str(raw["label"]).split()), kind, choices, None)
+    limits = _limits(name, kind, raw, problems)
+    if limits is None:
+        return None
+    spec = SettingSpec(name, " ".join(str(raw["label"]).split()), kind, choices, None, *limits)
     default = raw.get("default")
     if default is not None:
         try:
@@ -81,7 +94,28 @@ def _spec(name: object, raw: object, problems: list[str]) -> SettingSpec | None:
         except ValueError as exc:
             problems.append(f"setting '{name}' default: {exc}")
             return None
-    return SettingSpec(spec.name, spec.label, spec.kind, spec.choices, default)
+    return SettingSpec(spec.name, spec.label, spec.kind, spec.choices, default, spec.minimum, spec.maximum, spec.pattern)
+
+
+def _limits(name: str, kind: str, raw: Mapping, problems: list[str]) -> tuple[float | None, float | None, str] | None:
+    """(min, max, pattern) as declared; None after a problem. min and max are for numbers, pattern for text."""
+    bounds = []
+    for key in ("min", "max"):
+        value = raw.get(key)
+        if value is not None and (kind != "number" or isinstance(value, bool) or not isinstance(value, (int, float))):
+            problems.append(f"setting '{name}' {key} must be a number, on a number setting")
+            return None
+        bounds.append(value)
+    pattern = str(raw.get("pattern") or "")
+    if pattern and kind != "text":
+        problems.append(f"setting '{name}' pattern is for text settings")
+        return None
+    try:
+        re.compile(pattern)
+    except re.error:
+        problems.append(f"setting '{name}' pattern is not a valid regular expression")
+        return None
+    return bounds[0], bounds[1], pattern
 
 
 def _kind(raw: Mapping) -> tuple[str, tuple[str, ...]]:
@@ -103,12 +137,19 @@ def _value(spec: SettingSpec, value: object) -> object:
         if isinstance(value, bool):
             raise ValueError("must be a number")
         try:
-            return float(value) if "." in str(value) else int(str(value).strip())
+            number = float(value) if "." in str(value) else int(str(value).strip())
         except ValueError:
             raise ValueError("must be a number") from None
+        if spec.minimum is not None and number < spec.minimum:
+            raise ValueError(f"must be at least {spec.minimum:g}")
+        if spec.maximum is not None and number > spec.maximum:
+            raise ValueError(f"must be at most {spec.maximum:g}")
+        return number
     text = " ".join(str(value).split())
     if len(text) > LONGEST_TEXT:
         raise ValueError(f"must be at most {LONGEST_TEXT} characters")
+    if spec.pattern and text and not re.fullmatch(spec.pattern, text):
+        raise ValueError("is not in the expected form")
     return text
 
 

@@ -60,8 +60,8 @@ def normalized_bob_error(event):
     if item.get('type') != 'command_execution' or str(item.get('status', '')).lower() != 'failed':
         return None
     output = '\n'.join(str(item.get(key) or '') for key in ('aggregated_output', 'output', 'stderr', 'text'))
-    if re.search(r'(?m)^BOB_ERROR_CODE=GOOGLE_AUTH_REQUIRED\s*$', output):
-        return {'type': 'bob.error', 'code': 'GOOGLE_AUTH_REQUIRED'}
+    if re.search(r'(?m)^BOB_ERROR_CODE=SIGN_IN_REQUIRED\s*$', output):
+        return {'type': 'bob.error', 'code': 'SIGN_IN_REQUIRED'}
     # The brain's own sandbox could not start the command at all (e.g. "bwrap: Can't mount proc on /proc"):
     # its shell is unusable for the rest of the turn, whatever the command was.
     if re.search(r'(?m)^bwrap: ', output):
@@ -112,13 +112,16 @@ def schedule_tool_marker(event):
 
 from lib.bob.mcp.tools import BOB_TOOLS  # every tool on Bob's one MCP server, with its plugin
 SCOPE_PACKAGES_KEY = 'BOB_SCOPE_PACKAGES'
+SCOPE_ABILITIES_KEY = 'BOB_SCOPE_ABILITIES'
 
 
-def tools_in_scope(scope_packages: str | None) -> list[str]:
-    """Tool names for a turn. No scope given (older callers): every tool."""
+def tools_in_scope(scope_packages: str | None, abilities: str | None = None) -> list[str]:
+    """Tool names for a turn: Bob's own, those of plugins in scope, and those of abilities a plugin in scope
+    declares. No scope given (older callers): every tool."""
     if scope_packages is None:
         return list(BOB_TOOLS)
     names = {name.strip() for name in scope_packages.split(',') if name.strip()}
+    names |= {f"ability:{name.strip()}" for name in (abilities or '').split(',') if name.strip()}
     return [tool for tool, package in BOB_TOOLS.items() if package is None or package in names]
 
 
@@ -131,18 +134,16 @@ def bob_mcp_server(environment):
         'BOB_STATE_ROOT',
         'BOB_METADATA_DB',
         'BOB_CLIENT_INSTANCE_ID',
-        'BOB_GOOGLE_ADS_RUNTIME_CONFIG',
         'BOB_CONNECTIONS_FILE',
         'BOB_SIGN_INS_FILE',     # each user's own plugin sign-ins (kernel.runtime.handover); never the shell
         'BOB_ACCOUNT_PERMISSION',
-        'BOB_SELECTED_CUSTOMER_ID',
         'BOB_EXPLORATION_DIR',
         'BOB_SCHEDULE_USER_ID',
         'BOB_SCHEDULE_CONVERSATION_ID',
         'BOB_HOST_JOB_ID',
         'BOB_SHARED_STATE_ROOT',
         'BOB_PACKAGES_FILE',
-        'BOB_ENGINEERED_SOURCES',
+        'BOB_TURN_SOURCES',      # each plugin's focus or only resource: where saved pages' numbers came from
         'BOB_PACKAGE_SANDBOX',   # how plugin commands are isolated here (bob_plugin_submit runs their test)
     )
     python = str(Path(sys.executable))
@@ -150,7 +151,7 @@ def bob_mcp_server(environment):
                   f'PYTHONPATH={Path(__file__).resolve().parents[1]}']
     child_args.extend(f'{key}={environment[key]}' for key in safe_keys if environment.get(key))
     child_args.extend([python, '-m', 'lib.bob.mcp.server'])
-    tools = tools_in_scope(environment.get(SCOPE_PACKAGES_KEY))
+    tools = tools_in_scope(environment.get(SCOPE_PACKAGES_KEY), environment.get(SCOPE_ABILITIES_KEY))
     return '/usr/bin/env', child_args, str(Path(__file__).resolve().parents[1]), tools
 
 def bob_mcp_config(environment):
@@ -258,6 +259,9 @@ def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
                 compact['item']['server'] = bounded_text(item.get('server') or item.get('server_name'), 64)
                 compact['item']['tool'] = bounded_text(item.get('tool') or item.get('tool_name') or item.get('name'), 128)
                 compact['item'].update(plugin_run_fields(compact['item']['tool'], item.get('arguments')))
+                arguments = item.get('arguments') if isinstance(item.get('arguments'), dict) else {}
+                if arguments.get('plugin') and 'plugin' not in compact['item']:
+                    compact['item']['plugin'] = bounded_text(arguments['plugin'], 128)   # the plugin an ability's tool ran
             label = activity_label(compact['item'])
             if label:
                 compact['item']['label'] = label  # plain words the web app shows while the step runs
@@ -294,7 +298,6 @@ class AgentRunner:
         'BOB_SHARED_STATE_ROOT',
         'BOB_CLIENT_INSTANCE_ID',
         'BOB_ACCOUNT_PERMISSION',
-        'BOB_SELECTED_CUSTOMER_ID',
         # Write commands read the user's live grant at apply time (read-only).
         'BOB_METADATA_DB',
         'BOB_SCHEDULE_USER_ID',

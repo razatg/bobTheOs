@@ -1,5 +1,5 @@
-"""Plugins that ship with Bob's code (`packages/<name>/package.yaml`): reviewed, always live. An engineered one
-runs Bob's own commands; the others, such as Creative Studio, run through `./bob run` like uploads."""
+"""Plugins that ship with Bob's code (`packages/<name>/package.yaml`): reviewed, always live. They run through
+`./bob run` (or `./bob <command>`) like uploads, each in its own folder with its own code."""
 
 from __future__ import annotations
 

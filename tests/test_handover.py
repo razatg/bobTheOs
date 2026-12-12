@@ -240,7 +240,7 @@ class HandoverTests(unittest.TestCase):
         from lib.bob.mcp.tools import BOB_TOOLS
         from server.app import _step_plugin
         self.assertEqual([_step_plugin(item, BOB_TOOLS) for item in (
-            event["item"], {"tool": "bob", "subcommand": "fetch"}, {"type": "mcp_tool_call", "tool": "bob_analyze"},
+            event["item"], {"tool": "bob", "subcommand": "fetch"}, {"type": "mcp_tool_call", "tool": "bob_analyze", "plugin": "google-ads"},
             {"type": "mcp_tool_call", "tool": "bob_memory_save"}, {"tool": "bob", "subcommand": "ledger"})],
             ["maker", "google-ads", "google-ads", None, None])   # what the Sessions page lists as plugins used
 

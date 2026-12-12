@@ -20,8 +20,9 @@ from typing import Protocol
 from kernel.catalog.check import Finding, check_package, has_errors, looks_secret
 from kernel.catalog.deps import DependencyError, Installer, allowed_libraries, ensure_environment
 from kernel.catalog.draft import draft_inputs, draft_package
-from kernel.catalog.manifest import ManifestError, PackageManifest, dump_manifest, load_manifest_text
-from kernel.catalog.upload import clean_archive
+from kernel.catalog.manifest import (ManifestError, PackageManifest, dump_manifest, load_manifest_text,
+                                     python_requirements)
+from kernel.catalog.upload import UploadError, clean_archive
 from kernel.runtime.run import ResourcePaths, RunResult, run_command
 
 SCHEMA = """
@@ -87,6 +88,10 @@ class PackageRegistry:
     def package_dir(self, package_id: str) -> Path:
         return self.home(package_id) / "package"
 
+    def libraries(self, record: PackageRecord) -> tuple[str, ...]:
+        """The libraries it needs, pinned when it says so (package.yaml's list, or its pyproject.toml)."""
+        return python_requirements(record.manifest(), self.package_dir(record.id))
+
     def sample_resource(self, package_id: str) -> ResourcePaths:
         return ResourcePaths(self.home(package_id) / "sample")
 
@@ -96,6 +101,10 @@ class PackageRegistry:
         try:
             cleaned = clean_archive(archive, self.package_dir(package_id), sample.root / "offered")
             existing = self.package_dir(package_id) / "package.yaml"
+            if not existing.exists():
+                raise UploadError("not a Bob plugin: it has no package.yaml at its top. Bob takes plugins as they "
+                                  "are and does not make them; start from Bob's plugin template (contract/template) "
+                                  "and check it with python -m contract.check (docs/plugin-sop-user.md)")
             draft = draft_package(self.package_dir(package_id), list(cleaned.offered_inputs), default_name, owner)
             manifest_yaml = existing.read_text() if existing.exists() else dump_manifest(draft.manifest)
             questions = _read_questions(self.package_dir(package_id)) or draft.questions
@@ -103,11 +112,7 @@ class PackageRegistry:
         except Exception:
             shutil.rmtree(self.home(package_id), ignore_errors=True)
             raise
-        notes = list(draft.notes)
-        if existing.exists():
-            notes.insert(0, "package.yaml came with the upload")
-        else:
-            notes.insert(0, "package.yaml was missing, so Bob drafted it; please check it")
+        notes = ["package.yaml came with the upload", *draft.notes]
         files = {"kept": list(cleaned.kept), "ignored": list(cleaned.ignored), "inputs": list(cleaned.offered_inputs)}
         version = self._next_version(_manifest_name(manifest_yaml, default_name))
         manifest_yaml = _with_version(manifest_yaml, version)
@@ -224,9 +229,9 @@ class PackageRegistry:
             raise LifecycleError("fix the errors before testing: " + "; ".join(f.message for f in findings if f.level == "error"))
         manifest = record.manifest()
         try:
-            environment = ensure_environment(self.home(package_id), manifest.python, self.installer,
+            environment = ensure_environment(self.home(package_id), self.libraries(record), self.installer,
                                              allowed=allowed_libraries(self.approved_libraries()))
-        except DependencyError as exc:
+        except (DependencyError, ManifestError) as exc:
             raise LifecycleError(str(exc)) from exc
         _make_read_only(self.package_dir(package_id))
         sample = self.sample_resource(package_id)

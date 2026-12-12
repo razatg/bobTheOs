@@ -13,10 +13,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-import datapull as dp  # noqa: E402
-from kernel import dates  # noqa: E402
-from lib.bob.platform import metrics  # noqa: E402
-from kernel.errors import die  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import google_facade as dp  # noqa: E402
+from packages.google_ads.tools.platform import dates  # noqa: E402
+from packages.google_ads.tools.platform import metrics  # noqa: E402
+from packages.google_ads.tools.platform.errors import die  # noqa: E402
 
 
 class PlatformCompatibilityTests(unittest.TestCase):
@@ -61,11 +62,11 @@ class PlatformCompatibilityTests(unittest.TestCase):
     def test_error_code_and_exit_status_remain_machine_readable(self):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
-            die("authorization required", code=4, error_code="GOOGLE_AUTH_REQUIRED")
+            die("authorization required", code=4, error_code="SIGN_IN_REQUIRED")
         self.assertEqual(raised.exception.code, 4)
         self.assertEqual(
             stderr.getvalue().splitlines(),
-            ["BOB_ERROR_CODE=GOOGLE_AUTH_REQUIRED", "error: authorization required"],
+            ["BOB_ERROR_CODE=SIGN_IN_REQUIRED", "error: authorization required"],
         )
 
 

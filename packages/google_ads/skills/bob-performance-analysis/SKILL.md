@@ -30,7 +30,7 @@ Record consequential recommendations, immutable evidence and a prediction with `
   - `change_history`, `bid_budget_inputs`: valid for **3 days** from the file's end_date. If the most recent file's end_date is within 3 days of what you need AND covers at least 14 days back, use it — do not fetch.
   - `creative_period`: valid for **7 days** from the file's end_date. If a recent file covers an overlapping 30-day window, use it.
   - `account_network_period`, `campaign_network_period`: use if exact date match exists; otherwise fetch.
-- Commands work on the chat's account and read its settings and goals themselves; use its primary goal for context. `./bob list-accounts` shows the account and its customer ID; remove dashes for `customer_id_no_hyphens` in wiki paths. Another account in this chat needs `--resource NAME` on each command.
+- Commands work on the chat's account and read its settings and goals themselves; use its primary goal for context. `./bob resources google-ads` shows the account and its customer ID; remove dashes for `customer_id_no_hyphens` in wiki paths. Another account in this chat needs `--resource NAME` on each command.
 - Treat CTR, CTI, and conversion rate as numeric percentages. A value of `3.2` means `3.2%`.
 - Use CTI as `installs / clicks * 100`.
 - Use the selected primary goal for `goal_conversions`.
@@ -46,7 +46,7 @@ Record consequential recommendations, immutable evidence and a prediction with `
 
 ## Intent Routing
 
-**Account setup is not a chat task.** Google sign-in is the google-ads (auth required) link under PLUGINS in the Agent Info panel; adding accounts and access is the Admin's job (the client's PLUGINS → google-ads page, USERS & ACCESS). Say so and stop.
+**Account setup is not a chat task.** Google sign-in is the google-ads (sign in) link under PLUGINS in the Agent Info panel; adding accounts and access is the Admin's job (the client's PLUGINS → google-ads page, USERS & ACCESS). Say so and stop.
 
 **Multiple accounts:** Whenever context is ambiguous (e.g. user asks "what happened yesterday" with 2+ accounts registered), always clarify by account name first: "Which account — {name1} or {name2}?" Never assume silently.
 

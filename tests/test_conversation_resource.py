@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kernel.runtime.cli import ENV_PACKAGES, ENV_RESOURCE, conversation_resource, pick_resource
+from kernel.runtime.cli import ENV_PACKAGES, ENV_RESOURCE, conversation_resource, pick_resource, plugin_environment
 from kernel.runtime.run import RunError
 
 
@@ -50,27 +50,41 @@ class GoogleCommandsTests(unittest.TestCase):
     def test_a_command_gets_its_accounts_id_and_settings_and_another_only_when_named(self):
         both = package("Demand", "Supply", focus="Demand")
         self.assertEqual(conversation_resource("google-ads", environment=self.env(both)),
-                         {"name": "Demand", "external_id": "111-111-1111", "settings": {"n": 1}})
+                         {"name": "Demand", "external_id": "111-111-1111", "settings": {"n": 1}, "goals": {}})
         self.assertEqual(conversation_resource("google-ads", "Supply", self.env(both))["settings"], {"n": 2})
         self.assertIsNone(conversation_resource("meta-ads", environment=self.env(both)))
 
-    def test_load_profile_follows_the_rule_and_bob_resource_names_another_account(self):
-        from kernel.errors import CommandError
-        from lib.bob.platform.core import load_profile
+    def test_bobs_own_tools_hand_plugin_code_the_resource_the_rule_picks(self):
+        tmp = Path(self.file).parent
         both = package("Demand", "Supply", focus="Demand")
-        with patch.dict(os.environ, self.env(both)):
-            self.assertEqual(load_profile()["google_ads_customer_id"], "1111111111")
-        with patch.dict(os.environ, self.env(both, **{ENV_RESOURCE: "Supply"})):
-            self.assertEqual(load_profile()["google_ads_customer_id"], "2222222222")
-        with patch.dict(os.environ, self.env(package("Demand", "Supply"))), self.assertRaises(CommandError), \
-                patch("sys.stderr"):
+        both["resources"] = {name: str(tmp / name) for name in both["resources"]}
+        found = plugin_environment("google-ads", environment=self.env(both))
+        self.assertEqual((found["BOB_RESOURCE_NAME"], found["BOB_RESOURCE_ID"]), ("Demand", "111-111-1111"))
+        self.assertEqual(found["BOB_DATA_DIR"], str(tmp / "Demand" / "data"))
+        self.assertEqual(plugin_environment("google-ads", environment=self.env(both, **{ENV_RESOURCE: "Supply"}))
+                         ["BOB_SETTINGS"], '{"n": 2}')
+        self.assertEqual(plugin_environment("google-ads", environment=self.env(package("Demand", "Supply"))), {})
+
+    def test_google_reads_only_the_account_its_run_was_handed(self):
+        from packages.google_ads.tools.platform.errors import CommandError
+        from packages.google_ads.tools.platform.core import load_profile
+        handed = {"BOB_RESOURCE_ID": "111-111-1111", "BOB_RESOURCE_NAME": "Demand", "BOB_SETTINGS": '{"currency": "INR"}',
+                  "BOB_GOALS": '{"north_star": "installs"}'}
+        with patch.dict(os.environ, handed):
+            profile = load_profile()
+            self.assertEqual((profile["google_ads_customer_id"], profile["account_name"], profile["currency"]),
+                             ("1111111111", "Demand", "INR"))
+            self.assertEqual(profile["goals"]["north_star"], "installs")
+            with self.assertRaises(CommandError), patch("sys.stderr"):
+                load_profile(customer="2222222222")
+        with patch.dict(os.environ, {"BOB_RESOURCE_ID": ""}), self.assertRaises(CommandError), patch("sys.stderr"):
             load_profile()
 
     def test_bob_resource_option_is_taken_out_before_the_command_parses_it(self):
         from lib.bob.cli import _take_resource
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop(ENV_RESOURCE, None)
-            self.assertEqual(_take_resource(["list-accounts", "--resource", "Supply"]), ["list-accounts"])
+            self.assertEqual(_take_resource(["resources", "--resource", "Supply"]), ["resources"])
             self.assertEqual(os.environ[ENV_RESOURCE], "Supply")
             self.assertEqual(_take_resource(["run", "meta-ads", "report", "--resource", "X"]),
                              ["run", "meta-ads", "report", "--resource", "X"])

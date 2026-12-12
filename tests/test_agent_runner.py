@@ -30,7 +30,7 @@ class AgentRunnerTests(unittest.TestCase):
 
     def test_mcp_child_environment_is_explicit_and_secret_minimal(self):
         values = dict(bob_mcp_config({
-            'BOB_STATE_ROOT':'/safe/state','BOB_SELECTED_CUSTOMER_ID':'123','BOB_PACKAGE_SANDBOX':'process',
+            'BOB_STATE_ROOT':'/safe/state','BOB_TURN_SOURCES':'{}','BOB_PACKAGE_SANDBOX':'process',
             'ADMIN_PASSWORD':'never-pass-this',
         }))
         args = values['mcp_servers.bob.args']
@@ -45,7 +45,7 @@ class AgentRunnerTests(unittest.TestCase):
         ])   # no scope given: every tool
         self.assertEqual(args[0], '-i')
         self.assertIn('BOB_STATE_ROOT=/safe/state', args)
-        self.assertIn('BOB_SELECTED_CUSTOMER_ID=123', args)
+        self.assertIn('BOB_TURN_SOURCES={}', args)
         self.assertIn('BOB_PACKAGE_SANDBOX=process', args)   # the submit tool tests plugins the same way
         self.assertNotIn('BOB_EXPLORATION_DIR=', args)
         self.assertFalse(any('ADMIN_PASSWORD' in value for value in args))
@@ -57,8 +57,9 @@ class AgentRunnerTests(unittest.TestCase):
                     'bob_schedule_resume', 'bob_schedule_run_now', 'bob_schedule_delete']
         only_irf = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'irf'}))['mcp_servers.bob.enabled_tools']
         self.assertEqual(only_irf, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_run', 'bob_make_live'])
-        both = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'google-ads,irf'}))['mcp_servers.bob.enabled_tools']
-        self.assertEqual(both, google)
+        both = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'google-ads,irf', 'BOB_SCOPE_ABILITIES': 'analysis'}))[
+            'mcp_servers.bob.enabled_tools']
+        self.assertEqual(both, google)   # analysis tools: a plugin in scope declares analysis
         builder = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'plugin-builder'}))['mcp_servers.bob.enabled_tools']
         self.assertEqual(builder, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_submit', 'bob_plugin_run',
                                    'bob_make_live'])
@@ -86,14 +87,14 @@ class AgentRunnerTests(unittest.TestCase):
     def test_exact_failed_bob_auth_marker_becomes_typed_event(self):
         event = {'type':'item.completed','item':{'type':'command_execution','status':'failed',
                  'command':'./bob fetch --query account_daily',
-                 'aggregated_output':'BOB_ERROR_CODE=GOOGLE_AUTH_REQUIRED\nerror: connect first'}}
+                 'aggregated_output':'BOB_ERROR_CODE=SIGN_IN_REQUIRED\nerror: connect first'}}
         self.assertEqual(normalized_bob_error(event), {
-            'type':'bob.error','code':'GOOGLE_AUTH_REQUIRED',
+            'type':'bob.error','code':'SIGN_IN_REQUIRED',
         })
         event['item']['status'] = 'completed'
         self.assertIsNone(normalized_bob_error(event))
         event['item']['status'] = 'failed'
-        event['item']['aggregated_output'] = 'error: GOOGLE_AUTH_REQUIRED was mentioned in prose'
+        event['item']['aggregated_output'] = 'error: SIGN_IN_REQUIRED was mentioned in prose'
         self.assertIsNone(normalized_bob_error(event))
 
     def test_sandbox_that_cannot_start_a_command_becomes_typed_event(self):
@@ -108,12 +109,12 @@ class AgentRunnerTests(unittest.TestCase):
             stream = asyncio.StreamReader()
             stream.feed_data((json.dumps({'type':'item.completed','item':{
                 'type':'command_execution','status':'failed',
-                'aggregated_output':'BOB_ERROR_CODE=GOOGLE_AUTH_REQUIRED\nerror: connect first',
+                'aggregated_output':'BOB_ERROR_CODE=SIGN_IN_REQUIRED\nerror: connect first',
             }})+'\n').encode())
             stream.feed_eof(); events=[]
             async def emit(event): events.append(event)
             await AgentRunner._read_jsonl(stream, 10000, emit)
-            self.assertEqual(events[-1], {'type':'bob.error','code':'GOOGLE_AUTH_REQUIRED'})
+            self.assertEqual(events[-1], {'type':'bob.error','code':'SIGN_IN_REQUIRED'})
             self.assertEqual(len(events), 2)
         asyncio.run(exercise())
 
@@ -145,8 +146,8 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(command['item']['subcommand'], 'fetch')
         self.assertNotIn('super-secret', encoded.decode())
         self.assertNotIn('aggregated_output', command['item'])
-        self.assertEqual(compact_codex_event({'type':'bob.error','code':'GOOGLE_AUTH_REQUIRED'}),
-                         {'type':'bob.error','code':'GOOGLE_AUTH_REQUIRED'})
+        self.assertEqual(compact_codex_event({'type':'bob.error','code':'SIGN_IN_REQUIRED'}),
+                         {'type':'bob.error','code':'SIGN_IN_REQUIRED'})
 
     def test_compact_event_redacts_secret_and_path_from_preview(self):
         event = compact_codex_event({'type': 'error', 'message':

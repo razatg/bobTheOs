@@ -10,22 +10,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 # (file, imported module prefix) -> why it is still allowed
-KERNEL_IMPORT_EXCEPTIONS = {
-    ("kernel/memory/decisions/review.py", "lib.bob.platform.metrics"):
-        "decision review recomputes app-campaign metrics until metrics come from package manifests",
-}
+KERNEL_IMPORT_EXCEPTIONS: dict[tuple[str, str], str] = {}
 # Files outside packages/google_ads that may import it: the entry points that register its commands.
-GOOGLE_ADS_ENTRY_POINTS = {
-    "lib/datapull.py": "compatibility facade for ./bob",
-    "lib/bob/cli.py": "registers the package's ./bob commands",
-    "lib/bob/mcp/server.py": "MCP analysis tools over Google Ads datasets (moves with the package later)",
-    "lib/bob/platform/core.py": "load_profile reads a Google Ads account profile and adds its goal aliases",
-    "server/app.py": "mounts the package's web routes and asks it for runtime config and sign-in state",
-}
+GOOGLE_ADS_ENTRY_POINTS: dict[str, str] = {}
 GOOGLE_TERMS = re.compile(r"garf|google|customer_id|in_app_conversions|installs|campaign", re.IGNORECASE)
 KERNEL_TERM_EXCEPTIONS = {
-    "kernel/memory/decisions/records.py": "decision journal validates app-campaign metrics and entity keys",
-    "kernel/memory/decisions/review.py": "decision review recomputes app-campaign metrics",
     "kernel/memory/search.py": "plan search matches plans by the customer_id field they carry",
     "kernel/identity/resources.py": "explains that Google Ads accounts are not yet resources rows",
     "kernel/runtime/workspace.py": "removes other packages' folders (e.g. garf/) from a package workspace",
@@ -118,6 +107,18 @@ class BoundaryTests(unittest.TestCase):
             self.assertEqual(bob, set(), path)
         for path in python_files("packages/google_ads"):
             self.assertFalse(any("creative_studio" in m for m in imported_modules(path)), path)
+
+    def test_every_plugin_imports_nothing_of_bobs(self):
+        # A plugin's commands run in its sandbox and may live in their own repository: each carries its own
+        # helpers (e.g. google_ads/tools/platform, meta_ads/tools/helpers) and meets Bob only through the contract.
+        for package in sorted(p for p in (ROOT / "packages").iterdir() if (p / "package.yaml").exists()):
+            for path in sorted(package.rglob("*.py")):
+                relative = path.relative_to(package).as_posix()
+                if relative.startswith("tests/"):
+                    continue
+                own = f"packages.{package.name}"
+                bob = {m for m in own_imports(path) if m != own and not m.startswith(own + ".")}
+                self.assertEqual(bob, set(), f"{package.name}/{relative}")
 
     def test_google_ads_package_follows_the_contract_layout(self):
         package = ROOT / "packages" / "google_ads"

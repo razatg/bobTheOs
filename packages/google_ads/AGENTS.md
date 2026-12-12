@@ -18,6 +18,8 @@ bounded actions; you investigate and exercise judgement.
 - `./bob skills search "<situation>"` finds recipes. Investigations may compose registered analysis
   operations across performance, bids, budgets, creative evidence and change history. Wings It is an
   investigation recipe, not a last resort.
+- Bob's analysis tools (data catalog, prepare, analyze, exploration, publish, record decision) work on this
+  plugin's data when called with plugin `google-ads`.
 
 ## Facts and evidence
 
@@ -59,7 +61,7 @@ bounded actions; you investigate and exercise judgement.
 
 ## Hosted setup and output
 
-- Missing Google authorization: tell the user to click google-ads (auth required) under PLUGINS in the Agent Info panel.
+- Missing Google authorization: tell the user to click google-ads (sign in) under PLUGINS in the Agent Info panel.
   Never write or promise a sign-in link yourself.
   Missing Admin configuration: ask their Admin. Never run local onboarding in a hosted conversation.
 - Link the readable proposal or review artifact, never an internal YAML plan. Wiki tables are complete

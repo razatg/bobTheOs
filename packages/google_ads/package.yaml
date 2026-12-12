@@ -1,5 +1,6 @@
 name: google-ads
 version: 1
+contract: ver_1.0
 owner: engineering
 use_when: >-
   Google Ads app-campaign performance: period comparisons, delta diagnosis, campaign segments,
@@ -7,36 +8,107 @@ use_when: >-
   low-performing text and static assets.
 writes: bid-budget, creative-copy, static-banners
 connection: google-ads-oauth
-sign_in: per-user          # each user's own Google sign-in; only apply runs get it (kernel.runtime.handover)
-network: [googleads.googleapis.com, oauth2.googleapis.com]   # apply runs only; the rest runs as ./bob
-timeout: 900
+sign_in:                   # each user's own Google sign-in (kernel.identity.sign_in); runs get their own
+  oauth2:
+    authorize_url: https://accounts.google.com/o/oauth2/v2/auth
+    token_url: https://oauth2.googleapis.com/token
+    scopes: [https://www.googleapis.com/auth/adwords]
+    params: {access_type: offline, prompt: consent}   # a refresh token, every time
+  app:                       # Bob's Google app, entered once by the Admin
+    client_id: OAuth client ID
+    client_secret: {label: OAuth client secret, secret: true}
+    developer_token: {label: Google Ads developer token, secret: true}
+resource_id:                 # each account's own id, checked when the Admin adds it
+  label: Google Ads customer ID (10 digits, no dashes)
+  pattern: "[0-9]{10}"
+client_settings:             # once per client, on the client's PLUGINS tab
+  mcc_id:
+    label: Manager account (MCC) ID, if the accounts sit under one
+    type: text
+    pattern: "[0-9][0-9-]{8,11}"
+    default: ""
+  mcc_name:
+    label: Manager account name
+    type: text
+    default: ""
+resource_settings:           # per Google Ads account, on the client's PLUGINS tab
+  primary_goal:
+    label: Primary goal
+    choices: [in_app_conversions, installs]
+    default: in_app_conversions
+  currency:
+    label: Currency (3 letters, e.g. INR)
+    type: text
+    pattern: "[A-Za-z]{3}"
+    default: ""
+  creative_lookback_days:
+    label: Creative lookback days
+    type: number
+    min: 1
+    max: 30
+    default: 15
+  creative_min_impressions:
+    label: Creative minimum impressions
+    type: number
+    min: 0
+    default: 50000
+  cac_ceiling:
+    label: CAC ceiling
+    type: number
+    min: 0
+    default: 200.0
+  bid_budget_change_pct:
+    label: Usual bid or budget change %
+    type: number
+    min: 0
+    default: 10.0
+  bid_budget_cooldown_days:
+    label: Days to wait between changes
+    type: number
+    min: 0
+    default: 14
+network: [googleads.googleapis.com, oauth2.googleapis.com]
+wiki: write                  # its plans, guides and reviews go in each account's wiki folder
+analysis: analysis           # behind Bob's analysis tools (catalog, prepare, analyze, explore, publish)
+ledger:                      # the type of a post whose turn ran the command
+  bid-budget-propose: proposal
+  bid-budget-validate: proposal
+  creative-copy-propose: proposal
+  suggest-static-variants: proposal
+  static-variants-propose: proposal
+  bid-budget-retrospective: review
+metrics:                     # what a decision may predict, measured by metric-values in its review
+  command: metric-values
+  names: [cost, installs, in_app_conversions, cpi, cpa, ctr_percent, cpc]
+timeout: 1800
 python: [garf-executors, garf-google-ads, google-ads]
 proposals: [bid-budget, creative-copy, static-banners]
 produces: [analysis, proposal, review, creative, report]
 inputs: []
 commands:
-  brief: bob brief
-  fetch: bob fetch
-  bootstrap: bob bootstrap
-  aggregate: bob aggregate
-  data-manifest: bob data-manifest
-  compare-weeks: bob compare-weeks
-  compare-months: bob compare-months
-  slice-campaigns: bob slice-campaigns
-  slice-creatives: bob slice-creatives
-  validate-manual: bob validate-manual
-  check-config: bob check-config
-  bid-budget-recommend: bob bid-budget-recommend
-  bid-budget-propose: bob bid-budget-propose
-  bid-budget-validate: bob bid-budget-validate
+  brief: python run.py brief
+  fetch: python run.py fetch
+  bootstrap: python run.py bootstrap
+  log-pull: python run.py log-pull
+  aggregate: python run.py aggregate
+  data-manifest: python run.py data-manifest
+  analysis: python run.py analysis
+  metric-values: python run.py metric-values
+  compare-weeks: python run.py compare-weeks
+  compare-months: python run.py compare-months
+  slice-campaigns: python run.py slice-campaigns
+  slice-creatives: python run.py slice-creatives
+  validate-manual: python run.py validate-manual
+  check-config: python run.py check-config
+  bid-budget-recommend: python run.py bid-budget-recommend
+  bid-budget-propose: python run.py bid-budget-propose
+  bid-budget-validate: python run.py bid-budget-validate
   bid-budget-apply: python -m apply bid-budget         # made live by bob_make_live
-  bid-budget-retrospective: bob bid-budget-retrospective
-  suggest-creative-copy: bob suggest-creative-copy
-  creative-copy-propose: bob creative-copy-propose
+  bid-budget-retrospective: python run.py bid-budget-retrospective
+  suggest-creative-copy: python run.py suggest-creative-copy
+  creative-copy-propose: python run.py creative-copy-propose
   creative-copy-apply: python -m apply creative-copy
-  suggest-static-banners: bob suggest-static-banners
-  suggest-static-variants: bob suggest-static-variants
-  static-variants-propose: bob static-variants-propose
+  suggest-static-banners: python run.py suggest-static-banners
+  suggest-static-variants: python run.py suggest-static-variants
+  static-variants-propose: python run.py static-variants-propose
   static-variants-apply: python -m apply static-variants
-  list-accounts: bob list-accounts
-  setup-write-credentials: bob setup-write-credentials

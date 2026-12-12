@@ -1,0 +1,11 @@
+# Bob's plugin check on every push and pull request: would Bob accept this commit?
+name: Bob plugin check
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: razatg/bobTheOs/contract@ver_1.1
+        with:
+          folder: .          # in a repository of several plugins, the plugin's folder (e.g. google-ads)

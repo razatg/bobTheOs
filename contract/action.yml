@@ -1,0 +1,38 @@
+# Bob's plugin check as a GitHub Action, for a plugin's own repository:
+#
+#   - uses: actions/checkout@v4
+#   - uses: razatg/bobTheOs/contract@ver_1.1
+#     with:
+#       folder: google-ads     # the plugin's folder; "." when the repository is one plugin
+#
+# The tag (ver_1.1) is the contract the plugin is checked against. It runs contract/check.py from that tag of
+# Bob's repository: the same checks Bob runs when the plugin is imported, then the plugin's own test with no keys
+# and no network.
+name: Bob plugin check
+description: Would Bob accept this plugin? Bob's import checks and the plugin's own test, as Bob runs them.
+inputs:
+  folder:
+    description: The plugin's folder in this repository ("." when the repository is one plugin)
+    required: false
+    default: "."
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - uses: astral-sh/setup-uv@v6
+    - name: Sandbox for the plugin's test (no network)
+      shell: bash
+      run: |
+        sudo apt-get install -y -qq bubblewrap >/dev/null
+        # Ubuntu 24.04 limits unprivileged namespaces, which bubblewrap needs.
+        sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+    - name: Bob's checks
+      shell: bash
+      env:
+        PLUGIN_FOLDER: ${{ inputs.folder }}
+      run: |
+        uv pip install --system --quiet pyyaml==6.0.3
+        cd "${{ github.action_path }}/.."
+        python -m contract.check "$GITHUB_WORKSPACE/$PLUGIN_FOLDER"

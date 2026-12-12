@@ -25,6 +25,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shlex
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -57,6 +58,32 @@ def plan_hash(plan: dict) -> str:
     payload = {key: value for key, value in plan.items() if key not in RECEIPT_KEYS}
     return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False,
                                      separators=(",", ":")).encode()).hexdigest()
+
+
+def makes_changes(commands: dict[str, str], command: str, args: list[str]) -> bool:
+    """Whether a run would make changes live: one of the plugin's `*-apply` commands, by name or as its code is
+    written (`python -m apply ...`, `python apply/main.py ...`). Those run only through make_live, which checks the
+    user's READ & WRITE access and the exact approved proposal; any other way of running them is refused."""
+    if command in commands:
+        return command.endswith("-apply")
+    if Path(command).name not in {"python", "python3"} or not args:
+        return False
+    ran = _code(["python", *args])
+    for name, template in commands.items():
+        target = _code(shlex.split(template)) if name.endswith("-apply") else ""
+        if ran and target and (ran == target or ran.startswith(target + ".") or target.startswith(ran + ".")):
+            return True
+    return False
+
+
+def _code(words: list[str]) -> str:
+    """The module a `python ...` line runs, dotted: `python -m apply x` and `python apply/__main__.py` -> apply."""
+    if len(words) >= 3 and words[1] == "-m":
+        return words[2]
+    if len(words) >= 2 and words[1].endswith(".py"):
+        module = words[1][:-3].lstrip("./").replace("/", ".")
+        return module.removesuffix(".__main__")
+    return ""
 
 
 def check_command(commands: dict[str, str], plugin: str, command: str) -> None:

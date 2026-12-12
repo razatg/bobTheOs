@@ -11,6 +11,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from kernel.catalog.manifest import CONTRACT
 from kernel.catalog.upload import OUTPUT_DATA_DIRS, skills_root
 
 IMPORT_TO_PIP = {
@@ -38,6 +39,7 @@ def draft_package(package_dir: Path, offered_inputs: list[str], default_name: st
     manifest: dict[str, object] = {
         "name": slugify(default_name) or "package",
         "version": 1,
+        "contract": CONTRACT,
         "owner": owner,
         "use_when": _use_when(package_dir) or "Describe in one line when Bob should use this package.",
         "writes": "none",

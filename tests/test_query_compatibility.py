@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from lib.bob.cli import build_parser
-from lib.bob.platform import core
+from lib.bob.cli import build_parser as bob_parser
+from packages.google_ads.tools.cli import build_parser
+from packages.google_ads.tools.platform import core
 from packages.google_ads.tools.performance import aggregate as aggregation
 from packages.google_ads.tools.performance import fetch as fetching
 from packages.google_ads.tools.performance import adhoc_data
@@ -25,7 +26,7 @@ class QueryCompatibilityTests(unittest.TestCase):
         from lib.bob.mcp.server import bob_resolve_dates
         day = dt.date(2026, 11, 18)
         self.assertEqual(resolve_period_dates('2026-11-18'), [(day, day)])
-        args = build_parser().parse_args(['resolve-dates', '--period', '2026-11-18'])
+        args = bob_parser().parse_args(['resolve-dates', '--period', '2026-11-18'])
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             args.func(args)

@@ -6,9 +6,9 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *  # noqa: F403
-from lib.bob.platform.data import *  # noqa: F403
-from lib.bob.platform.presentation import *  # noqa: F403
+from ..platform.core import *  # noqa: F403
+from ..platform.data import *  # noqa: F403
+from ..platform.presentation import *  # noqa: F403
 
 def creative_baseline(rows: list[dict], min_imp: float, primary_goal: str) -> list[dict]:
     """Existing LOW policy as reusable evidence, without presentation or writes."""

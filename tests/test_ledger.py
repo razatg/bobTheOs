@@ -9,7 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from kernel.memory import ledger
-from packages.google_ads.ledger import POST_KINDS
+from tests.google_fixtures import manifest as google_manifest
+
+POST_KINDS = google_manifest().ledger
 
 
 class ClassifyTests(unittest.TestCase):

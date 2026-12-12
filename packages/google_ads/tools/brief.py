@@ -1,4 +1,5 @@
-"""A bounded situation brief and thin CLI integration for investigation/recall."""
+"""A bounded situation brief: the account's performance evidence. Bob's `./bob brief` adds its memory part
+(goals, account rules, decision history) to what this prints."""
 from __future__ import annotations
 
 import argparse
@@ -8,16 +9,14 @@ import io
 import json
 from pathlib import Path
 
-from lib.bob.platform import core
-from kernel.dates import resolve_period_dates, today
-from packages.google_ads.tools.performance.adhoc import AnalysisError, catalog
-from packages.google_ads.tools.performance.adhoc_data import prepare_dataset, selected_account
-from packages.google_ads.tools.performance.checks import evidence_status
-from kernel.memory.decisions import records
-from kernel.memory.search import search, skills_search
-from lib.bob.platform.presentation import _aggregate_period_rows, _build_comparison_rows
-from lib.bob.platform.metrics import derive_metrics, number
-from packages.google_ads.tools.performance.creatives import creative_baseline
+from .platform import core
+from .platform.dates import resolve_period_dates, today
+from .performance.adhoc import AnalysisError, catalog
+from .performance.adhoc_data import prepare_dataset, selected_account
+from .performance.checks import evidence_status
+from .platform.presentation import _aggregate_period_rows, _build_comparison_rows
+from .platform.metrics import derive_metrics, number
+from .performance.creatives import creative_baseline
 
 
 def build_brief(*, focus: str = "all", period: str = "wow", offline: bool = False,
@@ -30,12 +29,9 @@ def build_brief(*, focus: str = "all", period: str = "wow", offline: bool = Fals
         windows = [(start, end)]
     else:
         windows = resolve_period_dates(period)
-    result = {"account": account, "goals": profile.get("goals", {}),
+    result = {"account": account,
               "settings": {key: profile.get(key) for key in ("primary_goal", "cac_ceiling", "bid_budget_change_pct", "bid_budget_cooldown_days")},
               "sections": {}, "next_looks": catalog(), "fetches": 0}
-    about = core.account_wiki_dir(account) / "About.md"   # the account's info page, edited by people
-    rules = about.read_text() if about.exists() else ""
-    result["account_rules"] = rules
     datasets = ["campaign_network_period"]
     if focus in {"all", "bids"}:
         datasets.append("bid_budget_inputs")
@@ -86,15 +82,11 @@ def build_brief(*, focus: str = "all", period: str = "wow", offline: bool = Fals
         result['performance_drivers'] = sorted(drivers, key=lambda row: abs(float(row.get('current_cost') or 0) - float(row.get('baseline_cost') or 0)), reverse=True)[:10]
     if focus in {'all', 'bids'}:
         result['baseline'] = _baseline(profile)
-    history = records.recent(core.STATE_ROOT, account, entities=campaigns)
-    result["history"] = [{key: item.get(key) for key in ("decision_id", "situation", "recommendation", "prediction", "review")} for item in history]
-    result["reviews_due"] = [item["decision_id"] for item in history
-                             if not item.get("review") and str(item.get('review_due') or item.get("prediction", {}).get("review_date", "9999")) <= str(today())]
-    return result
+    return {**result, 'entities': list(campaigns)}   # Bob's brief adds their decision history
 
 
 def _baseline(profile):
-    from packages.google_ads.tools.bid_budget import bid_budget_recommend
+    from .bid_budget import bid_budget_recommend
     output = io.StringIO()
     try:
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
@@ -116,48 +108,9 @@ def _run(args):
     account, _ = selected_account(allow_local=True)
     if getattr(args, "account", None) and args.account.replace("-", "") != account:
         raise ValueError("requested account differs from the selected account")
-    if args.command == "brief":
-        output = build_brief(focus=args.focus, period=args.period, offline=args.offline,
-                             max_fetches=args.max_fetches, campaigns=tuple(args.campaigns or ()), question=args.question)
-    elif args.command == "search":
-        output = search(core.STATE_ROOT, account, args.query, kind=args.kind, since=args.since)
-    elif args.command == "skills":
-        output = skills_search(core.ROOT, args.query)
-    else:
-        output = _decision(args, account)
+    output = build_brief(focus=args.focus, period=args.period, offline=args.offline,
+                         max_fetches=args.max_fetches, campaigns=tuple(args.campaigns or ()), question=args.question)
     print(json.dumps(output, indent=2, ensure_ascii=False, allow_nan=False))
-
-
-def _decision(args, account):
-    if args.action == "record":
-        payload = json.loads(Path(args.input).read_text())
-        profile = core.load_profile(required=True)
-        payload.setdefault('goals', profile.get('goals', {}))
-        payload.setdefault('primary_goal', profile.get('primary_goal', 'in_app_conversions'))
-        return records.record(core.STATE_ROOT, account, payload)
-    if args.action == 'respond':
-        return records.update(core.STATE_ROOT, account, args.id, 'human', {
-            'response': args.response, 'note': args.note,
-            'at': dt.datetime.now(dt.timezone.utc).isoformat()})
-    if args.action == "show":
-        return records.get(core.STATE_ROOT, account, args.id)
-    if args.action == "link":
-        if args.plan:
-            import yaml
-            records.get(core.STATE_ROOT, account, args.id)
-            path = Path(args.plan).resolve()
-            if not path.is_relative_to(core.account_wiki_dir(account).resolve()):
-                raise ValueError("plan must be in the selected account wiki")
-            plan = yaml.safe_load(path.read_text())
-            if str(plan.get("customer_id", "")).replace("-", "") != account:
-                raise ValueError("plan belongs to another account")
-            plan["decision_id"] = args.id
-            path.write_text(yaml.safe_dump(plan, sort_keys=False, allow_unicode=True))
-            return {"decision_id": args.id, "linked_plan": str(path)}
-        return records.update(core.STATE_ROOT, account, args.id, "execution", json.loads(Path(args.input).read_text()))
-    from kernel.memory.decisions.review import review
-    return review(core.STATE_ROOT, account, args.id, args.source, on_date=today(),
-                  maturity_days=args.maturity_days, confounders=args.confounder)
 
 
 def register_commands(sub):
@@ -172,36 +125,3 @@ def register_commands(sub):
     brief.add_argument("--question", default="")
     brief.add_argument("--json", action="store_true", help="JSON is the default output")
     brief.set_defaults(func=_run)
-    lookup = sub.add_parser("search", help="account-scoped text search over knowledge and decisions")
-    lookup.add_argument("query")
-    lookup.add_argument("--account")
-    lookup.add_argument("--kind", choices=["", "about", "analysis", "action", "decision"], default="")
-    lookup.add_argument("--since", default="")
-    lookup.set_defaults(func=_run)
-    skills = sub.add_parser("skills", help="find situational recipes")
-    skills.set_defaults(func=_run)
-    skill_sub = skills.add_subparsers(dest="action", required=True)
-    find = skill_sub.add_parser("search")
-    find.add_argument("query", nargs="?", default="")
-    find.set_defaults(func=lambda args: print(json.dumps(skills_search(core.ROOT, args.query), indent=2)))
-    decisions = sub.add_parser("decision", help="record, recall, link or review a decision")
-    decisions.set_defaults(func=_run)
-    actions = decisions.add_subparsers(dest="action", required=True)
-    for name in ("record", "show", "link", "review", "respond"):
-        action = actions.add_parser(name)
-        if name != "record":
-            action.add_argument("id")
-        if name == "record":
-            action.add_argument("--input", required=True, help="JSON record or execution receipt")
-        if name == "link":
-            group = action.add_mutually_exclusive_group(required=True)
-            group.add_argument("--input", help="actual execution receipt JSON")
-            group.add_argument("--plan", help="attach decision identity to an existing account plan")
-        if name == "review":
-            action.add_argument("--source", required=True, help="exact-window processed CSV relative to state root")
-            action.add_argument("--maturity-days", type=int, default=None)
-            action.add_argument("--confounder", action="append", default=[])
-        if name == 'respond':
-            action.add_argument('--response', choices=['approved', 'rejected', 'overridden'], required=True)
-            action.add_argument('--note', default='')
-        action.set_defaults(func=_run)

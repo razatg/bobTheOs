@@ -8,10 +8,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *
-from lib.bob.platform.data import *
-from packages.google_ads.tools.google_ads import *
-from lib.bob.platform.presentation import *
+from ..platform.core import *
+from ..platform.data import *
+from ..google_ads import *
+from ..platform.presentation import *
 def _fetch_asset_texts(client, customer_id: str, asset_ids: list) -> dict:
     """Fetch text content directly from the Asset resource as a fallback."""
     if not asset_ids:

@@ -11,25 +11,25 @@ import re
 import uuid
 from pathlib import Path
 
-from packages.google_ads.tools.performance.adhoc import (
+from ..performance.adhoc import (
     DATASETS,
     AnalysisError,
     AnalysisResult,
     PreparedDataset,
     normalize_source_rows,
 )
-from packages.google_ads.tools.performance.aggregate import ensure_processed_file_for_period
-from packages.google_ads.tools.performance.fetch import fetch
-from packages.google_ads.tools.performance.manifest import _manifest_pull_status
-from lib.bob.platform.core import RAW_DIR, account_wiki_dir, find_processed_files_for_period, load_profile
-from lib.bob.platform.presentation import read_csv
+from ..performance.aggregate import ensure_processed_file_for_period
+from ..performance.fetch import fetch
+from ..performance.manifest import _manifest_pull_status
+from ..platform.core import RAW_DIR, account_wiki_dir, find_processed_files_for_period, load_profile
+from ..platform.presentation import read_csv
 
 
 MAX_PERIOD_DAYS = 366
 
 
 def selected_account(allow_local: bool = False) -> tuple[str, dict[str, object]]:
-    expected = re.sub(r"\D", "", os.environ.get("BOB_SELECTED_CUSTOMER_ID", ""))
+    expected = re.sub(r"\D", "", os.environ.get("BOB_SELECTED_CUSTOMER_ID") or os.environ.get("BOB_RESOURCE_ID", ""))
     if not expected and not allow_local:
         raise AnalysisError("selected-account scope is unavailable")
     profile = load_profile(required=True)

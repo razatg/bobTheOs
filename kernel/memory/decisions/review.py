@@ -1,14 +1,18 @@
-"""Review recorded predictions; temporal association is not a causal verdict."""
+"""Review recorded predictions; temporal association is not a causal verdict.
+
+The kernel keeps the decision, the window and the verdict; the resource's plugin measures (package.yaml `metrics`):
+`measure(evidence file, from, to, entity, metric, goal)` gives the observed value and how many rows it covered.
+"""
 from __future__ import annotations
 
-import csv
 import datetime as dt
-import io
 from pathlib import Path
+from typing import Callable
 
-from lib.bob.platform.metrics import derive_metrics, number
-from .evidence import preserve, read
+from .evidence import preserve
 from .records import get, update
+
+Measure = Callable[[Path, dt.date, dt.date, dict, str, str], "tuple[float | None, int]"]
 
 
 def verdict(prediction: dict, observed: float | None, *, mature: bool,
@@ -25,8 +29,9 @@ def verdict(prediction: dict, observed: float | None, *, mature: bool,
     return "supported" if supported else "contradicted"
 
 
-def review(root: Path, account: str, decision_id: str, source: str, *,
-           on_date: dt.date, maturity_days: int | None = None, confounders: list[str] | None = None) -> dict:
+def review(root: Path, account: str, decision_id: str, source: str, *, on_date: dt.date, measure: Measure,
+           maturity_days: int | None = None, confounders: list[str] | None = None,
+           data_dir: Path | None = None) -> dict:
     decision = get(root, account, decision_id)
     execution = decision.get("execution")
     if not execution or not execution.get("executed_at"):
@@ -36,22 +41,13 @@ def review(root: Path, account: str, decision_id: str, source: str, *,
         maturity_days = int(prediction.get('maturity_days', 3))
     start = dt.date.fromisoformat(execution["executed_at"][:10]) + dt.timedelta(days=1)
     end = start + dt.timedelta(days=prediction["days"] - 1)
-    if f"{account}_{start}_{end}" not in Path(source).name:
-        raise ValueError("review evidence must cover the exact execution-relative observation window")
-    item = preserve(root, account, source, {"review": decision_id, "from": str(start), "to": str(end)})
-    rows = list(csv.DictReader(io.StringIO(read(root, account, item["sha256"]).decode())))
-    if any(str(row.get("customer_id", account)).replace("-", "") != account for row in rows):
-        raise ValueError("review evidence contains another account")
-    entity = prediction.get("entity", {})
-    selected = [row for row in rows if all(str(row.get(k, "")) == str(v) for k, v in entity.items())]
-    keys = ("impressions", "clicks", "cost", "installs", "in_app_conversions")
-    totals = {key: sum(number(row.get(key)) for row in selected) for key in keys}
-    metric = prediction["metric"]
-    value = totals.get(metric) if metric in totals else derive_metrics(totals, decision.get("primary_goal", "in_app_conversions")).get(metric)
-    observed = float(value) if value not in (None, "NA", "") and selected else None
+    item = preserve(root, account, source, {"review": decision_id, "from": str(start), "to": str(end)}, data_dir)
+    goal = decision.get("primary_goal") or decision.get("settings", {}).get("primary_goal") or ""
+    observed, rows = measure((root / source).resolve(), start, end, prediction.get("entity", {}),
+                             prediction["metric"], goal)
     mature = on_date >= end + dt.timedelta(days=max(0, maturity_days))
     notes = confounders or []
-    result = {"verdict": verdict(prediction, observed, mature=mature, complete=bool(selected) and execution.get("complete", True), confounders=notes),
+    result = {"verdict": verdict(prediction, observed, mature=mature, complete=bool(rows) and execution.get("complete", True), confounders=notes),
               "observed": observed, "from": str(start), "to": str(end), "mature": mature,
               "confounders": notes, "evidence": item,
               "interpretation": "Observation against a prediction; not a causal claim."}

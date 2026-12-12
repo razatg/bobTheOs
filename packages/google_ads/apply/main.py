@@ -2,7 +2,8 @@
 
 Bob's kernel (kernel.runtime.make_live) has already checked the approval and the user's permission. This
 reads what it hands over: the proposal (BOB_PROPOSAL_FILE, with copies of the files it lists), the user's own
-Google sign-in (BOB_SIGN_IN_FILE), the account (BOB_RESOURCE_ID) and its settings and goals (BOB_SETTINGS).
+Google sign-in (BOB_SIGN_IN_FILE), the account (BOB_RESOURCE_ID), its settings with the client's manager account
+(BOB_SETTINGS) and its goals (BOB_GOALS).
 It reports every change's receipt in result.json before and after sending (BOB_RESULT_DIR), and never
 writes Bob's state.
 """
@@ -16,7 +17,7 @@ import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-SIGN_IN_FIELDS = ("developer_token", "client_id", "client_secret", "refresh_token", "login_customer_id")
+SIGN_IN_FIELDS = ("developer_token", "client_id", "client_secret", "refresh_token")
 
 
 class ApplyError(Exception):
@@ -38,14 +39,17 @@ class Report:
         os.replace(temp, self.path)
 
 
-def google_client(sign_in_file: str):
-    """The Google Ads API client for the user's own sign-in."""
+def google_client(sign_in_file: str, manager_account: str = ""):
+    """The Google Ads API client for the user's own sign-in, through the client's manager account (MCC) if any."""
     from google.ads.googleads.client import GoogleAdsClient  # type: ignore
 
     if not sign_in_file:
         raise ApplyError("Google Ads is not connected for this user: connect Google Ads in Bob first")
     values = json.loads(Path(sign_in_file).read_text())
     config = {key: str(values[key]) for key in SIGN_IN_FIELDS if values.get(key)}
+    mcc = "".join(ch for ch in manager_account if ch.isdigit())
+    if mcc:
+        config["login_customer_id"] = mcc
     return GoogleAdsClient.load_from_dict({**config, "use_proto_plus": True})
 
 
@@ -55,7 +59,7 @@ def account_profile(env: Mapping[str, str]) -> dict:
     if not account.isdigit():
         raise ApplyError("no Google Ads account was handed to this run")
     settings = json.loads(env.get("BOB_SETTINGS") or "{}")
-    return dict(settings, google_ads_customer_id=account)
+    return dict(settings, goals=json.loads(env.get("BOB_GOALS") or "{}"), google_ads_customer_id=account)
 
 
 def _kinds() -> dict[str, Callable]:
@@ -76,7 +80,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, cl
         profile = account_profile(env)
         if str(plan.get("customer_id", "")).replace("-", "") != profile["google_ads_customer_id"]:
             raise ApplyError("the proposal belongs to a different Google Ads account")
-        client = client or google_client(env.get("BOB_SIGN_IN_FILE", ""))
+        client = client or google_client(env.get("BOB_SIGN_IN_FILE", ""), str(profile.get("mcc_id") or ""))
         receipts, complete, summary = _kinds()[kind](client, plan, profile, report)
     except (ApplyError, KeyError, ValueError) as exc:
         print(f"nothing was sent: {exc}", file=sys.stderr)

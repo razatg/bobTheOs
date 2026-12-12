@@ -17,7 +17,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from kernel import handoff
-from lib.bob.platform.core import render_query
+from packages.google_ads.tools.platform.core import render_query
 from packages.google_ads.tools.performance import aggregate as performance_aggregate
 from packages.google_ads.tools.static_banners import variants
 
@@ -157,7 +157,7 @@ class StaticImageTests(unittest.TestCase):
                     "assets": [{"asset_id": "1", "local_path": str(run_dir / "1.png"), "download_status": "downloaded",
                                 "width": 80, "height": 60, "campaign_name": "Campaign", "ad_group_name": "Group"},
                                {"asset_id": "2", "local_path": "", "download_status": "no_url"}]}
-        with patch.dict("os.environ", {"BOB_ENGINEERED_SOURCES": json.dumps({"google-ads": "acct-1"})}):
+        with patch.dict("os.environ", {"BOB_RESOURCE_KEY": "acct-1"}):
             path = variants._write_image_set(run_dir, run_dir / "manifest.json", manifest)
         doc = handoff.read(path)
         self.assertEqual(doc["source"], {"plugin": "google-ads", "resource": "acct-1", "ref": str(run_dir / "manifest.json")})

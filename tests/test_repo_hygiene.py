@@ -10,7 +10,7 @@ class RepositoryHygieneTests(unittest.TestCase):
     def test_container_build_generates_bob_launcher(self):
         dockerfile = (ROOT / "Dockerfile").read_text()
         entrypoint = (ROOT / "docker" / "entrypoint.sh").read_text()
-        platform_core = (ROOT / "lib" / "bob" / "platform" / "core.py").read_text()
+        platform_core = (ROOT / "lib" / "bob" / "support.py").read_text()
         self.assertIn("_write_bob_launcher", dockerfile)
         self.assertIn('if [ ! -x "$APP_ROOT/bob" ]', entrypoint)
         self.assertIn('while [ -h "$SOURCE" ]', platform_core)
@@ -21,7 +21,8 @@ class RepositoryHygieneTests(unittest.TestCase):
             "BOB_STATE_ROOT",
             "BOB_SHARED_STATE_ROOT",
             "BOB_CLIENT_INSTANCE_ID",
-            "BOB_GOOGLE_ADS_RUNTIME_CONFIG",
+            "BOB_SIGN_INS_FILE",
+            "BOB_TURN_SOURCES",
         ):
             self.assertIn(key, runner)
         self.assertNotIn("shell_environment_policy.inherit=all", runner)

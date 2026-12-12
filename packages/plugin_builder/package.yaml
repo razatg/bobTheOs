@@ -1,8 +1,9 @@
 name: plugin-builder
 version: 1
+contract: ver_1.0
 owner: bob
 use_when: >-
-  Someone wants to add, update or make a Bob plugin: a folder or zip that works on their machine, a GitHub
-  link, or scripts, notes and skills to turn into one (for example "add this as a plugin").
+  Someone wants to add or update a Bob plugin from a GitHub link (a repository, or a folder of one) or a zip
+  (for example "add this as a plugin"). Bob takes plugins as they are; it does not make them.
 resources: false
 access: chosen          # the Admin ticks who can build plugins on Users & Access

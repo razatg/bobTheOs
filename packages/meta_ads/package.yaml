@@ -1,5 +1,6 @@
 name: meta-ads
 version: 1
+contract: ver_1.0
 owner: bob
 use_when: >-
   Questions about Meta (Facebook and Instagram) ads: ad accounts, campaign, ad set and ad performance with

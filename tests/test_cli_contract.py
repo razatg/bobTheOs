@@ -11,25 +11,35 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
-import datapull as dp  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import google_facade as dp  # noqa: E402
 
 
-EXPECTED_HANDLERS = {
+BOB_HANDLERS = {
     "run": "run_cli",
     "ledger": "ledger_cli",
+    "resources": "resources_cli",
+    "brief": "_brief",        # Bob's memory commands, for any plugin's resource (kernel.memory.commands)
+    "search": "_search",
+    "skills": "_skills",
+    "decision": "_decision",
+    "log-signal": "log_signal_cmd",
+    "session-debrief": "session_debrief",
+    "self-improve": "self_improve",
+    "resolve-dates": "cmd_resolve_dates",
+    "snapshot-pull": "snapshot_pull",
+}
+# Google Ads' own commands (packages/google_ads/tools/cli.py), run as `./bob <command>` in a chat that has it.
+GOOGLE_HANDLERS = {
     "brief": "_run",
-    "search": "_run",
-    "skills": "_run",
-    "decision": "_run",
+    "analysis": "analysis",
+    "metric-values": "metric_values",
     "bid-budget-validate": "bid_budget_validate",
     "bid-budget-propose": "bid_budget_propose",
     "creative-copy-propose": "creative_copy_propose",
     "fetch": "fetch",
     "bootstrap": "bootstrap",
     "log-pull": "log_pull_cmd",
-    "log-signal": "log_signal_cmd",
-    "session-debrief": "session_debrief",
-    "self-improve": "self_improve",
     "aggregate": "aggregate",
     "validate-manual": "validate_manual",
     "check-config": "check_config",
@@ -44,35 +54,44 @@ EXPECTED_HANDLERS = {
     "static-variants-propose": "static_variants_propose",
     "bid-budget-recommend": "bid_budget_recommend",
     "bid-budget-retrospective": "bid_budget_retrospective",
-    "resolve-dates": "cmd_resolve_dates",
-    "setup-write-credentials": "setup_write_credentials",
-    "list-accounts": "list_accounts",
-    "snapshot-pull": "snapshot_pull",
 }
 
 
-def command_parsers():
-    parser = dp.build_parser()
+def command_parsers(parser=None):
+    from lib.bob.cli import build_parser as bob_parser
+    parser = parser or bob_parser()
     subcommands = next(action for action in parser._actions if action.dest == "command")
     return parser, subcommands.choices
 
 
+def google_parsers():
+    from packages.google_ads.tools.cli import build_parser
+    return command_parsers(build_parser())
+
+
 class CliContractTests(unittest.TestCase):
     def test_complete_command_set_and_handler_routing(self):
-        _, commands = command_parsers()
-        self.assertEqual(set(commands), set(EXPECTED_HANDLERS))
-        for command, handler in EXPECTED_HANDLERS.items():
-            self.assertEqual(commands[command].get_default("func").__name__, handler)
+        for (_, commands), expected in ((command_parsers(), BOB_HANDLERS), (google_parsers(), GOOGLE_HANDLERS)):
+            self.assertEqual(set(commands), set(expected))
+            for command, handler in expected.items():
+                self.assertEqual(commands[command].get_default("func").__name__, handler)
+
+    def test_google_declares_every_command_it_has(self):
+        from kernel.catalog.manifest import load_manifest_text
+        manifest = load_manifest_text((ROOT / "packages/google_ads/package.yaml").read_text())
+        _, commands = google_parsers()
+        self.assertEqual({name for name in manifest.commands if not name.endswith("-apply")}, set(commands))
 
     def test_representative_defaults_and_choices_remain_stable(self):
-        parser, _ = command_parsers()
+        parser, _ = google_parsers()
         fetch = parser.parse_args(["fetch", "--query", "campaign_daily"])
         self.assertEqual((fetch.days, fetch.force, fetch.quiet), (None, False, False))
 
         compare = parser.parse_args(["compare-weeks"])
         self.assertEqual((compare.grain, compare.summary, compare.top), ("both", False, 10))
 
-        partial = parser.parse_args(["resolve-dates", "--period", "partial-wow"])
+        from lib.bob.cli import build_parser as bob_parser
+        partial = bob_parser().parse_args(["resolve-dates", "--period", "partial-wow"])
         self.assertEqual(partial.n, 3)
 
     def test_datapull_remains_a_direct_executable(self):
@@ -98,7 +117,8 @@ class CliContractTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, dp._COMMAND_MAP)
+        from lib.bob.cli import _COMMAND_MAP
+        self.assertEqual(result.stdout, _COMMAND_MAP)
 
     def test_generated_launcher_still_targets_the_facade(self):
         launcher = _generated_launcher()
@@ -109,7 +129,7 @@ def _generated_launcher() -> str:
     """The ./bob launcher the server image writes (Dockerfile), generated into a temporary folder."""
     import tempfile
     from unittest.mock import patch
-    from lib.bob.platform import core
+    from lib.bob import support as core
     with tempfile.TemporaryDirectory() as tmp, patch.object(core, "ROOT", Path(tmp)):
         core._write_bob_launcher()
         return (Path(tmp) / "bob").read_text()
@@ -122,7 +142,7 @@ if __name__ == "__main__":
 class CapabilityInstallTests(unittest.TestCase):
     def test_installed_tools_are_not_reinstalled(self):
         from unittest.mock import patch
-        from lib.bob.platform import core
+        from lib.bob import support as core
         with patch.object(core, "_capability_installed", return_value=True), \
                 patch.object(core.subprocess, "check_call") as install:
             core._install_capability("write")
@@ -130,7 +150,7 @@ class CapabilityInstallTests(unittest.TestCase):
 
     def test_a_missing_extra_is_added_without_removing_others(self):
         from unittest.mock import patch
-        from lib.bob.platform import core
+        from lib.bob import support as core
         with patch.object(core, "_capability_installed", return_value=False), \
                 patch.object(core, "_uv_executable", return_value="uv"), \
                 patch.object(core.subprocess, "check_call") as install:
@@ -141,7 +161,7 @@ class CapabilityInstallTests(unittest.TestCase):
 
     def test_the_check_reads_the_extra_from_pyproject(self):
         from unittest.mock import patch
-        from lib.bob.platform import core
+        from lib.bob import support as core
         self.assertIsInstance(core._capability_installed("write"), bool)
         with patch.object(core.importlib_metadata, "version", side_effect=core.importlib_metadata.PackageNotFoundError):
             self.assertFalse(core._capability_installed("write"))

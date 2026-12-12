@@ -12,8 +12,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *  # noqa: F403
-from packages.google_ads.tools.performance.aggregate import aggregate
+from ..platform.core import *  # noqa: F403
+from ..performance.aggregate import aggregate
 
 def _fetch_one(args: argparse.Namespace) -> None:
     if os.getenv("BOB_ALLOW_FETCH", "1") == "0" and not args.dry_run:
@@ -27,7 +27,9 @@ def _fetch_one(args: argparse.Namespace) -> None:
     account = str(account).replace("-", "")
     config = args.config or _profile_read_config_value(profile)
     if not config and not args.dry_run:
-        die("I need the Google Ads developer token from Google Ads > Admin > API Center before I can fetch data from Google Ads.", error_code="GOOGLE_AUTH_REQUIRED")
+        die("Pulling from Google Ads needs your own Google sign-in, which Bob hands only to the runs its tools start: "
+            "run this with the bob_plugin_run tool (plugin google-ads). If you are not signed in, sign in to "
+            "google-ads in Bob first.", error_code="SIGN_IN_REQUIRED")
     if config:
         config = str(_resolve_state_path(config))
 
@@ -310,4 +312,22 @@ def bootstrap(args: argparse.Namespace) -> None:
                 print(f"  aggregate {grain}: skipped (no data yet)")
         print("\nbootstrap complete")
 
-__all__ = ["fetch", "bootstrap"]
+
+def log_pull_cmd(args: argparse.Namespace) -> None:
+    """Write a pull-log entry without hitting the API — used for cache-hit recording."""
+    profile = load_profile(required=False)
+    account = args.account or str(profile.get("google_ads_customer_id", "")).replace("-", "")
+    log_pull(
+        query=args.query,
+        from_date=args.from_date or "",
+        to_date=args.to or "",
+        account=account,
+        run_id_val="",
+        output_file="",
+        reason=args.reason,
+        question=args.question,
+        outcome=args.outcome,
+    )
+    print(f"logged: {args.outcome} — {args.query} {args.from_date or ''}..{args.to or ''}")
+
+__all__ = ["fetch", "bootstrap", "log_pull_cmd"]

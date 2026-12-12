@@ -57,7 +57,9 @@ def submit_folder(folder: str, environment: dict[str, str] | None = None, source
     if not path:
         return _problems([f"{folder} is not a folder in this conversation's workspace"])
     if not (path / "package.yaml").is_file():
-        return _problems(["the folder needs a package.yaml"])
+        return _problems(["not a Bob plugin: the folder has no package.yaml at its top. Bob takes plugins as they "
+                          "are and does not make them: its author adds package.yaml in the repository "
+                          "(docs/plugin-sop-user.md, contract/template)"])
     store = SqliteStore(db)
     registry = PackageRegistry(store, Path(shared) / "packages", sandbox=default_sandbox())
     owner = store.one("SELECT email_or_identifier FROM users WHERE id=?", (user,))
@@ -83,7 +85,7 @@ def _submit(registry: PackageRegistry, source: Path, user: str, client: str, own
     if refused:
         registry.discard(record.id)
         return _problems(refused)
-    waiting = unapproved_libraries(record.manifest().python, allowed_libraries(registry.approved_libraries()))
+    waiting = unapproved_libraries(registry.libraries(record), allowed_libraries(registry.approved_libraries()))
     if waiting:
         return _awaiting_libraries(registry, record, user, client, waiting)
     try:

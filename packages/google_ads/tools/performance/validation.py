@@ -8,9 +8,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *  # noqa: F403
-from packages.google_ads.tools.google_ads import _normalize_account_config_files, _resolve_profile_config_path
-from lib.bob.platform.presentation import *  # noqa: F403
+from ..platform.core import *  # noqa: F403
+from ..platform.presentation import *  # noqa: F403
 
 def load_mapping(path: str | None) -> dict[str, str]:
     if not path:
@@ -138,10 +137,9 @@ def validate_manual(args: argparse.Namespace) -> None:
 
 def check_config(args: argparse.Namespace) -> None:
     profile = load_profile(required=False)
-    migration_notes = [] if args.config else _normalize_account_config_files(profile)
     config = args.config or _profile_read_config_value(profile)
     if not config:
-        die("I need the Google Ads developer token from Google Ads > Admin > API Center before I can fetch data from Google Ads.", error_code="GOOGLE_AUTH_REQUIRED")
+        die("I need the Google Ads developer token from Google Ads > Admin > API Center before I can fetch data from Google Ads.", error_code="SIGN_IN_REQUIRED")
     config_path = _resolve_state_path(config)
     if not config_path.exists():
         die(f"Google Ads GARF config not found: {config_path}\nExpected at {config_path} — in hosted Bob, connect Google Ads in the Agent Info panel")
@@ -153,10 +151,6 @@ def check_config(args: argparse.Namespace) -> None:
             continue
         key, value = line.split(":", 1)
         keys[key.strip()] = value.strip().strip("\"'")
-
-    if migration_notes:
-        for note in migration_notes:
-            print(f"updated: {note}")
 
     # GARF read config — no OAuth client credentials required
     expected = ["developer_token", "login_customer_id"]
@@ -175,35 +169,7 @@ def check_config(args: argparse.Namespace) -> None:
     print(f"target_customer_id: {'SET length=' + str(len(account)) if account else 'MISSING'}")
     if keys.get("login_customer_id") and account and keys["login_customer_id"].replace("-", "") == account:
         print("note: login_customer_id equals target_customer_id; omit login_customer_id unless this is a manager account.")
-
-    write_path = _resolve_profile_config_path(profile, write=True)
-    write_config = str(profile.get("google_ads_write_config_path", "") or "").strip()
-    if write_config or write_path.exists():
-        print(f"\nwrite config (bid-budget-apply): {write_path}")
-        if not write_path.exists():
-            print("  STATUS: FILE NOT FOUND")
-            print("  Run this to generate write credentials (one-time OAuth2 flow):")
-            print("    python3 lib/datapull.py setup-write-credentials")
-            print("  The command prints a single-line OAuth URL. Open it in your browser to authorize.")
-            print("  Once authorized, the file is saved automatically and bid-budget-apply will work.")
-        else:
-            wtext = write_path.read_text()
-            wkeys: dict = {}
-            for raw_line in wtext.splitlines():
-                line = raw_line.strip()
-                if not line or line.startswith("#") or ":" not in line:
-                    continue
-                k, v = line.split(":", 1)
-                wkeys[k.strip()] = v.strip().strip("\"'")
-            for key in ["developer_token", "client_id", "client_secret", "refresh_token", "login_customer_id"]:
-                val = wkeys.get(key, "")
-                if not val:
-                    print(f"  {key}: MISSING")
-                elif key == "login_customer_id":
-                    normalized = val.replace("-", "")
-                    print(f"  {key}: SET length={len(normalized)}")
-                else:
-                    print(f"  {key}: SET")
+    print("changes go live with bob_make_live, using each user's own Google sign-in")
 
 
 def write_validation_md(

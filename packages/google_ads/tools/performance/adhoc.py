@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import TypeAlias
 
-from lib.bob.platform.metrics import derive_metrics, number
+from ..platform.metrics import derive_metrics, number
 
 
 Scalar: TypeAlias = str | float | int | None

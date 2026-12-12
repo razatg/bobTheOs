@@ -10,7 +10,6 @@ from pathlib import Path
 from unittest import mock
 
 from kernel.identity import resources as res
-from packages.google_ads.tools import google_ads as tools
 
 
 class LiveGrantTests(unittest.TestCase):
@@ -64,7 +63,7 @@ class LiveGrantTests(unittest.TestCase):
 
     def hosted(self, **extra):
         env = {"BOB_METADATA_DB": str(self.db_path), "BOB_SCHEDULE_USER_ID": "ana", "BOB_CLIENT_INSTANCE_ID": "c1",
-               "BOB_SELECTED_CUSTOMER_ID": "1234567890", "BOB_ACCOUNT_PERMISSION": "read_write", **extra}
+               "BOB_ACCOUNT_PERMISSION": "read_write", **extra}
         return mock.patch.dict(os.environ, env, clear=False)
 
     def test_apply_is_refused_when_the_grant_was_lowered_after_the_job_started(self):
@@ -84,19 +83,8 @@ class LiveGrantTests(unittest.TestCase):
 
 
 class NoCredentialCopiesTests(unittest.TestCase):
-    def test_hosted_runtime_config_is_never_copied_into_the_account_folder(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            config = Path(tmp) / "secrets" / "google-ads-ana.yaml"
-            config.parent.mkdir()
-            config.write_text("refresh_token: x\n")
-            profile = {"google_ads_customer_id": "1234567890", "google_ads_read_config_path": str(config)}
-            with mock.patch.dict(os.environ, {"BOB_GOOGLE_ADS_RUNTIME_CONFIG": str(config)}), \
-                    mock.patch.object(tools, "ACCOUNTS_DIR", Path(tmp) / "accounts"):
-                self.assertEqual(tools._normalize_account_config_files(profile), [])
-            self.assertFalse((Path(tmp) / "accounts").exists())
-
     def test_leftover_configs_in_a_conversation_are_removed(self):
-        from packages.google_ads.web import remove_conversation_credentials
+        from server.app import remove_old_credential_copies as remove_conversation_credentials
 
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)

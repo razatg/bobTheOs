@@ -3,13 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import shlex
 import shutil
 import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
 
-from lib.bob.platform.core import *
+from lib.bob.support import SNAPSHOT_DEFAULT_DIR
+
+
 def snapshot_pull(args: argparse.Namespace) -> None:
     """Pull an on-demand, read-only development snapshot from a hosted VM."""
     host = (args.ssh_host or os.getenv("BOB_SNAPSHOT_SSH_HOST", "")).strip()
@@ -44,7 +51,7 @@ def snapshot_pull(args: argparse.Namespace) -> None:
         f"out=tarfile.open({remote_archive!r},mode='w:gz'); "
         f"out.add({remote_db!r},arcname='metadata/metadata.sqlite3'); "
         "[out.add('/data/client/'+name,arcname='client/'+name) for name in "
-        "('garf','data','wiki','logs','validation','.bob/accounts','.bob/accounts.json') "
+        "('garf','data','wiki','logs','validation') "
         "if os.path.exists('/data/client/'+name)]; out.close()"
     )
     try:

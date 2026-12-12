@@ -7,7 +7,7 @@ import math
 import os
 from pathlib import Path
 
-from packages.google_ads.tools.performance.adhoc import AnalysisError, AnalysisResult, PreparedDataset, Row
+from ..performance.adhoc import AnalysisError, AnalysisResult, PreparedDataset, Row
 
 
 MAX_CODE_CHARS = 8_000
@@ -39,9 +39,21 @@ def verify_exploration(analysis_name: str, sources: dict[str, PreparedDataset], 
         raise AnalysisError("method_summary must contain 1 to 600 characters")
     root = _exploration_root()
     code = _workspace_file(root, code_file, ".py").read_text(encoding="utf-8")
+    return verify_result(name, sources, code, _workspace_file(root, result_file, ".json"), summary, result_handle)
+
+
+def verify_result(analysis_name: str, sources: dict[str, PreparedDataset], code: str, result_path: Path,
+                  method_summary: str, result_handle: str) -> tuple[AnalysisResult, dict[str, object]]:
+    """The checks on an exploration's code and saved result, wherever they were handed from."""
+    name = analysis_name.strip()
+    if not name or len(name) > 120:
+        raise AnalysisError("analysis_name must contain 1 to 120 characters")
+    summary = " ".join(method_summary.split())
+    if not summary or len(summary) > 600:
+        raise AnalysisError("method_summary must contain 1 to 600 characters")
     if not code.strip() or len(code) > MAX_CODE_CHARS:
         raise AnalysisError(f"exploration code must contain 1 to {MAX_CODE_CHARS:,} characters")
-    rows = _read_result(_workspace_file(root, result_file, ".json"))
+    rows = _read_result(result_path)
     sanity = _sanity_check(rows, sources)
     columns = tuple(rows[0]) if rows else ()
     return AnalysisResult(result_handle, name, summary, columns, tuple(rows)), sanity

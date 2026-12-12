@@ -14,6 +14,29 @@ from kernel.memory.decisions.review import review
 from kernel.memory.search import search
 
 
+def google_measure(account):
+    """Decision review's measure, as Google's metric-values run answers it."""
+    import argparse
+    import contextlib
+    import io
+    import os
+    from unittest.mock import patch
+    from packages.google_ads.tools.performance.analysis import metric_values
+
+    def measure(path, start, end, entity, metric, goal):
+        out = io.StringIO()
+        try:
+            with patch.dict(os.environ, {'BOB_RESOURCE_ID': account}), contextlib.redirect_stdout(out):
+                metric_values(argparse.Namespace(rows=str(path), from_date=str(start), to_date=str(end),
+                                                 entity=json.dumps(entity), metrics=metric, goal=goal or 'installs'))
+        except SystemExit as exc:
+            raise ValueError(str(exc)) from None
+        answer = json.loads(out.getvalue())
+        return answer['values'][metric], answer['rows']
+
+    return measure
+
+
 class EvidenceFlowTests(unittest.TestCase):
     def test_recommendation_stays_offline_and_does_not_skip_on_reference_or_wait(self):
         import argparse
@@ -300,27 +323,40 @@ class EvidenceFlowTests(unittest.TestCase):
         kt.write_text('Account guidance.\n' * 1100)
         with patch('packages.google_ads.tools.brief.selected_account', return_value=(self.account, {'primary_goal': 'installs'})), \
              patch('packages.google_ads.tools.brief._prepare', side_effect=prepare), \
-             patch('lib.bob.platform.core.STATE_ROOT', self.root):
+             patch('packages.google_ads.tools.platform.core.STATE_ROOT', self.root):
             result = build_brief(focus='performance', period='2026-09-02:2026-09-08', offline=True)
         self.assertEqual(result['sections']['campaign_network_period:current']['status'], 'available')
         self.assertEqual(result['sections']['change_history:current']['status'], 'unavailable')
         self.assertEqual(result['fetches'], 0)
-        self.assertEqual(result['account_rules'], kt.read_text())
+        self.assertNotIn('account_rules', result)   # Bob's ./bob brief adds the memory part (test_memory_commands)
+        self.assertEqual(result['entities'], [])
         self.assertEqual(float(result['sections']['campaign_network_period:current']['account_totals'][0]['cpi']), 20)
 
     def test_mcp_decision_persists_transformed_result_and_its_inputs(self):
+        from dataclasses import asdict
         from unittest.mock import patch
-        from lib.bob.mcp.server import PREPARED, RESULTS, METHODS, bob_analyze, bob_record_decision
+        from kernel.runtime import analysis as kernel_analysis
+        from packages.google_ads.tools.performance import analysis as plugin_steps
         from packages.google_ads.tools.performance.adhoc import PreparedDataset, DATASETS
-        source = PreparedDataset('test-source', DATASETS['campaign_network_period'], '2026-09-02', '2026-09-08',
+        data = self.root / 'resource-data'
+        source = PreparedDataset('dataset-' + '1' * 32, DATASETS['campaign_network_period'], '2026-09-02', '2026-09-08',
                                  'installs', ({'customer_id': self.account, 'campaign_id': '1', 'cost': 400, 'installs': 20},))
-        PREPARED[source.handle] = source
-        result = bob_analyze('Cited data', {'source': source.handle}, [], 'source')
-        with patch('packages.google_ads.tools.performance.adhoc_data.selected_account', return_value=(self.account, {})), \
-             patch('lib.bob.platform.core.STATE_ROOT', self.root):
-            decision = bob_record_decision({'situation': 'Review efficiency', 'recommendation': 'Hold',
-                'prediction': {'metric': 'cpi', 'direction': 'lower', 'baseline': 25, 'days': 7}}, [result['result_handle']])
-        PREPARED.clear(); RESULTS.clear(); METHODS.clear()
+        with patch.object(plugin_steps, 'STATE_ROOT', data), \
+             patch.object(plugin_steps, 'selected_account', return_value=(self.account, {})):
+            plugin_steps._save(source.handle, {'prepared': asdict(source)})
+            result = plugin_steps.STEPS['analyze']({'analysis_name': 'Cited data', 'sources': {'source': source.handle},
+                                                    'operations': [], 'final_table': 'source'}, None)
+            evidence = plugin_steps.STEPS['evidence']({'result_handles': [result['result_handle']]}, None)
+        resource = {'plugin': 'google-ads', 'name': 'Demand', 'folder': self.account, 'goals': {}, 'settings': {},
+                    'data': str(data)}
+        with patch.object(kernel_analysis, 'pick_plugin', return_value=('google-ads', 'analysis')), \
+             patch.object(kernel_analysis, 'run_step', return_value=evidence), \
+             patch('kernel.memory.commands.conversation_resource', return_value=resource), \
+             patch('kernel.memory.commands._metrics', return_value={'names': ('cpi',)}), \
+             patch.dict('os.environ', {'BOB_STATE_ROOT': str(self.root)}):
+            decision = kernel_analysis.record_decision({'situation': 'Review efficiency', 'recommendation': 'Hold',
+                'prediction': {'metric': 'cpi', 'direction': 'lower', 'baseline': 25, 'days': 7}},
+                [result['result_handle']], resource='Demand')
         snapshot = json.loads(read(self.root, self.account, decision['evidence'][0]['sha256']))
         self.assertEqual(snapshot['inputs']['source']['rows'][0]['cost'], 400)
         self.assertEqual(snapshot['result']['rows'][0]['installs'], 20)
@@ -360,7 +396,7 @@ class EvidenceFlowTests(unittest.TestCase):
         import io
         import yaml
         from unittest.mock import patch
-        from lib.bob.cli import build_parser
+        from packages.google_ads.tools.cli import build_parser
         directory = self.root / 'wiki' / self.account / 'action-items'
         directory.mkdir(parents=True)
         plan = {'customer_id': self.account, 'decision_id': 'recorded-decision',
@@ -415,13 +451,14 @@ class EvidenceFlowTests(unittest.TestCase):
         records.update(self.root, self.account, decision['decision_id'], 'execution',
                        {'executed_at': '2026-09-01T12:00:00', 'complete': True})
         early = review(self.root, self.account, decision['decision_id'], self.source,
-                       on_date=dt.date(2026, 9, 9))
+                       on_date=dt.date(2026, 9, 9), measure=google_measure(self.account))
         self.assertEqual(early['verdict'], 'inconclusive')
         result = review(self.root, self.account, decision['decision_id'], self.source,
-                        on_date=dt.date(2026, 9, 12))
+                        on_date=dt.date(2026, 9, 12), measure=google_measure(self.account))
         self.assertEqual((result['verdict'], result['observed']), ('supported', 20))
         confounded = review(self.root, self.account, decision['decision_id'], self.source,
-                            on_date=dt.date(2026, 9, 12), confounders=['Tracking changed'])
+                            on_date=dt.date(2026, 9, 12), confounders=['Tracking changed'],
+                            measure=google_measure(self.account))
         self.assertEqual(confounded['verdict'], 'inconclusive')
 
     def test_recall_filters_entities_before_applying_the_limit(self):
@@ -439,7 +476,7 @@ class EvidenceFlowTests(unittest.TestCase):
                        {'executed_at': '2026-09-03'})
         with self.assertRaisesRegex(ValueError, 'exact execution-relative'):
             review(self.root, self.account, decision['decision_id'], self.source,
-                   on_date=dt.date(2026, 9, 20))
+                   on_date=dt.date(2026, 9, 20), measure=google_measure(self.account))
         with self.assertRaisesRegex(ValueError, 'immutable'):
             records.update(self.root, self.account, decision['decision_id'], 'prediction', {})
 

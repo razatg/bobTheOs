@@ -136,11 +136,17 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
                                    text=True, timeout=timeout, check=False)
         code, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
     except subprocess.TimeoutExpired as exc:
-        code, stdout, stderr = 124, _text(exc.stdout), f"stopped after {timeout} seconds"
+        code, stdout, stderr = 124, _text(exc.stdout), stopped_message(timeout)
     result = RunResult(command=command, exit_code=code, stdout=stdout[-OUTPUT_LIMIT:],
                        stderr=stderr[-OUTPUT_LIMIT:], seconds=round(time.monotonic() - started, 2), sandbox=sandbox)
     _log(resource, manifest, result, extra_args or [])
     return result
+
+
+def stopped_message(timeout: int) -> str:
+    """What a run stopped at its time limit tells the agent: what it kept is kept, so the same command continues."""
+    return (f"stopped after {timeout} seconds, the plugin's time limit. What it saved in its data folder before "
+            "stopping is kept: run the same command again to continue where it stopped.")
 
 
 PYTHON_NAMES = {"python", "python3"}
@@ -176,7 +182,7 @@ def default_sandbox() -> str:
 
 
 def _minimal_env(resource: ResourcePaths, python: str) -> dict[str, str]:
-    return {
+    env = {
         "PATH": f"{Path(python).parent}:/usr/local/bin:/usr/bin:/bin",
         "HOME": str(resource.data),
         "LANG": "C.UTF-8",
@@ -185,6 +191,9 @@ def _minimal_env(resource: ResourcePaths, python: str) -> dict[str, str]:
         "BOB_DATA_DIR": str(resource.data),
         "BOB_OUTPUT_DIR": str(resource.data),
     }
+    if os.environ.get("BOB_TODAY"):   # the date Bob treats as today (checks and evaluations pin it)
+        env["BOB_TODAY"] = os.environ["BOB_TODAY"]
+    return env
 
 
 @functools.cache

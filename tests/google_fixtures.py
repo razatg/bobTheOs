@@ -2,14 +2,23 @@
 
 import json
 
-from packages.google_ads.web import SCHEMA as GOOGLE_SCHEMA
+from kernel.identity import sign_in
+from pathlib import Path
+
+from kernel.catalog.manifest import load_manifest_text
+
+PACKAGE = "google-ads"
+MANIFEST = Path(__file__).resolve().parents[1] / "packages" / "google_ads" / "package.yaml"
+
+
+def manifest():
+    return load_manifest_text(MANIFEST.read_text())
+
+
+def sign_in_spec():
+    return manifest().sign_in
 
 STAMP = "2026-10-11T00:00:00+00:00"
-
-
-def google_schema(store):
-    store.db.executescript(GOOGLE_SCHEMA)
-    store.db.commit()
 
 
 def add_google_account(store, client_id, resource_id, customer_id, name, *, active=1, settings=None, goals=None):
@@ -29,16 +38,21 @@ def grant(store, user_id, resource_id, permission="read"):
               (user_id, resource_id, permission, "test", STAMP))
 
 
-def connect_google(store, user_id, client_id, refresh_ref="secret:refresh", status="connected", connection_id=None):
-    google_schema(store)
-    store.run("""INSERT INTO google_ads_connections (id,user_id,client_instance_id,google_subject,google_email,
-                 refresh_token_ref,scopes,status,last_verified_at,last_error,created_at,updated_at)
-                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-              (connection_id or f"conn-{user_id}-{client_id}", user_id, client_id, None, None, refresh_ref,
-               "https://www.googleapis.com/auth/adwords", status, None, None, STAMP, STAMP))
+def connect_google(store, user_id, client_id, refresh_ref="secret:refresh", status=sign_in.SIGNED_IN):
+    """This user signed in to Google Ads for this client, with the refresh token kept at `refresh_ref`."""
+    store.run("""INSERT INTO user_sign_ins (user_id,client_instance_id,plugin,token_ref,scopes,status,created_at,updated_at)
+                 VALUES (?,?,?,?,?,?,?,?)""",
+              (user_id, client_id, PACKAGE, refresh_ref, "https://www.googleapis.com/auth/adwords", status, STAMP, STAMP))
 
 
 def configure_google_app(store, vault, *, developer_token="dev-token", client_id="client-id", client_secret="client-secret"):
-    from packages.google_ads.web import save_app_settings
+    return sign_in.save_app(store, vault, PACKAGE, sign_in_spec(), {
+        "developer_token": developer_token, "client_id": client_id, "client_secret": client_secret})
 
-    return save_app_settings(store, vault, developer_token=developer_token, client_id=client_id, client_secret=client_secret)
+
+def manager_account(store, client_id):
+    """The client's MCC as Google Ads' runs use it: its client setting, digits only (apply/main.py)."""
+    from server.package_chat import client_settings
+    saved = client_settings(store, client_id, manifest())
+    return {"mcc_id": "".join(ch for ch in str(saved.get("mcc_id") or "") if ch.isdigit()),
+            "mcc_name": str(saved.get("mcc_name") or "")}

@@ -29,11 +29,13 @@ def database(root: Path, account: str):
         connection.close()
 
 
-def _prediction(prediction: dict) -> None:
+def _prediction(prediction: dict, metrics: tuple[str, ...] | None) -> None:
+    """`metrics`: what the resource's plugin measures (package.yaml `metrics`); None: any metric it names."""
     if prediction.get("direction") not in {"higher", "lower", "range"}:
         raise ValueError("prediction needs higher, lower or range")
-    if prediction.get("metric") not in {"cost", "installs", "in_app_conversions", "cpi", "cpa", "ctr_percent", "cpc"}:
-        raise ValueError("unsupported prediction metric")
+    metric = prediction.get("metric")
+    if not isinstance(metric, str) or not metric or (metrics is not None and metric not in metrics):
+        raise ValueError("unsupported prediction metric" + (f": use one of {', '.join(metrics)}" if metrics else ""))
     days = prediction.get("days")
     if not isinstance(days, int) or not 1 <= days <= 90:
         raise ValueError("prediction observation days must be between 1 and 90")
@@ -44,19 +46,21 @@ def _prediction(prediction: dict) -> None:
         raise ValueError("prediction range is reversed")
 
 
-def record(root: Path, account: str, payload: dict) -> dict:
+def record(root: Path, account: str, payload: dict, data_dir: Path | None = None,
+           metrics: tuple[str, ...] | None = None) -> dict:
+    """`data_dir`: the resource's own data folder, where evidence may also come from. `metrics`: what its plugin
+    measures, the only metrics a prediction may name."""
     if str(payload.get("account", account)).replace("-", "") != account:
         raise ValueError("decision is outside the selected account")
     for field in ("situation", "recommendation", "prediction", "evidence"):
         if not payload.get(field):
             raise ValueError(f"decision requires {field}")
-    _prediction(payload["prediction"])
+    _prediction(payload["prediction"], metrics)
     if not isinstance(payload["evidence"], list):
         raise ValueError("evidence must be a list")
-    sources = [preserve(root, account, item["source"], item["operation"])
+    sources = [preserve(root, account, item["source"], item["operation"], data_dir)
                for item in payload["evidence"]]
-    entities = payload.get("entities") or [str(value) for key, value in payload["prediction"].get("entity", {}).items()
-                                           if key in {"campaign_id", "ad_group_id", "asset_id"}]
+    entities = payload.get("entities") or [str(value) for value in payload["prediction"].get("entity", {}).values()]
     instructions = hashlib.sha256()
     repo = Path(__file__).resolve().parents[3]
     skill_roots = [repo/'skills', *sorted((repo/'packages').glob('*/skills'))]

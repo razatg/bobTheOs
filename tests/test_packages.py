@@ -79,8 +79,23 @@ def make_zip(path: Path, files: dict[str, str], links: tuple[str, ...] = ()) -> 
     return path
 
 
-def sales_files(prefix: str = "sales/") -> dict[str, str]:
+SALES_MANIFEST = """name: sales
+version: 1
+contract: ver_1.1
+owner: ops
+use_when: Answer monthly sales questions by region.
+inputs:
+- name: raw
+  description: sales.csv (uploaded with the package)
+commands:
+  summarise: python tools/summarise.py --raw {inputs.raw} --out {data}/processed
+"""
+
+
+def sales_files(prefix: str = "sales/", manifest: bool = True) -> dict[str, str]:
+    """A plugin that works on someone's machine; with its package.yaml unless `manifest` is False."""
     return {
+        **({f"{prefix}package.yaml": SALES_MANIFEST} if manifest else {}),
         f"{prefix}AGENTS.md": "# Sales guide\nUse tools/summarise.py.\n",
         f"{prefix}README.md": README,
         f"{prefix}.agents/skills/sales-review/SKILL.md": SKILL,
@@ -137,7 +152,7 @@ class UploadTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_keeps_contract_files_offers_raw_data_and_ignores_the_rest(self):
-        result = clean_archive(make_zip(self.root / "s.zip", sales_files()), self.root / "pkg", self.root / "in")
+        result = clean_archive(make_zip(self.root / "s.zip", sales_files(manifest=False)), self.root / "pkg", self.root / "in")
         # The folder as it works on its author's machine, skills where coding agents keep them.
         self.assertEqual(result.kept, (".agents/skills/sales-review/SKILL.md", ".env.example", "AGENTS.md", "README.md",
                                        "sales/report.py", "tools/save_notes.py", "tools/summarise.py"))
@@ -181,7 +196,7 @@ class DraftAndCheckTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
         self.pkg = root / "pkg"
-        self.result = clean_archive(make_zip(root / "s.zip", sales_files()), self.pkg, root / "in")
+        self.result = clean_archive(make_zip(root / "s.zip", sales_files(manifest=False)), self.pkg, root / "in")
         self.draft = draft_package(self.pkg, list(self.result.offered_inputs), "Sales Data", "ana")
 
     def tearDown(self):
@@ -205,12 +220,32 @@ class DraftAndCheckTests(unittest.TestCase):
         findings = check_package(self.pkg, parse_manifest(self.draft.manifest), uploaded=True)
         self.assertFalse(has_errors(findings))
 
-    def test_uploaded_packages_cannot_write_or_bring_connections(self):
-        manifest = parse_manifest({**self.draft.manifest, "writes": "bids", "connection": "google-ads-oauth"})
-        messages = " ".join(f.message for f in check_package(self.pkg, manifest, uploaded=True))
-        self.assertIn("can only read data", messages)
-        self.assertIn("cannot declare a connection", messages)
-        self.assertFalse(has_errors(check_package(self.pkg, manifest, uploaded=False)))
+    def test_a_plugin_that_changes_things_does_so_only_through_apply_commands(self):
+        writes = {**self.draft.manifest, "writes": "bids", "proposals": ["bids"]}
+        messages = " ".join(f.message for f in check_package(self.pkg, parse_manifest(writes), uploaded=True))
+        self.assertIn("has no *-apply command", messages)                 # says it changes things, but how?
+        applies = {**writes, "commands": {**writes["commands"], "bids-apply": writes["commands"]["summarise"]}}
+        findings = check_package(self.pkg, parse_manifest(applies), uploaded=True)
+        self.assertFalse(has_errors(findings), findings)                  # the Admin's approval is enough ...
+        self.assertIn("only people with READ & WRITE", " ".join(f.message for f in findings))   # ... and is told
+        hidden = {**self.draft.manifest, "commands": applies["commands"]}  # an apply command it does not declare
+        self.assertIn("does not say what it changes", " ".join(
+            f.message for f in check_package(self.pkg, parse_manifest(hidden), uploaded=True)))
+        connection = parse_manifest({**self.draft.manifest, "connection": "google-ads-oauth"})
+        self.assertIn("cannot declare a connection", " ".join(
+            f.message for f in check_package(self.pkg, connection, uploaded=True)))
+
+    def test_apply_commands_run_only_through_make_live(self):
+        from kernel.runtime.make_live import makes_changes
+
+        commands = {"brief": "python run.py brief", "bids-apply": "python -m apply bids", "x-apply": "python tools/push.py"}
+        for command, args in (("bids-apply", []), ("python", ["-m", "apply", "bids"]), ("python", ["-m", "apply.main"]),
+                              ("python", ["apply/__main__.py"]), ("python3", ["tools/push.py", "--now"])):
+            with self.subTest(command=command, args=args):
+                self.assertTrue(makes_changes(commands, command, args))
+        for command, args in (("brief", []), ("python", ["run.py", "brief"]), ("python", ["-m", "applyx"])):
+            with self.subTest(command=command, args=args):
+                self.assertFalse(makes_changes(commands, command, args))
 
     def test_command_rules(self):
         for template in ("python tools/summarise.py; rm -rf /", "bash tools/summarise.py", "python ../outside.py",
@@ -251,6 +286,67 @@ class ManifestTests(unittest.TestCase):
                          "{inputs.nope}", "python must be a list"):
             self.assertIn(expected, problems)
 
+    def test_the_kernel_runs_only_contracts_it_speaks(self):
+        base = {"name": "ok", "use_when": "x"}
+        self.assertEqual(parse_manifest(base).contract, "ver_1.0")            # no field: written for ver_1.0
+        self.assertEqual(parse_manifest({**base, "contract": "ver_1.0"}).to_dict()["contract"], "ver_1.0")
+        for contract, expected in (("ver_2.0", "needs contract ver_2.0; this Bob speaks ver_1.1"),
+                                   ("ver_1.9", "needs contract ver_1.9"), ("1.0", "must look like ver_1.0")):
+            with self.subTest(contract=contract), self.assertRaises(ManifestError) as caught:
+                parse_manifest({**base, "contract": contract})
+            self.assertIn(expected, str(caught.exception))
+        for path in sorted(Path("packages").glob("*/package.yaml")):          # every plugin says which it needs
+            self.assertRegex(path.read_text(), r"\ncontract: ver_1\.[01]\n", path)
+
+    def test_ver_1_1_plugins_pin_libraries_in_pyproject_and_describe_commands(self):
+        from kernel.catalog.manifest import python_requirements
+
+        raw = {"name": "ok", "use_when": "x", "contract": "ver_1.1", "python": "pyproject.toml", "commands": {
+            "brief": "python run.py brief",
+            "compare": {"run": "python run.py compare", "about": "Compare two periods",
+                        "args": {"period": {"type": "text", "about": "e.g. last-week", "default": "last-week"},
+                                 "by": {"type": "choice", "choices": ["campaign", "creative"], "about": "rows"}}}}}
+        manifest = parse_manifest(raw)
+        self.assertEqual(manifest.commands, {"brief": "python run.py brief", "compare": "python run.py compare"})
+        self.assertEqual(manifest.command_info["compare"]["args"]["by"]["choices"], ["campaign", "creative"])
+        self.assertEqual(parse_manifest(manifest.to_dict()).to_dict(), manifest.to_dict())   # round-trips
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "pyproject.toml").write_text('[project]\nname = "ok"\ndependencies = ["requests==2.32.3"]\n')
+            self.assertEqual(python_requirements(manifest, Path(tmp)), ("requests==2.32.3",))
+            with self.assertRaises(ManifestError):
+                python_requirements(manifest, Path(tmp, "missing"))
+        for broken, expected in (
+                ({**raw, "contract": "ver_1.0"}, "need contract: ver_1.1"),
+                ({**raw, "commands": {"c": {"run": "x", "args": {"n": {"type": "number", "about": "n", "default": "a"}}}}},
+                 "the default must be a number"),
+                ({**raw, "commands": {"c": {"run": "x", "args": {"n": {"type": "choice", "about": "n"}}}}},
+                 "a choice lists its choices"),
+                ({**raw, "commands": {"c": {"run": "x", "args": {"n": {"type": "text"}}}}}, "needs about"),
+                ({**raw, "commands": {"c": {"about": "no run"}}}, "has nothing to run")):
+            with self.subTest(expected=expected), self.assertRaises(ManifestError) as caught:
+                parse_manifest(broken)
+            self.assertIn(expected, str(caught.exception))
+
+    def test_any_plugin_declares_client_settings_limits_and_its_resource_id(self):
+        from kernel.catalog.settings import SettingsError, check_values
+        manifest = parse_manifest({"name": "ok", "use_when": "x",
+                                   "resource_id": {"label": "Account id", "pattern": "act_[0-9]+"},
+                                   "client_settings": {"region": {"label": "Region", "type": "text", "pattern": "[a-z]{2}"}},
+                                   "resource_settings": {"days": {"label": "Days", "type": "number", "min": 1, "max": 30}}})
+        self.assertEqual(manifest.resource_id, {"label": "Account id", "pattern": "act_[0-9]+"})
+        self.assertEqual(check_values(manifest.client_settings, {"region": "in"}), {"region": "in"})
+        for specs, values in ((manifest.client_settings, {"region": "India"}), (manifest.resource_settings, {"days": 31}),
+                              (manifest.resource_settings, {"days": 0})):
+            with self.subTest(values=values), self.assertRaises(SettingsError):
+                check_values(specs, values)
+        for bad, expected in (({"resource_id": {"label": "x"}}, "resource_id needs a label and a pattern"),
+                              ({"client_settings": {"a": {"label": "A", "type": "text", "min": 1}}}, "min must be a number"),
+                              ({"client_settings": {"a": {"label": "A"}}, "resource_settings": {"a": {"label": "A"}}},
+                               "either per resource or per client")):
+            with self.subTest(bad=bad), self.assertRaises(ManifestError) as caught:
+                parse_manifest({"name": "ok", "use_when": "x", **bad})
+            self.assertIn(expected, str(caught.exception))
+
     def test_rejects_non_mapping_yaml_and_bad_yaml(self):
         for text in ("- a\n- b\n", "name: [unclosed"):
             with self.subTest(text=text), self.assertRaises(ManifestError):
@@ -275,10 +371,18 @@ class LifecycleTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_a_folder_without_package_yaml_is_not_a_plugin_and_is_refused(self):
+        from kernel.catalog.upload import UploadError
+
+        bare = make_zip(self.root / "bare.zip", sales_files(manifest=False))
+        with self.assertRaisesRegex(UploadError, "not a Bob plugin: it has no package.yaml"):
+            self.registry.upload(bare, "sales", "admin", "admin")
+        self.assertEqual(list((self.root / "packages").glob("*/package")), [])   # nothing kept
+
     def test_upload_test_publish(self):
         record = self.registry.upload(self.archive, "sales", "admin", "admin")
         self.assertEqual((record.status, record.version), ("draft", 1))
-        self.assertIn("Bob drafted it", record.notes[0])
+        self.assertIn("package.yaml came with the upload", record.notes[0])
         tested = self.registry.test(record.id)
         self.assertEqual(tested.status, "tested", tested.test)
         self.assertIn("total=12 top=2 leaked=[]", tested.test["results"][0]["output"])
@@ -528,9 +632,9 @@ class WorkspaceTests(unittest.TestCase):
             skill(ads / "skills", "ads-onboarding", "Local setup.")
             (ads / "AGENTS.md").write_text("# Ads rules\n\nUse ./bob brief.\n")
             packages = [
-                ScopePackage("ads", "Ad spend and installs.", ads, True,
+                ScopePackage("ads", "Ad spend and installs.", ads,
                              (ScopeResource("Demand", "1112223333", "read_write", True),), frozenset({"ads-onboarding"})),
-                ScopePackage("sales", "Sales by region.", root / "pkg", False,
+                ScopePackage("sales", "Sales by region.", root / "pkg",
                              (ScopeResource("Sales North", "sales-north", "read"),
                               ScopeResource("Sales South", "sales-south", "read"))),
             ]
@@ -542,21 +646,21 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertNotIn("ads-onboarding", index)
             agents = (workspace / "AGENTS.md").read_text()
             self.assertIn("You are Bob, a marketing analyst", agents)
-            self.assertIn("### Plugin `ads` (commands: `./bob <command>`)", agents)
-            self.assertIn("### Plugin `sales` (commands: the `bob_plugin_run` tool, plugin `sales`)", agents)
+            self.assertIn("### Plugin `ads` (commands: the `bob_plugin_run` tool, plugin `ads`, or `./bob <command>`)", agents)
+            self.assertIn("### Plugin `sales` (commands: the `bob_plugin_run` tool, plugin `sales`, or `./bob <command>`)", agents)
             self.assertIn("Demand: wiki folder `wiki/1112223333/`, permission read_write — **focus of this chat**", agents)
             self.assertIn('--resource "<name>"', agents)
             self.assertIn("## Rules of plugin `ads`", agents)
             self.assertIn("### Sales guide", agents)
             self.assertTrue(os.access(workspace / "bob", os.X_OK))
 
-    def test_engineered_leftovers_go_when_no_engineered_package_is_in_scope(self):
+    def test_old_google_leftovers_are_removed_from_every_workspace(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             clean_archive(make_zip(root / "s.zip", sales_files()), root / "pkg", root / "in")
             for leftover in ("data", ".bob", "garf"):
                 (root / "conv" / "workspace" / leftover).mkdir(parents=True)
-            sales = ScopePackage("sales", "Sales.", root / "pkg", False, (ScopeResource("N", "n", "read"),))
+            sales = ScopePackage("sales", "Sales.", root / "pkg", (ScopeResource("N", "n", "read"),))
             workspace = self.build(root, [sales])
             for leftover in ("data", ".bob", "garf"):
                 self.assertFalse((workspace / leftover).exists())
@@ -814,7 +918,7 @@ class GatewayPackageTests(unittest.TestCase):
         from server import app as server_app
         from server.package_chat import _add_personal
         from kernel.runtime.workspace import ScopePackage
-        live = ScopePackage("funnel", "Funnel report questions.", Path("live"), False, ())
+        live = ScopePackage("funnel", "Funnel report questions.", Path("live"), ())
         packages, uploaded = [live], {}
         _add_personal(self.app.state.store, users["ana@example.com"], client_id, server_app.STATE_ROOT,
                       packages, uploaded)
@@ -929,7 +1033,7 @@ class GatewayPackageTests(unittest.TestCase):
             time.sleep(0.01)
         call = self.app.state.runner.calls[-1]
         agents = (Path(call["workspace"]) / "AGENTS.md").read_text()
-        self.assertIn("### Plugin `creative-studio` (commands: the `bob_plugin_run` tool, plugin `creative-studio`)", agents)
+        self.assertIn("### Plugin `creative-studio` (commands: the `bob_plugin_run` tool, plugin `creative-studio`, or `./bob <command>`)", agents)
         self.assertIn("It takes `image-set` files", agents)
         self.assertIn("It needs no resources: everyone in this client can use it.", agents)
         self.assertTrue((Path(call["workspace"]) / ".agents" / "skills" / "creative-studio" / "SKILL.md").exists())
@@ -981,8 +1085,10 @@ class GatewayPackageTests(unittest.TestCase):
                 break
             time.sleep(0.01)
         self.assertEqual(seen["keys"]["meta-ads"], {"META_ACCESS_TOKEN": "meta-tok-9"})
-        self.assertEqual(seen["packages"]["meta-ads"]["resource_info"]["Meta Demand"],
-                         {"external_id": "777000111", "settings": {"attribution_window": "1d_click"}})
+        info = dict(seen["packages"]["meta-ads"]["resource_info"]["Meta Demand"])
+        self.assertTrue(info.pop("id"))
+        self.assertEqual(info,
+                         {"external_id": "777000111", "wiki_folder": "777000111", "settings": {"attribution_window": "1d_click"}})
         self.assertIn("the `bob_plugin_run` tool, plugin `meta-ads`", seen["agents"])
         self.assertNotIn("meta-tok-9", seen["agents"])
 
@@ -1089,7 +1195,7 @@ class GatewayPackageTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(job["status"], "completed", job)
         call = self.app.state.runner.calls[-1]
-        self.assertIn("- sales [bob_plugin_run tool, plugin sales]", call["prompt"])
+        self.assertIn("- sales [bob_plugin_run tool, plugin sales, or ./bob <command> on stored data]", call["prompt"])
         self.assertIn("Sales North (read, focus)", call["prompt"])
         self.assertNotIn("google-ads", call["prompt"])
         environment = call["environment"]
@@ -1157,24 +1263,23 @@ class GatewayPackageTests(unittest.TestCase):
         call = chat("ana", "Conversions are down this month, why?", "demand")
         workspace = Path(call["workspace"])
         agents = (workspace / "AGENTS.md").read_text()
-        self.assertIn("### Plugin `google-ads` (commands: `./bob <command>`)", agents)
-        self.assertIn("### Plugin `sales` (commands: the `bob_plugin_run` tool, plugin `sales`)", agents)
+        self.assertIn("### Plugin `google-ads` (commands: the `bob_plugin_run` tool, plugin `google-ads`, or `./bob <command>`)", agents)
+        self.assertIn("### Plugin `sales` (commands: the `bob_plugin_run` tool, plugin `sales`, or `./bob <command>`)", agents)
         self.assertIn("## Rules of plugin `google-ads`", agents)
         skills = (workspace / ".agents" / "skills" / "INDEX.md").read_text()
         self.assertIn("sales-review", skills)
         self.assertIn("bob-performance-analysis", skills)
         self.assertNotIn("bob-accounts", skills)
         self.assertIn("Plugins and resources in this conversation", call["prompt"])
-        self.assertIn("AUTHORITATIVE CURRENT ACCOUNT: Demand", call["prompt"])
+        self.assertIn("Focus of this chat: Demand (permission read_write)", call["prompt"])
         environment = call["environment"]
-        self.assertEqual(environment["BOB_SELECTED_CUSTOMER_ID"], "1112223333")
         self.assertEqual(environment["BOB_ACCOUNT_PERMISSION"], "read_write")
         self.assertEqual(set(environment["BOB_SCOPE_PACKAGES"].split(",")), {"google-ads", "sales"})
         self.assertIn("sales", json.loads(Path(environment["BOB_PACKAGES_FILE"]).read_text()))
-        self.assertEqual(json.loads(environment["BOB_ENGINEERED_SOURCES"]), {"google-ads": "demand"})
+        self.assertEqual(json.loads(environment["BOB_TURN_SOURCES"])["google-ads"], "demand")
         view = Path(environment["BOB_STATE_ROOT"]) / "wiki"
-        # Only the Google Ads account in scope (and Bob's own corners) is writable; the rest is a read-only copy.
-        self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["1112223333", "_self-improve", "action-items"])
+        # The wiki is a read-only copy for every plugin (Bob's own corners aside); pages are saved through Bob.
+        self.assertEqual(sorted(p.name for p in view.iterdir() if p.is_symlink()), ["_self-improve", "action-items"])
         self.assertTrue((view / "cross" / "both.md").exists())   # the old shared/ folder is now cross/
         self.assertTrue((view / "1112223333" / "About.md").exists())
         self.assertFalse(os.access(view / "cross" / "both.md", os.W_OK))

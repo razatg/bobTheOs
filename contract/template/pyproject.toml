@@ -1,0 +1,9 @@
+[project]
+name = "example-report"
+version = "1"
+requires-python = ">=3.12"
+# Every library the plugin needs, pinned to the version you tested with (name==version). This one needs none.
+dependencies = []
+
+[tool.uv]
+package = false

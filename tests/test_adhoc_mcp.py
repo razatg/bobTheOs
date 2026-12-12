@@ -21,7 +21,39 @@ from packages.google_ads.tools.performance.adhoc import (
 from packages.google_ads.tools.performance.adhoc_data import _fetch_failure_detail, prepare_dataset, publish_result
 from packages.google_ads.tools.performance.aggregate import _agg_network_period
 from packages.google_ads.tools.performance.exploration import materialize_sources, verify_exploration
-from lib.bob.mcp.server import PREPARED, RESULTS, bob_analyze, bob_materialize_exploration, bob_prepare_data, bob_publish_result, bob_verify_exploration
+from dataclasses import asdict
+
+from packages.google_ads.tools.performance import analysis as plugin_steps
+from kernel.runtime import analysis as kernel_analysis
+from kernel.runtime.analysis import AnalysisToolError
+from lib.bob.mcp.server import bob_publish_result
+
+
+def step(name, request, **args):
+    """One step of Google's `analysis` command, as its run answers it."""
+    try:
+        return plugin_steps.STEPS[name](request, argparse.Namespace(**args))
+    except AnalysisError as exc:
+        return {"ok": False, "error": {"code": "ANALYSIS_FAILED", "message": str(exc)}}
+
+
+class PluginState:
+    """The account's data folder a run of Google's analysis command keeps its handles in."""
+
+    def __enter__(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.patch = patch.object(plugin_steps, "STATE_ROOT", Path(self.directory.name))
+        self.patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.patch.stop()
+        self.directory.cleanup()
+
+    def prepare(self, source):
+        handle = "dataset-" + "0" * 32
+        plugin_steps._save(handle, {"prepared": asdict(source)})
+        return handle
 
 
 def prepared(rows, dataset="adgroup_network_period"):
@@ -147,17 +179,17 @@ class AdhocAnalysisTests(unittest.TestCase):
                              "selected", "result")
 
     def test_mcp_preview_is_bounded_and_unknown_result_is_rejected(self):
-        PREPARED.clear(); RESULTS.clear()
-        source = prepared([self.rows[0]] * 60)
-        PREPARED[source.handle] = source
-        response = bob_analyze("Bounded preview", {"source": source.handle}, [], "source")
-        self.assertEqual(response["row_count"], 60)
-        self.assertEqual(len(response["preview"]), 50)
-        self.assertTrue(response["preview_truncated"])
-        with self.assertRaisesRegex(AnalysisError, "explicit user confirmation"):
-            bob_publish_result(response["result_handle"], "Result", "csv", False)
-        with self.assertRaisesRegex(AnalysisError, "unknown or expired"):
-            bob_publish_result("not-a-result", "Result", "csv", True)
+        with PluginState() as state:
+            handle = state.prepare(prepared([self.rows[0]] * 60))
+            response = step("analyze", {"analysis_name": "Bounded preview", "sources": {"source": handle},
+                                        "operations": [], "final_table": "source"})
+            self.assertEqual(response["row_count"], 60)
+            self.assertEqual(len(response["preview"]), 50)
+            self.assertTrue(response["preview_truncated"])
+            with self.assertRaisesRegex(AnalysisToolError, "explicit user confirmation"):
+                bob_publish_result(response["result_handle"], "Result", "csv", False, "google-ads")
+            self.assertIn("unknown or expired", step("publish", {"result_handle": "not-a-result", "title": "Result",
+                                                                 "output_format": "csv"})["error"]["message"])
 
     def test_wings_it_materializes_and_verifies_sandbox_result(self):
         source = prepared(self.rows)
@@ -174,11 +206,37 @@ class AdhocAnalysisTests(unittest.TestCase):
         self.assertEqual(sanity["status"], "passed")
         self.assertEqual(outcome.rows[0]["cpm"], 12.5)
 
+    def test_bob_writes_the_plugins_tables_into_the_exploration_folder_and_hands_it_the_files_to_verify(self):
+        with PluginState() as state, tempfile.TemporaryDirectory() as directory:
+            handle = state.prepare(prepared(self.rows))
+            tables = step("materialize", {"sources": {"campaigns": handle}})
+            root = Path(directory) / ".wings-it"
+            with patch.object(kernel_analysis, "run_step", return_value=tables), \
+                 patch.object(kernel_analysis, "pick_plugin", return_value=("google-ads", "analysis")), \
+                 patch.object(kernel_analysis, "_resource_data", return_value=str(plugin_steps.STATE_ROOT)):
+                written = kernel_analysis.materialize({"campaigns": handle}, environment={"BOB_EXPLORATION_DIR": str(root)})
+            self.assertEqual(written, {"inputs": {"campaigns": ".wings-it/inputs/campaigns.json"}, "rows": {"campaigns": 2}})
+            (root / "analysis.py").write_text("# Codex sandboxed analysis\n")
+            (root / "result.json").write_text('[{"customer_id":"123","cost":50,"impressions":4000,"cpm":12.5}]')
+            request = {"analysis_name": "Custom CPM", "sources": {"campaigns": handle}, "code_file": "analysis.py",
+                       "result_file": "result.json", "method_summary": "Custom CPM check"}
+            with patch.object(kernel_analysis, "run_step", side_effect=lambda *a, **k: k["extra"]) as run:
+                handed = kernel_analysis.verify(request, environment={"BOB_EXPLORATION_DIR": str(root)})
+            self.assertEqual(handed, ["--code", str((root / "analysis.py").resolve()),
+                                      "--result", str((root / "result.json").resolve())])
+            verified = step("verify", request, code=handed[1], result=handed[3])
+            self.assertEqual(verified["sanity"]["status"], "passed")
+            self.assertEqual(verified["preview"][0]["cpm"], 12.5)
+            with self.assertRaisesRegex(AnalysisToolError, "direct files"):
+                kernel_analysis.verify(dict(request, code_file="../x.py"), environment={"BOB_EXPLORATION_DIR": str(root)})
+
     def test_mcp_returns_typed_analysis_and_exploration_errors(self):
-        response = bob_analyze("Bad", {"source": "missing"}, [], "source")
-        self.assertEqual(response["error"]["code"], "ANALYSIS_VALIDATION_FAILED")
-        with patch("lib.bob.mcp.server.verify_exploration", side_effect=AnalysisError("unsafe method")):
-            response = bob_verify_exploration("Custom", {}, "analysis.py", "result.json", "Custom method")
+        with PluginState():
+            response = step("analyze", {"analysis_name": "Bad", "sources": {"source": "missing"}, "operations": [],
+                                        "final_table": "source"})
+            self.assertEqual(response["error"]["code"], "ANALYSIS_VALIDATION_FAILED")
+            with patch.object(plugin_steps, "verify_result", side_effect=AnalysisError("unsafe method")):
+                response = step("verify", {"analysis_name": "Custom", "sources": {}}, code=__file__, result=__file__)
         self.assertEqual(response["error"]["code"], "EXPLORATION_VALIDATION_FAILED")
 
 
@@ -204,12 +262,14 @@ class AdhocDataTests(unittest.TestCase):
         ])
 
     def test_mcp_rejects_obsolete_adgroup_dataset_without_preparing_it(self):
-        result = bob_prepare_data("adgroup_network_period", "2026-09-01", "2026-09-07", "reason", "question")
+        result = step("prepare", {"dataset": "adgroup_network_period", "from_date": "2026-09-01",
+                                  "to_date": "2026-09-07", "reason": "reason", "question": "question"})
         self.assertEqual(result["error"]["code"], "DATASET_UNAVAILABLE")
 
     def test_mcp_returns_preparation_error_as_typed_content(self):
-        with patch("lib.bob.mcp.server.prepare_dataset", side_effect=AnalysisError("Google Ads rejected field x")):
-            result = bob_prepare_data("campaign_network_period", "2026-09-01", "2026-09-07", "reason", "question")
+        with patch.object(plugin_steps, "prepare_dataset", side_effect=AnalysisError("Google Ads rejected field x")):
+            result = step("prepare", {"dataset": "campaign_network_period", "from_date": "2026-09-01",
+                                      "to_date": "2026-09-07", "reason": "reason", "question": "question"})
         self.assertEqual(result, {"ok": False, "error": {
             "code": "DATA_PREPARATION_FAILED", "message": "Google Ads rejected field x",
         }})

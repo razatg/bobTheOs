@@ -9,8 +9,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *  # noqa: F403
-from lib.bob.platform.presentation import *  # noqa: F403
+from ..platform.core import *  # noqa: F403
+from ..platform.presentation import *  # noqa: F403
 
 
 def ensure_processed_file_for_period(

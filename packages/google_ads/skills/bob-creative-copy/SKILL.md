@@ -30,7 +30,7 @@ Use `./bob creative-copy-propose --plan <baseline> --changes-json '<selected sug
 - Follow the universal contract in `AGENTS.md`. Use registered commands and operations for ordinary analysis; source edits require separate development authorization. Inspect structured failures and supported alternatives before using the failsafe.
 - **Never call `bob_make_live` without the user's explicit approval** of the exact changes shown. Bob also refuses it for users with `READ` access.
 - Never generate copy suggestions yourself inline. The subagent in Step 2 does this — always.
-- All creative-copy artefacts are account-scoped. First identify the account's customer ID with `./bob list-accounts` (the `[DEFAULT]` row), remove dashes, and use `wiki/<customer_id>/action-items/` for every plan, batch, suggestion, and final artefact path. Never use the flat `wiki/action-items/` directory.
+- All creative-copy artefacts are account-scoped. First identify the account's customer ID with `./bob resources google-ads` (the `[DEFAULT]` row), remove dashes, and use `wiki/<customer_id>/action-items/` for every plan, batch, suggestion, and final artefact path. Never use the flat `wiki/action-items/` directory.
 
 ## Step 1 — Generate the candidate list
 

@@ -12,10 +12,10 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from lib.bob.platform.core import *
-from lib.bob.platform.data import *
-from packages.google_ads.tools.google_ads import *
-from lib.bob.platform.presentation import *
+from ..platform.core import *
+from ..platform.data import *
+from ..google_ads import *
+from ..platform.presentation import *
 from .analyze import *
 
 def _select_static_rows(rows: list[dict[str, Any]], args: argparse.Namespace, min_imp: float) -> list[dict[str, Any]]:
@@ -158,10 +158,6 @@ def suggest_static_variants(args: argparse.Namespace) -> None:
 def _write_image_set(run_dir: Path, manifest_path: Path, manifest: dict[str, Any]) -> Path:
     """The selected images in Bob's image-set format, for any plugin that makes creatives. Placements
     stay in this plugin's own manifest, named by `source.ref`; publishing reads them back from there."""
-    try:
-        sources = json.loads(os.environ.get("BOB_ENGINEERED_SOURCES") or "{}")
-    except ValueError:
-        sources = {}
     images = []
     for asset in manifest["assets"]:
         local = Path(str(asset.get("local_path") or ""))
@@ -178,7 +174,7 @@ def _write_image_set(run_dir: Path, manifest_path: Path, manifest: dict[str, Any
                     f"{manifest['period']['start']} to {manifest['period']['end']}",
            "notes": "; ".join(f"{key.replace('_', ' ')}: {value}" for key, value in contract.items()
                               if key not in {"upload_scope", "source_visual_step"}),
-           "source": {"plugin": "google-ads", "resource": str(sources.get("google-ads") or ""), "ref": str(manifest_path)},
+           "source": {"plugin": "google-ads", "resource": os.environ.get("BOB_RESOURCE_KEY", ""), "ref": str(manifest_path)},
            "images": images}
     path = run_dir / "image-set.json"
     path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
@@ -255,9 +251,9 @@ def creative_plan(creative_path: Path) -> Path:
 def static_variants_propose(args: argparse.Namespace) -> None:
     """Build the proposal for a creative's ready images, check it offline and print the changes and their
     approval hash. Bob's bob_make_live tool makes it live once the user approves those exact changes."""
-    from kernel.runtime.make_live import plan_hash
-    from packages.google_ads.apply.main import ApplyError
-    from packages.google_ads.apply.static_variants import prepare, read_local
+    from ..platform.plans import plan_hash
+    from ...apply.main import ApplyError
+    from ...apply.static_variants import prepare, read_local
 
     import yaml as _yaml
     plan_path = creative_plan(Path(args.creative).expanduser())

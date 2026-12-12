@@ -8,19 +8,14 @@ import functools
 import re
 import uuid
 
+import os
+from pathlib import Path
+
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from packages.google_ads.tools.performance.adhoc import (
-    MAX_PREVIEW_ROWS,
-    AnalysisError,
-    AnalysisResult,
-    PreparedDataset,
-    catalog,
-    run_analysis,
-)
-from packages.google_ads.tools.performance.adhoc_data import prepare_dataset, publish_result
-from packages.google_ads.tools.performance.exploration import materialize_sources, verify_exploration
+from kernel.runtime import analysis as plugin_analysis
+from kernel.runtime.analysis import AnalysisToolError
 from kernel.dates import resolve_period_dates
 from kernel.errors import CommandError
 from kernel.memory import store as memory
@@ -41,11 +36,11 @@ class BobToolServer(MCPServer):
             def answer(*call_args, **call_kwargs):
                 try:
                     return function(*call_args, **call_kwargs)
-                except (AnalysisError, CommandError) as exc:
+                except (AnalysisToolError, CommandError, ValueError) as exc:
                     # Bob's own messages are safe to show; the SDK hides any other exception's text.
                     raise ToolError(getattr(exc, "message", None) or str(exc)) from None
-                except SystemExit as exc:
-                    raise ToolError(f"the tool stopped (exit {exc.code})") from None
+                except SystemExit as exc:   # a plugin's own die() carries its message the same way
+                    raise ToolError(getattr(exc, "message", None) or f"the tool stopped (exit {exc.code})") from None
             register(answer)
             return function
 
@@ -56,32 +51,23 @@ server = BobToolServer(
     "bob",
     instructions=(
         "bob_resolve_dates and the scheduling tools are Bob's own. The data catalogue, prepare, analyze, "
-        "exploration, publish and decision tools work on Google Ads data for the Google Ads account in "
-        "scope; use them only for Google Ads questions, and use a plugin's own commands for its data. "
+        "exploration, publish and decision tools work on the data of a plugin in this conversation that has "
+        "analysis tools (always name it with plugin), for the resource in scope (name it with resource "
+        "when the plugin has several here). "
         "Save to the client wiki only with bob_memory_save, and only after the user agrees. "
         "Use the scheduling tools only for Bob JTBD jobs in the authenticated Chat. Never create an "
         "external Codex, ChatGPT, Page, Space, or operating-system automation."
     ),
 )
-PREPARED: dict[str, PreparedDataset] = {}
-RESULTS: dict[str, AnalysisResult] = {}
-METHODS: dict[str, dict] = {}
-OBSOLETE_ADHOC_DATASETS = {"adgroup_network_period"}
 
 
-def preparation_error(code: str, message: object) -> dict[str, object]:
-    """Return a bounded, path-safe preparation failure as normal MCP content."""
-    clean = re.sub(r"(?:/[^\s:]+)+", "[internal path]", str(message)).strip()
-    return {"ok": False, "error": {"code": code, "message": clean[:600]}}
+def _workspace() -> Path:
+    exploration = os.environ.get("BOB_EXPLORATION_DIR", "")
+    return Path(exploration).parent if exploration else Path.cwd()
 
 
-def _resolve_sources(sources: dict[str, str]) -> dict[str, PreparedDataset]:
-    resolved: dict[str, PreparedDataset] = {}
-    for alias, handle in sources.items():
-        if not alias.strip() or handle not in PREPARED:
-            raise AnalysisError("analysis references an unknown dataset handle")
-        resolved[alias] = PREPARED[handle]
-    return resolved
+def _step(step: str, request: dict, plugin: str, resource: str) -> dict[str, object]:
+    return plugin_analysis.run_step(step, request, plugin=plugin, resource=resource, workspace=_workspace())
 
 
 @server.tool(name="bob_resolve_dates", structured_output=True)
@@ -89,25 +75,25 @@ def bob_resolve_dates(period: str = "", from_date: str = "", to_date: str = "") 
     """Resolve a Bob date alias or validate one explicit inclusive date window."""
     if from_date or to_date:
         if not from_date or not to_date:
-            raise AnalysisError("both from_date and to_date are required for a custom period")
+            raise AnalysisToolError("both from_date and to_date are required for a custom period")
         try:
             start, end = dt.date.fromisoformat(from_date), dt.date.fromisoformat(to_date)
         except ValueError as exc:
-            raise AnalysisError("dates must use YYYY-MM-DD") from exc
+            raise AnalysisToolError("dates must use YYYY-MM-DD") from exc
         if start > end:
-            raise AnalysisError("from_date must not be after to_date")
+            raise AnalysisToolError("from_date must not be after to_date")
         windows = [(start, end)]
     elif period.strip():
         windows = resolve_period_dates(period)
     else:
-        raise AnalysisError("provide a period alias or an explicit date window")
+        raise AnalysisToolError("provide a period alias or an explicit date window")
     return {"windows": [{"from": start.isoformat(), "to": end.isoformat()} for start, end in windows]}
 
 
 @server.tool(name="bob_data_catalog", structured_output=True)
-def bob_data_catalog() -> dict[str, object]:
-    """List the registered Google Ads datasets, dimensions, metrics, operations, and limits."""
-    return catalog()
+def bob_data_catalog(plugin: str, resource: str = "") -> dict[str, object]:
+    """List a plugin's registered datasets, dimensions, metrics, operations, and limits."""
+    return _step("catalog", {}, plugin, resource)
 
 
 @server.tool(name="bob_prepare_data", structured_output=True)
@@ -117,20 +103,12 @@ def bob_prepare_data(
     to_date: str,
     reason: str,
     question: str,
+    plugin: str,
+    resource: str = "",
 ) -> dict[str, object]:
-    """Prepare one registered Google Ads dataset for the account in scope, fetching only when absent."""
-    if dataset in OBSOLETE_ADHOC_DATASETS:
-        return preparation_error(
-            "DATASET_UNAVAILABLE",
-            "This ad-group dataset is unavailable for ad-hoc analysis; use the registered primary-conversion dataset.",
-        )
-    handle = f"dataset-{uuid.uuid4().hex}"
-    try:
-        prepared, response = prepare_dataset(dataset, from_date, to_date, reason, question, handle)
-    except AnalysisError as exc:
-        return preparation_error("DATA_PREPARATION_FAILED", exc)
-    PREPARED[handle] = prepared
-    return response
+    """Prepare one registered dataset of a plugin for the resource in scope, fetching only when absent."""
+    return _step("prepare", {"dataset": dataset, "from_date": from_date, "to_date": to_date, "reason": reason,
+                             "question": question}, plugin, resource)
 
 
 @server.tool(name="bob_analyze", structured_output=True)
@@ -139,60 +117,28 @@ def bob_analyze(
     sources: dict[str, str],
     operations: list[dict[str, object]],
     final_table: str,
+    plugin: str,
+    resource: str = "",
 ) -> dict[str, object]:
-    """Run a validated operation graph over prepared Google Ads datasets for the account in scope."""
-    result_handle = f"result-{uuid.uuid4().hex}"
-    try:
-        result = run_analysis(analysis_name, _resolve_sources(sources), operations, final_table, result_handle)
-    except AnalysisError as exc:
-        return preparation_error("ANALYSIS_VALIDATION_FAILED", exc)
-    RESULTS[result_handle] = result
-    METHODS[result_handle] = {"sources": sources, "operations": operations, "final_table": final_table}
-    return {
-        "analysis_marker": {"type": "custom_analysis", "analysis_name": result.analysis_name},
-        "result_handle": result.handle,
-        "method_summary": result.method_summary,
-        "columns": list(result.columns),
-        "row_count": len(result.rows),
-        "preview": list(result.rows[:MAX_PREVIEW_ROWS]),
-        "preview_truncated": len(result.rows) > MAX_PREVIEW_ROWS,
-    }
+    """Run a validated operation graph over prepared datasets of the resource in scope."""
+    return _step("analyze", {"analysis_name": analysis_name, "sources": sources, "operations": operations,
+                             "final_table": final_table}, plugin, resource)
 
 
 @server.tool(name="bob_materialize_exploration", structured_output=True)
-def bob_materialize_exploration(sources: dict[str, str]) -> dict[str, object]:
-    """Materialize prepared Google Ads tables for a Codex-sandboxed Pandas exploration."""
-    try:
-        return materialize_sources(_resolve_sources(sources))
-    except AnalysisError as exc:
-        return preparation_error("EXPLORATION_MATERIALIZATION_FAILED", exc)
+def bob_materialize_exploration(sources: dict[str, str], plugin: str, resource: str = "") -> dict[str, object]:
+    """Materialize prepared tables for a Codex-sandboxed Pandas exploration."""
+    return plugin_analysis.materialize(sources, plugin=plugin, resource=resource)
 
 
 @server.tool(name="bob_verify_exploration", structured_output=True)
 def bob_verify_exploration(analysis_name: str, sources: dict[str, str], code_file: str,
-                           result_file: str, method_summary: str) -> dict[str, object]:
+                           result_file: str, method_summary: str, plugin: str,
+                           resource: str = "") -> dict[str, object]:
     """Verify the saved result of a confirmed Codex-sandboxed Pandas exploration."""
-    result_handle = f"result-{uuid.uuid4().hex}"
-    try:
-        result, sanity = verify_exploration(
-            analysis_name, _resolve_sources(sources), code_file, result_file, method_summary, result_handle,
-        )
-    except AnalysisError as exc:
-        return preparation_error("EXPLORATION_VALIDATION_FAILED", exc)
-    RESULTS[result_handle] = result
-    METHODS[result_handle] = {"sources": sources, "exploration_code": code_file,
-                              "result_file": result_file, "method_summary": method_summary}
-    return {
-        "analysis_marker": {"type": "custom_analysis", "analysis_name": result.analysis_name},
-        "result_handle": result_handle,
-        "method_summary": result.method_summary,
-        "columns": list(result.columns),
-        "row_count": len(result.rows),
-        "preview": list(result.rows[:MAX_PREVIEW_ROWS]),
-        "preview_truncated": len(result.rows) > MAX_PREVIEW_ROWS,
-        "sanity": sanity,
-        "disclaimer": "Custom exploratory analysis over verified selected-account data; review its assumptions before acting.",
-    }
+    return plugin_analysis.verify({"analysis_name": analysis_name, "sources": sources, "code_file": code_file,
+                                   "result_file": result_file, "method_summary": method_summary},
+                                  plugin=plugin, resource=resource)
 
 
 @server.tool(name="bob_publish_result", structured_output=True)
@@ -201,41 +147,22 @@ def bob_publish_result(
     title: str,
     output_format: str,
     user_confirmed: bool,
+    plugin: str,
+    resource: str = "",
 ) -> dict[str, object]:
-    """Publish a confirmed result as Google Ads Markdown or CSV."""
+    """Publish a confirmed result as Markdown or CSV in the resource's wiki folder."""
     if not user_confirmed:
-        raise AnalysisError("explicit user confirmation is required before publishing")
-    result = RESULTS.get(result_handle)
-    if result is None:
-        raise AnalysisError("unknown or expired result handle")
-    return publish_result(result, title, output_format)
+        raise AnalysisToolError("explicit user confirmation is required before publishing")
+    return _step("publish", {"result_handle": result_handle, "title": title, "output_format": output_format},
+                 plugin, resource)
 
 
 @server.tool(name="bob_record_decision", structured_output=True)
-def bob_record_decision(decision: dict[str, object], result_handles: list[str]) -> dict[str, object]:
+def bob_record_decision(decision: dict[str, object], result_handles: list[str], plugin: str,
+                        resource: str = "") -> dict[str, object]:
     """Persist a recommendation and immutable copies of cited analysis inputs/outputs."""
-    import json
-    from dataclasses import asdict
-    from packages.google_ads.tools.performance.adhoc_data import selected_account
-    from lib.bob.platform.core import STATE_ROOT
-    from kernel.memory.decisions.records import record
-    account, profile = selected_account()
-    decision = dict(decision)
-    decision.setdefault('goals', profile.get('goals', {}))
-    decision.setdefault('primary_goal', profile.get('primary_goal', 'in_app_conversions'))
-    evidence = list(decision.get("evidence", []))
-    if any(handle not in RESULTS for handle in result_handles):
-        raise AnalysisError("decision cites an unknown result")
-    directory = STATE_ROOT / 'data' / 'processed' / account / 'analysis'
-    directory.mkdir(parents=True, exist_ok=True)
-    for handle in result_handles:
-        method = METHODS.get(handle, {})
-        target = directory / f'{handle}.json'
-        sources = {alias: asdict(source) for alias, source in _resolve_sources(method.get('sources', {})).items()}
-        target.write_text(json.dumps({"result": asdict(RESULTS[handle]), "inputs": sources,
-                                      "method": method}, allow_nan=False))
-        evidence.append({"source": str(target.relative_to(STATE_ROOT)), "operation": method})
-    return record(STATE_ROOT, account, dict(decision, evidence=evidence))
+    with contextlib.chdir(_workspace()):
+        return plugin_analysis.record_decision(dict(decision), list(result_handles), plugin=plugin, resource=resource)
 
 
 @server.tool(name="bob_memory_save", structured_output=True)
@@ -308,8 +235,10 @@ def bob_plugin_submit(folder: str, source: str = "", review: str = "") -> dict[s
     """Submit a plugin folder in the workspace (Plugin Builder). Bob checks it, installs its libraries, runs
     its test (or each command once on its sample data), and makes it a personal plugin: only this user can
     use it, with no internet or keys, until their Admin approves it for the client. On problems, nothing is
-    submitted; fix them and submit again. folder: a path relative to the workspace. source: where it came
-    from when fetched, e.g. https://github.com/owner/repo@<commit>. review: your summary for the Admin, in
+    submitted: tell the person what the plugin's author must fix; never change the plugin yourself. folder: a
+    path relative to the workspace, with package.yaml at its top. source: where it came from when fetched, as
+    the plugin-builder fetch script prints it: https://github.com/owner/repo@<commit>, with :<folder> for a folder
+    of the repository. review: your summary for the Admin, in
     Markdown, as the plugin-builder skill describes (what it does, sites, keys, what it writes, anything unusual,
     and for an update what changed)."""
     from kernel.catalog.submit import submit_folder

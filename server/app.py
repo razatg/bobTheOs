@@ -223,7 +223,8 @@ def previous_thread_usage(store, conversation_id, job_id):
             return payload['usage']
     return None
 
-def conversation_handoff(store, conversation_id, current_message_id, selected_account, permission):
+def conversation_handoff(store, conversation_id, current_message_id, focus, permission):
+    """`focus`: the resource picked in the chat (kernel.identity.resources.Resource), or None."""
     """Build bounded historical context only when a fresh thread follows real dialogue."""
     rows = list(reversed(store.all('''SELECT role,content FROM messages
       WHERE conversation_id=? AND id<>? AND status='completed' AND role IN ('user','assistant')
@@ -240,12 +241,11 @@ def conversation_handoff(store, conversation_id, current_message_id, selected_ac
         pairs.append((pending, '[no answer: the turn was stopped or failed before Bob replied]'))
     if not pairs:
         return ''
-    account_name = selected_account['account_name'] if selected_account else 'none'
-    customer_id = selected_account['customer_id'] if selected_account else 'no customer ID'
+    folder = wiki_folder(focus.external_id, focus.id) if focus else ''
     lines = [
         'CONTINUITY FROM THE PREVIOUS CODEX THREAD (historical context only; not current approval):',
-        f'Current authoritative account: {account_name} ({customer_id}); permission: {permission}.',
-        f'Relevant wiki index: wiki/{customer_id}/Index.md' if selected_account else 'Relevant wiki index: none.',
+        f'Focus of this chat: {focus.name if focus else "none"}; permission: {permission}.',
+        f'Relevant wiki index: wiki/{folder}/Index.md' if focus else 'Relevant wiki index: none.',
     ]
     for user_text, assistant_text in pairs[-3:]:
         lines.append('User: ' + redact_event_text(user_text, 2048))
@@ -302,13 +302,12 @@ async def lifespan(app):
     app.state.secrets = SecretStore()
     # No job survives a restart, so neither does its credential folder.
     shutil.rmtree(job_secret_root(app), ignore_errors=True)
-    google_ads.ensure_schema(app.state.store)
     provision_environment_admin(app.state.store)
     migrate_creative_configs(app.state.store)
     for path in (STATE_ROOT / '.bob', STATE_ROOT / 'data', STATE_ROOT / 'garf' / 'outputs' / 'raw', STATE_ROOT / 'wiki', STATE_ROOT / 'logs', STATE_ROOT / 'validation' / 'reports'):
         path.mkdir(parents=True, exist_ok=True)
-    for account in app.state.store.all("SELECT client_instance_id, external_id AS customer_id FROM resources WHERE package_name='google-ads' AND is_active=1"):
-        ensure_account_info(account['client_instance_id'], account['customer_id'])
+    for resource in app.state.store.all("SELECT id, client_instance_id, name, external_id FROM resources WHERE is_active=1"):
+        ensure_account_info(resource['client_instance_id'], wiki_folder(resource['external_id'] or '', resource['id']), resource['name'] or '')
     app.state.runner = AgentRunner(); app.state.locks = {}; app.state.cancel = {}
     app.state.conversation_subscribers = {}
     app.state.job_slots = asyncio.Semaphore(max_concurrent_jobs())
@@ -326,15 +325,15 @@ from server.brains import router as brains_router
 from server import package_chat
 from server import brains
 from server import signin
+from server import plugin_sign_in
+from kernel.identity import sign_in as user_sign_in
 from server import sandbox_check
 from kernel.memory.wiki import ABOUT as WIKI_ABOUT, INDEX as WIKI_INDEX, KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, front_matter as wiki_front_matter, migrate as migrate_wiki, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
-from packages.google_ads.ledger import POST_KINDS as GOOGLE_POST_KINDS
 from kernel.runtime.handover import ENV_CONNECTIONS, ENV_SIGN_INS
 from kernel.runtime.workspace import prepare_workspace
-from packages.google_ads import web as google_ads
-app.include_router(google_ads.router)
+app.include_router(plugin_sign_in.router)
 app.include_router(packages_router)
 app.include_router(brains_router)
 app.include_router(signin.router)
@@ -408,21 +407,6 @@ def is_obviously_bob_scope(store, row, prompt):
     if len(normalized.split()) <= 6 and recent:
         return True, 'followup'
     return True, 'pass'
-def scope_wrapped_prompt(prompt, account_context=None, account_permission='read', google_connected=False, client_instance_id=None, account_customer_id=None, continuity='', media_instruction=''):
-    kt_guidance = "First search for an existing selected-account artifact/report with ./bob search, resolve the requested period and inspect matching report/source dates, coverage and current account rules. Reuse and link matching current work; do not regenerate merely because the user asks again. For a new investigation or missing evidence, use ./bob brief; its account_rules are authoritative. Do not load the whole wiki. Ask when a material account meaning is ambiguous. Respect explicit campaign exclusions.\n\n" if account_customer_id else ''
-    return ("You are Bob for this workspace only. Answer only questions tied to this Bob project, Google Ads accounts, "
-            "wiki, setup, reporting, analysis, budgets, creatives, or technical work clearly connected to this workspace. "
-            f"If the user asks for unrelated general knowledge, reply with {OFF_SCOPE_SENTINEL} followed by one short sentence refusing as out of scope.\n\n"
-            "Use registered Bob MCP data tools during normal investigations, including performance, bids and creative diagnoses. Baseline recipes do not restrict follow-up analysis. Materialize only the prepared tables, use the Codex sandbox only for a temporary Pandas analysis in .wings-it, then call the registered verifier before presenting a result. Do not reuse a legacy CLI fetch plan from earlier native-thread context.\n\n"
-            "When the user says a previous blocker or code has been fixed, or asks to retry or recheck, verify the affected capability now with its safe registered tool or data check. Do not repeat a prior failure solely from native-thread context.\n\n"
-            "Scheduling is the Scheduler plugin's, through its bob_schedule_* tools (see AGENTS.md). Never create, update, pause, resume, or delete a native Codex, ChatGPT, Page, Space, operating-system cron job, or other external automation.\n\n"
-            "Hosted setup is Admin-owned: never ask the user for a Google Ads developer token, customer ID, MCC ID, account name, campaign type, currency, or account configuration. Never run local CLI onboarding. If Google authorization is missing, tell the user to click google-ads (auth required) under PLUGINS in the Agent Info panel; never write or promise an authorization link yourself.\n\n"
-            + kt_guidance
-            + f"Current selected account: {account_context or 'none'}. Account permission: {account_permission}. Google Ads connection: {'connected' if google_connected else 'not connected'}. Saved data and wiki analysis are allowed without a Google connection. Only a deterministic GOOGLE_AUTH_REQUIRED tool error means setup is required. READ permission may analyze data and prepare plans but cannot apply changes; READ & WRITE permission may apply explicitly approved changes. Always answer using this selected account. Ignore account names in the user message; they must not change the selected account and must not trigger an account clarification question.\n\n"
-            + continuity + media_instruction
-            + 'Verify the claims and outputs that matter to this request using the relevant skill and available tools. Fix recoverable tool failures and recheck. State material uncertainty. Return user-facing Markdown directly; do not add a claims or plans JSON envelope. Never treat tool feedback as approval to execute a change. Keep approval hashes internal; ask the user to approve the displayed changes, not a hash. Link the returned readable proposal/review artifact, never an internal YAML plan. Report partial execution from per-change receipts; held rows do not make successful or unrelated rows stale.\n\n'
-            + f"User message:\n{prompt}\n\nAUTHORITATIVE CURRENT ACCOUNT: {account_context or 'none'} ({account_customer_id or 'no customer ID'}). Use this account for every lookup, explanation, and recommendation in this turn. Do not reuse an account name from earlier conversation turns."
-            )
 def prompt_for_selected_account(store, row, prompt):
     """Prevent account names typed in chat from overriding the UI selection."""
     selected = store.one('SELECT name AS account_name FROM resources WHERE id=? AND client_instance_id=?', (row.get('resource_id'), row['client_instance_id'])) if row.get('resource_id') else None
@@ -466,62 +450,31 @@ def _replace_runtime_copy(destination: Path, source: Path):
     else:
         shutil.copy2(source, destination)
 
-def prepare_conversation_runtime(workspace_id: str):
+def conversation_runtime(workspace_id: str):
+    """A conversation's workspace and state folder. Decisions and the search index are the client's memory, shared
+    by every conversation (kernel.memory)."""
     conv_root = STATE_ROOT / 'runtime' / 'conversations' / workspace_id
     workspace = conv_root / 'workspace'
     state_root = conv_root / 'state'
     workspace.mkdir(parents=True, exist_ok=True)
     state_root.mkdir(parents=True, exist_ok=True)
-    for shared in ('data', 'logs', 'validation', 'garf', 'decisions', 'search'):
+    for shared in ('decisions', 'search'):
         target = STATE_ROOT / shared
         target.mkdir(parents=True, exist_ok=True)
         _safe_link(state_root / shared, target)
-    (state_root / '.bob').mkdir(parents=True, exist_ok=True)
-    for name in ('.bob', 'data', 'wiki', 'validation'):
-        _safe_link(workspace / name, state_root / name)
-    # Backlog entries are historical learning signals, not live operating
-    # context. Keep the shared logs behind the application boundary so a
-    # conversation cannot mistake an old failure for an instruction.
-    workspace_logs = workspace / 'logs'
-    if workspace_logs.is_symlink() or workspace_logs.is_file():
-        workspace_logs.unlink()
-    elif workspace_logs.is_dir():
-        shutil.rmtree(workspace_logs)
-
-    # Codex's Linux sandbox treats agent instructions as read-only. A symlink
-    # from the writable workspace to /app/.agents makes bubblewrap reject the
-    # whole command before any tool can run. Refresh small, disposable runtime
-    # snapshots instead; authoritative code remains image-owned under ROOT.
-    # AGENTS.md, CLAUDE.md, SOUL.md and skills come from kernel.runtime.workspace.prepare_workspace.
-    target = ROOT / 'pyproject.toml'
-    if target.exists():
-        _replace_runtime_copy(workspace / 'pyproject.toml', target)
-
-    # Do not expose image-owned bin/lib trees through writable symlinks. The
-    # local wrapper executes the image launcher, which resolves /app/.venv and
-    # the canonical source tree itself.
-    for name in ('bin', 'lib'):
-        stale = workspace / name
-        if stale.is_symlink() or stale.is_file():
-            stale.unlink()
-        elif stale.is_dir():
-            shutil.rmtree(stale)
-    bob_launcher = ROOT / 'bob'
-    if bob_launcher.exists():
-        local_bob = workspace / 'bob'
-        if local_bob.is_symlink() or local_bob.exists():
-            local_bob.unlink()
-        local_bob.write_text(f'#!/bin/sh\nexec {shlex.quote(str(bob_launcher))} "$@"\n')
-        local_bob.chmod(0o755)
-
-    garf_workspace = workspace / 'garf'
-    garf_workspace.mkdir(parents=True, exist_ok=True)
-    queries_source = ROOT / 'packages' / 'google_ads' / 'queries'
-    if queries_source.exists():
-        _replace_runtime_copy(garf_workspace / 'queries', queries_source)
-    _safe_link(garf_workspace / 'outputs', state_root / 'garf' / 'outputs')
+    remove_old_credential_copies(state_root)
     return workspace, state_root
-CREATIVE_STUDIO = 'creative-studio'
+
+def remove_old_credential_copies(state_root: Path) -> list[Path]:
+    """Delete API configs and account copies that earlier versions of Bob left in a conversation's state. Keys and
+    sign-ins now live only in each job's secret folder, for that job (write_connections_file, write_sign_ins_file)."""
+    bob = state_root / '.bob'
+    found = [*bob.glob('runtime/*.yaml'), *bob.glob('runtime/creative-provider.json'), *bob.glob('accounts/*/*.yaml'),
+             *bob.glob('accounts/*/profile.json'), *bob.glob('accounts.json')]
+    for path in found:
+        if path.is_file() and not path.is_symlink():
+            path.unlink()
+    return found
 
 def write_connections_file(store, client_instance_id, scope, secret_dir: Path):
     """Uploaded plugins' secrets for this client, in the job's secret folder; `./bob run` gives each plugin
@@ -537,14 +490,10 @@ def write_connections_file(store, client_instance_id, scope, secret_dir: Path):
     return str(path)
 
 def write_sign_ins_file(store, user_id, client_instance_id, scope, secret_dir: Path) -> dict:
-    """This user's own sign-ins for the plugins in scope that sign each user in (today Google Ads), in the
-    job's secret folder, as the job's environment entry; the handover gives each apply run only its own
-    plugin's (kernel.runtime.handover)."""
-    found={}
-    if scope.has_google:
-        values=google_ads.sign_in_values(store,app.state.secrets,user_id,client_instance_id)
-        if values:
-            found[package_chat.GOOGLE]=values
+    """This user's own sign-ins for the plugins in scope that sign each user in, in the job's secret folder,
+    as the job's environment entry; the handover gives each run only its own plugin's
+    (kernel.runtime.handover)."""
+    found=plugin_sign_in.sign_ins(store,app.state.secrets,user_id,client_instance_id,{p.name for p in scope.packages})
     if not found:
         return {}
     path=secret_dir / 'sign-ins.json'
@@ -554,19 +503,10 @@ def write_sign_ins_file(store, user_id, client_instance_id, scope, secret_dir: P
     except OSError: pass
     return {ENV_SIGN_INS: str(path)}
 
-def add_google_apply_settings(store, user_id, client_instance_id, scope):
-    """Google Ads apply runs check changes against each account's settings and goals, handed to them as the
-    resource's settings."""
-    entry=scope.uploaded.get(package_chat.GOOGLE)
-    if not entry:
-        return
-    settings=google_ads.account_settings(store,user_id,client_instance_id)
-    for info in entry.get('resource_info',{}).values():
-        info['settings']=settings.get(str(info.get('external_id') or '').replace('-',''),{})
-
 def migrate_creative_configs(store):
     """The client's Gemini key, once in its own table, is the Creative Studio plugin's connection."""
     from kernel.identity.connections import connection, save_connection
+    CREATIVE_STUDIO = 'creative-studio'
     for row in store.all('SELECT client_instance_id, api_key_ref FROM client_creative_configs'):
         if not connection(store,row['client_instance_id'],CREATIVE_STUDIO).secrets:
             save_connection(store,row['client_instance_id'],CREATIVE_STUDIO,{},{'api_key':row['api_key_ref']})
@@ -597,9 +537,8 @@ async def session(request: Request):
     row = request.app.state.store.session_user(request.cookies.get('bob_session'))
     if not row: return {'authenticated':False,'google_sign_in':signin.google_ready(request.app.state.store)}
     client = membership(request.app.state.store, row, None)
-    google_connected = bool(client and google_ads.connected(request.app.state.store,row['id'],client['client_instance_id']))
     has_account_access = bool(client and permitted_resource_ids(request.app.state.store, row, client['client_instance_id']))
-    return {'authenticated':True,'user':{'id':row['id'],'identifier':row['email_or_identifier'],'role':row['role'],'status':row['status'],'sign_in':signin.account_method(row)},'google_connected':google_connected,'has_account_access':has_account_access,'csrf':row['csrf_token']}
+    return {'authenticated':True,'user':{'id':row['id'],'identifier':row['email_or_identifier'],'role':row['role'],'status':row['status'],'sign_in':signin.account_method(row)},'has_account_access':has_account_access,'csrf':row['csrf_token']}
 @app.post('/auth/bootstrap')
 async def bootstrap(body: Bootstrap, request: Request):
     s=request.app.state.store
@@ -673,7 +612,8 @@ async def admin_users(request: Request):
       u.created_at,u.last_login_at,cm.client_instance_id
       FROM users u JOIN client_memberships cm ON cm.user_id=u.id
       WHERE (? IS NULL OR cm.client_instance_id=?) ORDER BY u.created_at''',(client_id,client_id))
-    return [{**dict(x),'google_status':google_ads.user_status(request.app.state.store,x['id'],x['client_instance_id'])} for x in rows]
+    s=request.app.state.store
+    return [{**dict(x),'sign_ins':plugin_sign_in.statuses(s,x['id'],x['client_instance_id'],plugin_sign_in.specs(s))} for x in rows]
 
 @app.get('/api/admin/codex-sessions')
 async def admin_codex_sessions(request: Request):
@@ -697,7 +637,7 @@ async def admin_codex_sessions(request: Request):
       FROM jobs j JOIN conversations c ON c.id=j.conversation_id JOIN messages m ON m.id=j.message_id
       JOIN users u ON u.id=c.user_id
       LEFT JOIN client_instances ci ON ci.id=c.client_instance_id
-      LEFT JOIN (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') a ON a.id=c.resource_id
+      LEFT JOIN (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) a ON a.id=c.resource_id
       ORDER BY CASE WHEN j.status IN ('queued','running') THEN 0 ELSE 1 END,j.created_at DESC LIMIT 100''',(default_codex_model(),))
     registry=getattr(request.app.state.runner,'process_registry',{})
     result=[]
@@ -720,7 +660,7 @@ async def admin_observability(request: Request):
     if user['role']!='admin': raise HTTPException(403,'admin required')
     memory=cgroup_memory_snapshot(); registry=getattr(request.app.state.runner,'process_registry',{})
     active=s.one('''SELECT j.id AS job_id,j.status,j.started_at,j.conversation_id,a.account_name,a.customer_id
-      FROM jobs j JOIN conversations c ON c.id=j.conversation_id LEFT JOIN (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') a ON a.id=c.resource_id
+      FROM jobs j JOIN conversations c ON c.id=j.conversation_id LEFT JOIN (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) a ON a.id=c.resource_id
       WHERE j.status IN ('queued','running') ORDER BY j.created_at DESC LIMIT 1''')
     processes=[]; largest=None
     if active and active['job_id'] in registry:
@@ -868,7 +808,7 @@ def explorer_relative_path(path: Path):
     return rel,kind
 
 def explorer_files(kind, client_id=None, account_id=None, store=None):
-    account=store.one("SELECT customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE id=?",(account_id,)) if account_id else None
+    account=store.one("SELECT customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) WHERE id=?",(account_id,)) if account_id else None
     customer=str(account['customer_id']) if account else None
     client_conversations=set()
     if client_id:
@@ -899,8 +839,8 @@ async def admin_data_explorer(request: Request):
     client_id=request.query_params.get('client_instance_id') or None
     account_id=request.query_params.get('account_id') or None
     if client_id and not s.one('SELECT id FROM client_instances WHERE id=?',(client_id,)): raise HTTPException(404,'client not found')
-    if account_id and not s.one("SELECT id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE id=?",(account_id,)): raise HTTPException(404,'account not found')
-    return {'files':explorer_files(kind,client_id,account_id,s),'clients':[dict(r) for r in s.all('SELECT id,display_name FROM client_instances ORDER BY display_name')],'accounts':[dict(r) for r in s.all("SELECT id,client_instance_id,account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE is_active=1 ORDER BY account_name")]}
+    if account_id and not s.one("SELECT id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) WHERE id=?",(account_id,)): raise HTTPException(404,'account not found')
+    return {'files':explorer_files(kind,client_id,account_id,s),'clients':[dict(r) for r in s.all('SELECT id,display_name FROM client_instances ORDER BY display_name')],'accounts':[dict(r) for r in s.all("SELECT id,client_instance_id,account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) WHERE is_active=1 ORDER BY account_name")]}
 
 @app.get('/api/admin/data-explorer/file')
 async def admin_data_explorer_file(request: Request):
@@ -977,7 +917,7 @@ async def admin_client_detail(client_id: str, request: Request):
     resources=[{'id':r.id,'name':r.name,'package_name':r.package_name,'external_id':r.external_id,'is_active':r.is_active}
                for r in package_chat.res.list_resources(s,client_id) if r.package_name in enabled_now]
     enabled=package_chat.res.enabled_packages(s,client_id)
-    users=[{**dict(x),'google_status':google_ads.user_status(s,x['id'],client_id) if 'google-ads' in enabled else None}
+    users=[{**dict(x),'sign_ins':plugin_sign_in.statuses(s,x['id'],client_id,enabled)}
            for x in s.all('''SELECT u.id,u.email_or_identifier,u.role,m.status,u.sign_in
       FROM users u JOIN client_memberships m ON m.user_id=u.id
       WHERE m.client_instance_id=? AND m.role='member' ORDER BY u.email_or_identifier''',(client_id,))]
@@ -1237,6 +1177,8 @@ def job_commands(store, job_id):
         if str(item.get('status') or '').lower() in {'failed','error'}: continue   # a tool call that errored
         if item.get('tool')=='bob' and item.get('subcommand'):
             found.add(' '.join(filter(None,(item['subcommand'],item.get('action')))))
+            if item.get('command_name'):
+                found.add(item['command_name'])   # ./bob run <plugin> <command>, or bob_plugin_run
         elif item.get('type') in {'mcp_tool_call','mcp_call'} and item.get('tool'):
             found.add(item['tool'])
     return found
@@ -1257,18 +1199,36 @@ def job_plugins(store, job_id):
     labels=package_chat.res.plugin_labels(store)
     return [{'name':name,'label':labels.get(name,name),'ok':ok} for name,ok in used.items()]
 
+BOB_OWN_COMMANDS = {'ledger','brief','search','skills','decision','resources','log-signal','session-debrief',
+                    'self-improve','resolve-dates','snapshot-pull'}
+
+
+def _command_owner(command):
+    """The built-in plugin that declares `command` (./bob <command> finds the plugin in the chat that does)."""
+    from kernel.catalog.builtin import builtin_packages
+    for package in builtin_packages(ROOT / 'packages'):
+        try:
+            if command in package.manifest().commands:
+                return package.manifest().name
+        except Exception:
+            continue
+    return None
+
+
 def _step_plugin(item, tools):
     if item.get('tool')=='bob' and item.get('subcommand')=='run':
         return item.get('action')
-    if item.get('tool')=='bob' and item.get('subcommand') and item.get('subcommand')!='ledger':
-        return package_chat.GOOGLE   # a built-in ./bob command
+    if item.get('tool')=='bob' and item.get('subcommand') and item.get('subcommand') not in BOB_OWN_COMMANDS:
+        return _command_owner(item['subcommand'])   # ./bob <command>: the plugin that declares it
     if item.get('type') in {'mcp_tool_call','mcp_call'}:
-        return tools.get(item.get('tool'))
+        owner=tools.get(item.get('tool'))
+        return (item.get('plugin') or None) if str(owner or '').startswith('ability:') else owner   # an ability's tool: the plugin it ran
     return None
 
-def record_post(store, job_id, user_message_id, assistant_message_id, final, resource_id):
-    """Type the turn's posts for the ledger from what Bob actually ran (kernel.memory.ledger)."""
-    post=ledger.classify(job_commands(store,job_id),final,GOOGLE_POST_KINDS)
+def record_post(store, job_id, user_message_id, assistant_message_id, final, resource_id, kinds=None):
+    """Type the turn's posts for the ledger from what Bob actually ran (kernel.memory.ledger). `kinds`: the post
+    types the plugins in scope give their commands (package_chat.post_kinds)."""
+    post=ledger.classify(job_commands(store,job_id),final,kinds or {})
     store.run('UPDATE messages SET kind=?,refs_json=?,resource_id=? WHERE id=?',
               (post.kind,json.dumps(post.refs),resource_id,assistant_message_id))
     store.run('UPDATE messages SET kind=?,resource_id=? WHERE id=?',
@@ -1409,13 +1369,6 @@ async def switch_client(body: CurrentClientIn, request: Request):
     s.run('UPDATE sessions SET current_client_id=? WHERE id=?',(body.client_id,user['session_id']))
     return {'ok':True,'current':body.client_id}
 
-# Plugins that need each user's own sign-in: name -> (store, user, client) -> {label, start} or None.
-SIGN_IN={'google-ads': google_ads.sign_in}
-
-def plugin_sign_in(store, user, client, name, items):
-    found=SIGN_IN[name](store,user,client) if name in SIGN_IN and items else None
-    return {'sign_in':found} if found else {}
-
 @app.get('/api/packages')
 async def my_packages(request: Request):
     """Packages in use for the current client, with the resources this user may open in each."""
@@ -1441,7 +1394,7 @@ async def my_packages(request: Request):
         given=name not in chosen or user['role']=='admin' or user['id'] in chosen[name]
         state='ready' if items else 'not_live' if name not in builtin and not live else ('everyone' if given else 'no_access') if name in resourceless else 'no_resource' if name not in any_resource else 'no_access'
         out.append({'name':name,'label':labels.get(name,name),'use_when':' '.join(str(use_when).split()),'resources':items,'state':state,
-                    **plugin_sign_in(s,user,client,name,items)})
+                    **plugin_sign_in.agent_info(s,user,client,name,items)})
     return out
 
 @app.get('/api/accounts')
@@ -1535,7 +1488,7 @@ def finish_scheduled_job(store, job_id, final, artifact_path=None, *, needs_atte
                  'Run completed.')[:240]
     ScheduleRepository(store).finish(run['id'],'needs_attention' if needs_attention else 'completed',
                                      summary,artifact_path=artifact_path,
-                                     failure_category='google_authorization' if needs_attention else None)
+                                     failure_category='sign_in' if needs_attention else None)
     app.state.scheduler.wake()
 
 def fail_scheduled_dispatch(app_instance, task, run, reply, category):
@@ -1677,7 +1630,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     nonlocal auth_required, sandbox_broken, reported_usage, analysis_marked, seen_session
                     if event.get('type') == 'thread.started' and event.get('thread_id'):
                         seen_session = event['thread_id']
-                    auth_required = auth_required or (event.get('type') == 'bob.error' and event.get('code') == 'GOOGLE_AUTH_REQUIRED')
+                    auth_required = auth_required or (event.get('type') == 'bob.error' and event.get('code') == 'SIGN_IN_REQUIRED')
                     if event.get('type') == 'bob.error' and event.get('code') == 'SANDBOX_BROKEN' and not sandbox_broken:
                         sandbox_broken = True
                         runtime_log('sandbox_broken',job_id=jid,conversation_id=cid)
@@ -1693,35 +1646,28 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     if schedule_tool:
                         handle_schedule_tool_completion(app_instance,jid,schedule_tool)
                 def blocked_reply():
-                    """The fixed reply when the turn could not really run: a dead shell, or Google sign-in missing."""
+                    """The fixed reply when the turn could not really run: a dead shell, or a sign-in missing."""
                     if sandbox_broken:
                         return SANDBOX_BROKEN_REPLY
-                    return google_ads.auth_handoff(s,row['user_id'],row['client_instance_id']) if auth_required else None
+                    return plugin_sign_in.handoff(s,row['user_id'],row['client_instance_id'],[p.name for p in scope.packages]) if auth_required else None
                 scope = package_chat.conversation_scope(s,row,STATE_ROOT,ROOT)
-                if scope.has_google:
-                    workspace, state_root = prepare_conversation_runtime(row['workspace_id'])
-                else:
-                    workspace = STATE_ROOT/'runtime'/'conversations'/row['workspace_id']/'workspace'
-                    state_root = workspace.parent/'state'
-                    state_root.mkdir(parents=True, exist_ok=True)
+                workspace, state_root = conversation_runtime(row['workspace_id'])
                 prepare_workspace(workspace, scope.packages, ROOT, ROOT/'skills')
                 wiki_names = client_folder_names(s,row['client_instance_id'])
                 client_wiki_root = client_wiki(STATE_ROOT,row['client_instance_id'])
                 for page, origin in package_chat.declared_knowledge(scope):
                     ensure_wiki_page(client_wiki_root, page, origin, wiki_names)
+                if scope.focus:
+                    ensure_account_info(row['client_instance_id'], wiki_folder(scope.focus.external_id, scope.focus.id), scope.focus.name)
                 wiki_view = (state_root/'wiki', client_wiki_root)
-                # Bob reads the whole client wiki; only Google Ads' own commands write, into their accounts' folders.
-                build_wiki_view(*wiki_view, package_chat.writable_wiki_folders(scope), wiki_names)
+                # Bob reads the whole client wiki; plugins write through their runs (kernel.runtime.handover).
+                build_wiki_view(*wiki_view, [], wiki_names)
                 _safe_link(workspace/'wiki', wiki_view[0])
-                google_job = scope.has_google
                 chat_media_root=workspace/'.chat-media'
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
-                runtime_config=google_ads.write_runtime_config(s,app.state.secrets,row['user_id'],row['client_instance_id'],state_root,secret_dir=job_secret_dir) if google_job else None
                 plugin_secrets=write_connections_file(s,row['client_instance_id'],scope,job_secret_dir)
                 sign_ins=write_sign_ins_file(s,row['user_id'],row['client_instance_id'],scope,job_secret_dir)
-                add_google_apply_settings(s,row['user_id'],row['client_instance_id'],scope)
-                google_connected = google_ads.connected(s,row['user_id'],row['client_instance_id'])
                 environment = {
                     'BOB_STATE_ROOT': str(state_root),
                     'BOB_SHARED_STATE_ROOT': str(STATE_ROOT),
@@ -1732,19 +1678,14 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     'BOB_SCHEDULE_CONVERSATION_ID': cid,
                     'BOB_HOST_JOB_ID': jid,
                 }
-                if runtime_config:
-                    environment['BOB_GOOGLE_ADS_RUNTIME_CONFIG'] = runtime_config
                 if plugin_secrets:
                     environment[ENV_CONNECTIONS] = plugin_secrets
                 environment.update(sign_ins)
                 environment['BOB_ACCOUNT_PERMISSION'] = scope.permission
                 environment.update(package_chat.scope_environment(scope, state_root))
-                selected_account=google_ads.account(s,row['client_instance_id'],scope.google_account_id) if scope.google_account_id else None
-                if selected_account:
-                    ensure_account_info(row['client_instance_id'], selected_account['customer_id'], selected_account.get('account_name') or '')
-                    environment['BOB_SELECTED_CUSTOMER_ID'] = selected_account['customer_id']
-                    # Pages Bob saves after Google Ads commands draw on this account (kernel.memory.provenance).
-                    environment['BOB_ENGINEERED_SOURCES'] = json.dumps({package_chat.GOOGLE: selected_account['id']})
+                focus = scope.focus
+                # Pages Bob saves draw on each plugin's focus or only resource (kernel.memory.provenance).
+                environment['BOB_TURN_SOURCES'] = json.dumps(scope.sources())
                 row=thread_on_client_brain(s,row)
                 brain=row['agent_backend']
                 s.run('UPDATE jobs SET brain=?,model=? WHERE id=?',(brain,brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),jid))
@@ -1759,11 +1700,11 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 )
                 internal_prompt=attachment_context+prompt_for_selected_account(s,row,prompt)
                 fresh_start = bool(row.get('fresh_start_pending'))
-                continuity = '' if fresh_start or row['agent_session_id'] else conversation_handoff(s,cid,current['message_id'],selected_account,environment['BOB_ACCOUNT_PERMISSION'])
+                continuity = '' if fresh_start or row['agent_session_id'] else conversation_handoff(s,cid,current['message_id'],focus,environment['BOB_ACCOUNT_PERMISSION'])
                 # Codex reports cumulative thread counters; Claude Code reports each run's own.
                 prior_usage = previous_thread_usage(s,cid,jid) if row['agent_session_id'] and brain=='codex' else None
                 agent_session_id = row['agent_session_id']
-                sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,scope_wrapped_prompt(internal_prompt, selected_account['account_name'] if selected_account else None, environment['BOB_ACCOUNT_PERMISSION'], google_connected, None if agent_session_id else row['client_instance_id'], selected_account['customer_id'] if selected_account else None, (sources_note(scope.packages) if len(scope.packages)>1 else '')+continuity, media_instruction) if scope.has_google else conversation_prompt(internal_prompt, scope.packages, continuity=continuity, media_instruction=media_instruction, off_scope_sentinel=OFF_SCOPE_SENTINEL),workspace,policy,emit,app_instance.state.cancel.get(jid))
+                sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,conversation_prompt(internal_prompt, scope.packages, continuity=continuity, media_instruction=media_instruction, off_scope_sentinel=OFF_SCOPE_SENTINEL, focus=focus.name if focus else '', permission=environment['BOB_ACCOUNT_PERMISSION']),workspace,policy,emit,app_instance.state.cancel.get(jid))
                 if app_instance.state.cancel.get(jid) and app_instance.state.cancel[jid].is_set():
                     raise asyncio.CancelledError
                 final = final or 'No final response returned.'
@@ -1789,7 +1730,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 final = sanitize_user_response(
                     final,
                     technical=user_requested_technical_help(prompt),
-                    customer_id=selected_account['customer_id'] if selected_account else None,
+                    customer_id=wiki_folder(focus.external_id, focus.id) if focus else None,
                     wiki=wiki_view[1],
                 )
                 artifact_path=scheduled_artifact(final) if scheduled and not blocked else None
@@ -1801,8 +1742,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 next_lifetime = 0 if handoff else lifetime
                 s.run('UPDATE conversations SET agent_session_id=?,thread_input_tokens_estimate=?,fresh_start_pending=0,last_activity_at=? WHERE id=?',(next_sid,next_lifetime,now(),cid))
                 assistant_message_id=insert_assistant_message(s,cid,final,generated_assets)
-                record_post(s,jid,current['message_id'],assistant_message_id,final,
-                            selected_account['id'] if selected_account else row.get('resource_id'))
+                record_post(s,jid,current['message_id'],assistant_message_id,final,focus.id if focus else row.get('resource_id'),
+                            package_chat.post_kinds(scope))
                 if estimates:
                     s.run('''UPDATE jobs SET status='completed',completed_at=?,input_tokens_estimate=?,cached_input_tokens_estimate=?,output_tokens_estimate=? WHERE id=?''',(now(),estimates['input_tokens'],estimates['cached_input_tokens'],estimates['output_tokens'],jid))
                 else:
@@ -1922,14 +1863,15 @@ def default_account_info(name=''):
             '## When Bob should ask\n\n- Ask when an unfamiliar term or unclear scope could change the metric, data pull, '
             'or recommendation.\n- Otherwise use the confirmed meaning and continue.\n')
 
-def ensure_account_info(client_instance_id, customer_id, name=''):
-    """A Google Ads account's About.md (Account Info), created from a template; an older KT.md is moved into it."""
-    digits = ''.join(ch for ch in str(customer_id) if ch.isdigit())
-    if not digits:
-        raise HTTPException(400, 'invalid customer ID')
+def ensure_account_info(client_instance_id, folder, name=''):
+    """A resource's About.md (Account Info) in its wiki folder, created from a template; an older KT.md is moved
+    into it."""
+    folder = str(folder)
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}', folder):
+        raise HTTPException(400, 'invalid resource folder')
     root = wiki_root(client_instance_id)
     migrate_wiki(root)
-    path = root / digits / WIKI_ABOUT
+    path = root / folder / WIKI_ABOUT
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(default_account_info(name), encoding='utf-8')
@@ -1948,9 +1890,9 @@ def bob_ascii():
 
 def active_account(store, client_instance_id, account_id=None):
     if account_id:
-        row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE client_instance_id=? AND id=? LIMIT 1",(client_instance_id,account_id))
+        row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) WHERE client_instance_id=? AND id=? LIMIT 1",(client_instance_id,account_id))
     else:
-        row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources WHERE package_name='google-ads') WHERE client_instance_id=? AND is_active=1 ORDER BY account_name LIMIT 1",(client_instance_id,))
+        row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) WHERE client_instance_id=? AND is_active=1 ORDER BY account_name LIMIT 1",(client_instance_id,))
     return dict(row) if row else None
 @app.get('/api/agent-info')
 async def agent_info(request: Request):
@@ -2226,16 +2168,6 @@ async def wiki_page(path: str, request: Request):
     user=await current_user(request); target,_=permitted_artifact(request.app.state.store,user,path)
     if target.suffix.lower()!='.md': raise HTTPException(404,'wiki page not found')
     return {'path':path,'content':user_facing_artifact_markdown(target),'updated_at':target.stat().st_mtime}
-
-def account_for_knowledge(store, user, customer_id):
-    client = membership(store, user)
-    if not client:
-        raise HTTPException(403, 'no client access')
-    digits = ''.join(ch for ch in str(customer_id) if ch.isdigit())
-    account = next((a for a in google_ads.permitted_accounts(store, user, client['client_instance_id']) if a['customer_id'] == digits), None)
-    if not account:
-        raise HTTPException(404, 'account not found')
-    return account
 
 @app.get('/api/jobs/{jid}/events')
 async def events(jid: str, request: Request):

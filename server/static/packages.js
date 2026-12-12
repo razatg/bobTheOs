@@ -43,20 +43,6 @@
     .pkg-area table{border-collapse:collapse;width:100%} .pkg-area td,.pkg-area th{border-bottom:1px solid var(--line);padding:6px;text-align:left;vertical-align:top}
   </style>`;
 
-  // ---------------------------------------------------------------- package admin scripts
-  const loadedScripts = {};
-  async function packageAdmin(script, name) {
-    if (!loadedScripts[script]) {
-      loadedScripts[script] = new Promise((resolve, reject) => {
-        const tag = document.createElement('script');
-        tag.src = script; tag.onload = resolve; tag.onerror = () => reject(new Error(`could not load ${name} admin`));
-        document.head.append(tag);
-      });
-    }
-    await loadedScripts[script];
-    return window.BobPackageAdmin?.[name] || {};
-  }
-
   // ---------------------------------------------------------------- global PACKAGES screen
   function mount() {
     const nav = $('#admin-nav');
@@ -142,18 +128,12 @@
           ${builtIn ? '' : '<button id="pkg-delete" class="danger">DELETE PLUGIN</button>'}</div>
         ${p.personal ? `<p class="admin-note">From ${esc(p.personal.author)} for ${esc(p.personal.client)}: ${esc(p.personal.summary)}. ${p.status === 'personal' ? 'Until you approve it, only they can use it, with no internet or keys. ' : ''}Approving it makes it live, replaces any earlier copy and switches it on for that client.</p>` : ''}
         ${builtIn ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>
-      <div id="pkg-global-admin"></div>`;
+      <div id="pkg-sign-in-app"></div>`;
     // Built-in plugins can be renamed too, so this is wired before their early return.
     $('#pkg-rename').onclick = () => act(`Renamed: people now see ${$('#pkg-label').value.trim() || p.name}.`, () => call(
       `/api/admin/plugins/${encodeURIComponent(p.name)}/label`, { method: 'PUT', json: { label: $('#pkg-label').value } }));
-    if (builtIn) {
-      if (p.admin_script) {
-        packageAdmin(p.admin_script, p.name)
-          .then((ui) => ui.global && ui.global($('#pkg-global-admin'), { call, esc, status }))
-          .catch((x) => status(x.message, true));
-      }
-      return;
-    }
+    if (s?.sign_in) signInApp(p.name, $('#pkg-sign-in-app')).catch((x) => status(x.message, true));
+    if (builtIn) return;
     const base = `/api/admin/packages/${p.id}`;
     // Saving runs its check straight away when the label has no errors, so the next step is approving it.
     $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved. Its check result is below.', async () => {
@@ -174,6 +154,23 @@
     });
     $('#pkg-publish') && ($('#pkg-publish').onclick = () => act('Live. Switch it on for a client on that client\'s PLUGINS tab.', () => call(`${base}/publish`, { method: 'POST' })));
     target.querySelectorAll('[data-sample]').forEach((input) => { input.onchange = () => act('Test file replaced.', () => upload(`${base}/sample-inputs/${input.dataset.sample}`, input.files[0])); });
+  }
+
+  // A plugin that signs each user in: Bob's app with its service, entered once for this environment.
+  async function signInApp(name, root) {
+    const path = `/api/admin/plugins/${encodeURIComponent(name)}/sign-in-app`;
+    const [app, settings] = await Promise.all([call(path), call('/api/admin/settings')]);
+    const field = (f) => `<label>${esc(f.label)} <input data-app-field="${esc(f.name)}" ${f.secret ? `type="password" placeholder="${f.saved ? 'Saved · leave blank to keep' : 'Required'}"` : `value="${esc(f.value)}" size="40"`}></label>`;
+    root.innerHTML = `<section><h3>SIGN-IN APP <span class="pill ${app.configured ? 'live' : ''}">${app.configured ? 'set up' : 'not set up'}</span></h3>
+      <p class="admin-note">Each person signs in to ${esc(name)} themselves. First enter Bob's app with that service, once for this environment (${esc(app.environment)}).</p>
+      <div class="pkg-row">${app.fields.map(field).join('')}</div>
+      <div class="pkg-row"><button id="pkg-save-sign-in-app">SAVE APP</button></div>
+      <p>Address to register with the service: <code>${esc(app.redirect_uri)}</code></p>
+      <div class="pkg-row"><label>Bob base URL (all plugins) <input id="pkg-base-url" value="${esc(settings.base_url)}" size="40"></label><button id="pkg-save-base">SAVE BASE URL</button></div></section>`;
+    const again = (done, fn) => async () => { try { await fn(); status(done); await signInApp(name, root); } catch (x) { status(x.message, true); } };
+    root.querySelector('#pkg-save-sign-in-app').onclick = again('App saved.', () => call(path, { method: 'PUT', json: {
+      values: Object.fromEntries([...root.querySelectorAll('[data-app-field]')].map((el) => [el.dataset.appField, el.value])) } }));
+    root.querySelector('#pkg-save-base').onclick = again('Base URL saved.', () => call('/api/admin/settings', { method: 'PUT', json: { base_url: root.querySelector('#pkg-base-url').value } }));
   }
 
   async function act(done, fn) {
@@ -201,58 +198,74 @@
     });
     for (const p of packages.filter((x) => x.enabled && x.status === 'live')) {
       const holder = container.querySelector(`[data-client-setup="${CSS.escape(p.name)}"]`);
-      if (p.admin_script) {
-        try {
-          const ui = await packageAdmin(p.admin_script, p.name);
-          if (typeof ui.client !== 'function') throw new Error(`${p.name}'s client setup did not load. Reload the page (Cmd+Shift+R).`);
-          await ui.client(holder, { clientId, call, esc, status: clientStatus });
-        } catch (x) { holder.innerHTML = `<p class="error">${esc(x.message)}</p>`; clientStatus(x.message, true); }
-      } else {
-        renderUploadedSetup(holder, p, clientId, clientStatus, again);
-      }
+      renderUploadedSetup(holder, p, clientId, clientStatus, again);
     }
   }
 
-  // A resource's settings, drawn from what the plugin declares (package.yaml resource_settings).
-  function settingsForm(p, r) {
-    const specs = p.resource_settings || [];
+  // Settings drawn from what the plugin declares: per resource (resource_settings) or per client (client_settings).
+  function settingsForm(specs, values, setNames, id) {
     if (!specs.length) return '';
     const field = (s) => {
-      const value = r.settings[s.name] ?? '';
-      const set = (r.set_settings || []).includes(s.name);
+      const value = values[s.name] ?? '';
+      const set = setNames.includes(s.name);
       const input = s.choices
         ? `<select data-setting="${esc(s.name)}">${s.choices.map((c) => `<option value="${esc(c)}" ${String(value) === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`
         : `<input data-setting="${esc(s.name)}" ${s.type === 'number' ? 'inputmode="decimal"' : ''} value="${esc(String(value))}" placeholder="${s.default != null ? 'default ' + esc(String(s.default)) : 'not set'}">`;
       return `<label>${esc(s.label)}${set ? '' : ' <span class="admin-note">(default)</span>'}${input}</label>`;
     };
-    return `<div class="pkg-row" data-settings-for="${esc(r.id)}">${specs.map(field).join('')}<button data-save-settings="${esc(r.id)}">SAVE SETTINGS</button></div>`;
+    return `<div class="pkg-row" data-settings-for="${esc(id)}">${specs.map(field).join('')}<button data-save-settings="${esc(id)}">SAVE SETTINGS</button></div>`;
+  }
+
+  // What the client wants from one resource, the same shape for every plugin (Bob's decision review reads it).
+  function goalsForm(r) {
+    return `<details><summary>GOALS</summary><textarea class="short" data-goals-for="${esc(r.id)}">${esc(JSON.stringify(r.goals || {}, null, 2))}</textarea>
+      <button data-save-goals="${esc(r.id)}">SAVE GOALS</button></details>`;
   }
 
   function renderUploadedSetup(holder, p, clientId, clientStatus, again) {
     const hasSettings = (p.resource_settings || []).length > 0;
-    const rows = p.resources.map((r) => `<tr><td><strong>${esc(r.name)}</strong><br><span class="admin-note">id ${esc(r.external_id)}</span></td><td>${p.inputs.map((i) => `<div>${esc(i.name)}: ${esc((r.inputs[i.name] || ['missing']).join(', '))} <input type="file" data-res="${esc(r.id)}" data-input="${esc(i.name)}"></div>`).join('') || 'No data needed'}</td>${hasSettings ? `<td>${settingsForm(p, r)}</td>` : ''}</tr>`).join('');
+    const rows = p.resources.map((r) => `<tr data-resource-row="${esc(r.id)}"><td><input data-resource-name value="${esc(r.name)}"><br><span class="admin-note">id ${esc(r.external_id)}</span>
+        <label><input type="checkbox" data-resource-active ${r.is_active ? 'checked' : ''}> ACTIVE</label> <button data-save-resource="${esc(r.id)}">SAVE</button></td>
+      <td>${p.inputs.map((i) => `<div>${esc(i.name)}: ${esc((r.inputs[i.name] || ['missing']).join(', '))} <input type="file" data-res="${esc(r.id)}" data-input="${esc(i.name)}"></div>`).join('') || 'No data needed'}</td>
+      <td>${hasSettings ? settingsForm(p.resource_settings, r.settings, r.set_settings || [], r.id) : ''}${goalsForm(r)}</td></tr>`).join('');
+    const shared = p.client_settings || [];
+    const clientForm = shared.length ? `<h4>FOR THE WHOLE CLIENT</h4>${settingsForm(shared, p.client_values || {}, p.client_set || [], 'client')}` : '';
     const secrets = Object.entries(p.secrets || {});
     const connected = secrets.length && secrets.every(([k]) => (p.connected || []).includes(k));
     const connectionForm = secrets.length ? `<h4>CONNECTION</h4><p class="admin-note">Secrets this plugin needs for this client. Bob never sees them; only the plugin's own runs get them.</p>
       <div class="pkg-row">${secrets.map(([k, label]) => `<label>${esc(label)}${(p.secret_help || {})[k] ? `<br><span class="admin-note">Get it from: ${esc(p.secret_help[k])}</span>` : ''}<input type="password" data-secret="${esc(k)}" placeholder="${(p.connected || []).includes(k) ? 'Saved · leave blank to keep' : 'Paste it here'}"></label>`).join('')}
       <button data-save-connection>SAVE</button><span class="pill">${connected ? 'CONNECTED' : 'NOT CONNECTED'}</span></div>` : '';
     if (p.needs_resources === false) {
-      holder.innerHTML = connectionForm + '<p class="admin-note">Needs no resources: once it is switched on (and connected), everyone in this client can use it.</p>';
+      holder.innerHTML = connectionForm + clientForm + '<p class="admin-note">Needs no resources: once it is switched on (and connected), everyone in this client can use it.</p>';
+      wireClientSettings(holder, p, clientId, again, clientStatus);
       const saveOnly = holder.querySelector('[data-save-connection]');
       if (saveOnly) saveOnly.onclick = async () => { try { await call(`/api/admin/clients/${clientId}/packages/${p.name}/connection`, {
         method: 'PUT', json: { secrets: Object.fromEntries([...holder.querySelectorAll('[data-secret]')].map((i) => [i.dataset.secret, i.value])) } }); await again(); statusIn('client-pkg-status')('Connection saved.'); } catch (x) { clientStatus(x.message, true); } };
       return;
     }
-    holder.innerHTML = connectionForm + `<h4>RESOURCES</h4><p class="admin-note">A resource holds this client's own data for the plugin. New resources start with the plugin's test files; replace them below. Give users access on USERS & ACCESS.</p>
-      ${rows ? `<table><tr><th>Resource</th><th>Data</th>${hasSettings ? '<th>Settings</th>' : ''}</tr>${rows}</table>` : '<p class="admin-note">No resources yet.</p>'}
-      <div class="pkg-row"><input data-new-resource placeholder="Resource name, e.g. Funnel – India"><input data-new-resource-id placeholder="Its own id, if it has one (e.g. an ad account id)"><button data-create-resource>+ ADD RESOURCE</button></div>`;
+    holder.innerHTML = connectionForm + clientForm + `<h4>RESOURCES</h4><p class="admin-note">A resource holds this client's own data for the plugin. New resources start with the plugin's test files; replace them below. Give users access on USERS & ACCESS.</p>
+      ${rows ? `<table><tr><th>Resource</th><th>Data</th><th>Settings and goals</th></tr>${rows}</table>` : '<p class="admin-note">No resources yet.</p>'}
+      <div class="pkg-row"><input data-new-resource placeholder="Resource name, e.g. Funnel – India"><input data-new-resource-id placeholder="${esc((p.resource_id || {}).label || 'Its own id, if it has one (e.g. an ad account id)')}"><button data-create-resource>+ ADD RESOURCE</button></div>`;
     const act = async (done, fn) => { try { await fn(); await again(); statusIn('client-pkg-status')(done); } catch (x) { clientStatus(x.message, true); } };
     const save = holder.querySelector('[data-save-connection]');
     if (save) save.onclick = () => act('Connection saved.', () => call(`/api/admin/clients/${clientId}/packages/${p.name}/connection`, {
       method: 'PUT', json: { secrets: Object.fromEntries([...holder.querySelectorAll('[data-secret]')].map((i) => [i.dataset.secret, i.value])) } }));
     holder.querySelector('[data-create-resource]').onclick = () => act('Resource created.', () => call(`/api/admin/clients/${clientId}/resources`, {
       method: 'POST', json: { package_name: p.name, name: holder.querySelector('[data-new-resource]').value, external_id: holder.querySelector('[data-new-resource-id]').value } }));
-    holder.querySelectorAll('[data-save-settings]').forEach((button) => {
+    wireClientSettings(holder, p, clientId, again, clientStatus);
+    holder.querySelectorAll('[data-save-resource]').forEach((button) => {
+      const row = button.closest('[data-resource-row]');
+      button.onclick = () => act('Saved.', () => call(`/api/admin/clients/${clientId}/resources/${button.dataset.saveResource}`, {
+        method: 'PATCH', json: { name: row.querySelector('[data-resource-name]').value, is_active: row.querySelector('[data-resource-active]').checked } }));
+    });
+    holder.querySelectorAll('[data-save-goals]').forEach((button) => {
+      button.onclick = () => act('Goals saved.', () => {
+        let goals;
+        try { goals = JSON.parse(holder.querySelector(`[data-goals-for="${CSS.escape(button.dataset.saveGoals)}"]`).value); } catch (_) { throw new Error('Goals must be valid JSON'); }
+        return call(`/api/admin/clients/${clientId}/resources/${button.dataset.saveGoals}/goals`, { method: 'PUT', json: goals });
+      });
+    });
+    holder.querySelectorAll('[data-save-settings]:not([data-save-settings="client"])').forEach((button) => {
       const form = holder.querySelector(`[data-settings-for="${CSS.escape(button.dataset.saveSettings)}"]`);
       button.onclick = () => act('Settings saved. Runs use them from the next one on.', () => call(`/api/admin/clients/${clientId}/resources/${button.dataset.saveSettings}/settings`, {
         method: 'PUT', json: { settings: Object.fromEntries([...form.querySelectorAll('[data-setting]')].map((i) => [i.dataset.setting, i.value])) } }));
@@ -260,6 +273,19 @@
     holder.querySelectorAll('[data-input]').forEach((input) => {
       input.onchange = () => act('Data uploaded.', () => upload(`/api/admin/clients/${clientId}/resources/${input.dataset.res}/inputs/${input.dataset.input}`, input.files[0]));
     });
+  }
+
+  function wireClientSettings(holder, p, clientId, again, clientStatus) {
+    const button = holder.querySelector('[data-save-settings="client"]');
+    if (!button) return;
+    const form = holder.querySelector('[data-settings-for="client"]');
+    button.onclick = async () => {
+      try {
+        await call(`/api/admin/clients/${clientId}/packages/${p.name}/settings`, { method: 'PUT', json: {
+          settings: Object.fromEntries([...form.querySelectorAll('[data-setting]')].map((i) => [i.dataset.setting, i.value])) } });
+        await again(); statusIn('client-pkg-status')('Saved for the whole client. Runs use it from the next one on.');
+      } catch (x) { clientStatus(x.message, true); }
+    };
   }
 
   window.BobPackages = { renderClientPackages, call };

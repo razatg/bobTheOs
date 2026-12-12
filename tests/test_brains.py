@@ -28,11 +28,11 @@ class TranslateTests(unittest.TestCase):
         self.assertEqual([e["type"] for e in started], ["item.completed", "item.started", "item.started"])
         done = t({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "a", "is_error": True,
-             "content": "BOB_ERROR_CODE=GOOGLE_AUTH_REQUIRED\nExit code 2"},
+             "content": "BOB_ERROR_CODE=SIGN_IN_REQUIRED\nExit code 2"},
             {"type": "tool_result", "tool_use_id": "b", "content": [{"type": "text", "text": "ok"}]}]}})
         command, tool = done[0]["item"], done[1]["item"]
         self.assertEqual((command["type"], command["exit_code"], command["status"]), ("command_execution", 2, "failed"))
-        self.assertIn("GOOGLE_AUTH_REQUIRED", command["aggregated_output"])
+        self.assertIn("SIGN_IN_REQUIRED", command["aggregated_output"])
         self.assertEqual((tool["type"], tool["server"], tool["tool"], tool["status"]),
                          ("mcp_tool_call", "bob", "bob_schedule_create", "completed"))
         end = t({"type": "result", "subtype": "success", "is_error": False, "result": "All done.", "session_id": "s-1",
@@ -203,17 +203,17 @@ class ClaudeCheckTests(unittest.TestCase):
         self.assertEqual((bad["ok"], bad["message"]), (False, "Invalid API key"))
 
 
-class GoogleReturnAddressTests(unittest.TestCase):
+class SignInReturnAddressTests(unittest.TestCase):
     def test_sign_in_returns_to_the_address_it_started_from_and_never_elsewhere(self):
-        from packages.google_ads import web
+        from kernel.identity import sign_in
 
-        def location(return_path):
-            with patch.object(web.conn, "base_url", return_value="https://bob.example.com"):
-                return web._return({"return_path": return_path}, "success", object()).headers["location"]
+        def location(return_to):
+            with patch.object(sign_in.conn, "base_url", return_value="https://bob.example.com"):
+                return sign_in.return_address(object(), {"return_to": return_to}, "success")
 
         self.assertEqual(location("http://localhost:8000/?conversation=c1"),
-                         "http://localhost:8000/?conversation=c1&google_auth=success")
+                         "http://localhost:8000/?conversation=c1&sign_in=success")
         self.assertEqual(location("https://bob.example.com/?conversation=c1"),
-                         "https://bob.example.com/?conversation=c1&google_auth=success")
-        self.assertEqual(location("https://evil.example.net/?conversation=c1"), "/?conversation=c1&google_auth=success")
-        self.assertEqual(location("/?conversation=c1"), "/?conversation=c1&google_auth=success")
+                         "https://bob.example.com/?conversation=c1&sign_in=success")
+        self.assertEqual(location("https://evil.example.net/?conversation=c1"), "/?conversation=c1&sign_in=success")
+        self.assertEqual(location("/?conversation=c1"), "/?conversation=c1&sign_in=success")
