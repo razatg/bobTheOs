@@ -90,4 +90,6 @@ backup/
 !kernel/**/*.md
 !packages/**/*.md
 !skills/**/*.md
+!contract/**/*.md
+!tests/e2e/**/*.md
 /docs/

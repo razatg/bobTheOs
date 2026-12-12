@@ -1,2 +1,0 @@
-# Bob's own libraries are in pyproject.toml (uv.lock). Plugins bring their own (their pyproject.toml).
-pyyaml==6.0.3
