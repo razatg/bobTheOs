@@ -55,17 +55,14 @@ def claude_command(runner, session_id: str | None, prompt: str, workspace, polic
     return args, environment
 
 
-GITHUB_HOSTS = ("github.com", "api.github.com", "codeload.github.com")
-
-
 def claude_settings(policy) -> dict[str, object]:
     """Never read Bob's secret store, and always run Bash inside Claude Code's bubblewrap sandbox (no bypass)."""
     secret_root = str(Path(os.getenv("BOB_SECRET_ROOT", "data/secrets")).expanduser().resolve())
     return {"permissions": {"deny": [f"Read(/{secret_root}/**)", f"Edit(/{secret_root}/**)"]},
             "sandbox": {"enabled": True, "enableWeakerNestedSandbox": True, "allowUnsandboxedCommands": False,
                         "failIfUnavailable": True, "filesystem": {"denyRead": [secret_root]},
-                        # Plugin Builder fetches public repositories it is given (curl to GitHub).
-                        "network": {"allowedDomains": list(GITHUB_HOSTS)}}}
+                        # No internet from the shell: Bob's tools fetch what a turn needs (bob_plugin_fetch).
+                        "network": {"allowedDomains": []}}}
 
 
 def _allowed_roots(policy) -> list[str]:

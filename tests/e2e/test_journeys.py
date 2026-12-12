@@ -6,7 +6,7 @@ import json
 import unittest
 from pathlib import Path
 
-from tests.e2e.harness import Journey, saved_wiki_path
+from tests.e2e.harness import PASSWORD, Journey, Person, plugin_files, saved_wiki_path
 
 
 class AskAndAnswer(Journey):
@@ -234,6 +234,60 @@ class MemoryAndRestart(WithProposals):
         done = self.make_live(self.login("asha"), chat, found)
         self.assertTrue(done.get("live"), done)
         self.assertEqual(self.platform.accounts["111111"].budget, 175.0)
+
+
+
+class AddAPluginByLink(Journey):
+    def test_a_person_adds_a_plugin_from_a_github_link_and_bob_downloads_it_not_the_agent(self):
+        # The Admin lets Asha build plugins (Plugin Builder is handed out person by person).
+        base = f"/api/admin/clients/{self.client_id}"
+        self._ok(self.client.post(f"{base}/users", headers=self.admin, json={"identifier": "asha", "password": PASSWORD}))
+        asha_id = self.app.state.store.one("SELECT id FROM users WHERE email_or_identifier='asha'")["id"]
+        self.app.state.store.run("UPDATE users SET password_must_change=0 WHERE id=?", (asha_id,))
+        self._ok(self.client.put(f"{base}/packages/plugin-builder/enabled", headers=self.admin, json={"enabled": True}))
+        self._ok(self.client.put(f"{base}/packages/plugin-builder/users/{asha_id}", headers=self.admin,
+                                 json={"allowed": True}))
+        # The plugin's author released it on GitHub as a folder of a shared repository, tagged e2e-ads/v1.
+        sha = self.platform.publish("acme/bob-plugins", "e2e-ads/v1", "e2e-ads",
+                                    plugin_files(self.platform_url, self.platform.secure_url))
+        self.agent.outside["BOB_GITHUB_URL"] = self.platform_url
+        asha = self.login("asha")
+        seen = {}
+
+        async def add(turn):
+            self.assertIn("bob_plugin_fetch", turn.tools)
+            fetched = await turn.tool("bob_plugin_fetch", link="https://github.com/acme/bob-plugins/tree/e2e-ads/v1/e2e-ads")
+            seen["fetched"] = fetched
+            seen["files"] = sorted(p.name for p in (turn.workspace / fetched["path"]).iterdir())
+            seen["submitted"] = await turn.tool("bob_plugin_submit", folder=fetched["path"], source=fetched["source"],
+                                                review="**What it does:** budgets and spend for e2e test accounts.")
+            return "Submitted for your Admin."
+
+        self.say(asha, self.conversation(asha), "Add https://github.com/acme/bob-plugins/tree/e2e-ads/v1/e2e-ads as a plugin", add)
+        self.assertEqual(seen["fetched"]["source"], f"https://github.com/acme/bob-plugins@{sha}:e2e-ads", seen)
+        self.assertIn("package.yaml", seen["files"])
+        self.assertTrue(seen["submitted"].get("submitted"), seen["submitted"])
+        # The Admin sees exactly where it came from: that repository, that commit, that folder.
+        listed = self._ok(self.client.get("/api/admin/packages", headers=self.admin))
+        mine = [p for p in (listed if isinstance(listed, list) else listed.get("packages", [])) if p.get("name") == "e2e-ads"]
+        self.assertTrue(mine and mine[0].get("source") == seen["fetched"]["source"], mine)
+
+    def test_a_link_that_is_not_a_plugin_is_refused_before_anything_is_written(self):
+        self._ok(self.client.put(f"/api/admin/clients/{self.client_id}/packages/plugin-builder/enabled",
+                                 headers=self.admin, json={"enabled": True}))      # Admins may always build plugins
+        self.platform.publish("acme/notes", "v1", "docs", {"README.md": b"# just notes"})
+        self.agent.outside["BOB_GITHUB_URL"] = self.platform_url
+        seen = {}
+
+        async def add(turn):
+            seen["result"] = await turn.tool("bob_plugin_fetch", link="https://github.com/acme/notes/tree/v1/docs")
+            seen["written"] = (turn.workspace / "plugins" / "docs").exists()
+            return "That is not a plugin."
+
+        admin = Person(self.admin, client=self.client)
+        self.say(admin, self.conversation(admin), "Add https://github.com/acme/notes/tree/v1/docs", add)
+        self.assertIn("not a Bob plugin", seen["result"].get("error", ""))
+        self.assertFalse(seen["written"])
 
 
 if __name__ == "__main__":

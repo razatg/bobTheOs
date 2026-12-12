@@ -15,12 +15,9 @@ words, and don't show `package.yaml`, folders or command lines unless they ask.
 
 - **A GitHub link** (public repositories): a repository (`https://github.com/OWNER/REPO`), a branch or tag of
   it (`.../tree/v1.4.0`) or a folder in it (`.../tree/main/google-ads`, `.../tree/google-ads/v1.4.0/google-ads`).
-  Fetch it with the script that comes with this skill; it downloads one exact commit and refuses a folder
-  without `package.yaml`:
-  ```bash
-  python3 .agents/skills/plugin-builder/scripts/fetch_github.py "<link>" plugins/<name>
-  ```
-  It prints the commit and the `source` to submit (`https://github.com/OWNER/REPO@SHA`, with `:FOLDER` for a
+  Fetch it with the `bob_plugin_fetch` tool (Bob downloads it; never curl or git it yourself): it gets one
+  exact commit into `plugins/<name>/` and refuses a folder without `package.yaml`.
+  It returns the folder, the commit and the `source` to submit (`https://github.com/OWNER/REPO@SHA`, with `:FOLDER` for a
   folder of the repository). Prefer a tag (a release) to a branch: say so if they gave a branch.
   A **private** repository: Bob cannot fetch it yet; the Admin uploads it as a zip on Admin → Plugins.
 - **A zip** attached in chat arrives read-only under `.attachments/`. Unpack it into `plugins/<name>/` in the
@@ -73,7 +70,7 @@ or URL with a password into the review.
 
 Run its test yourself first, in its folder (`package.yaml`'s `test`, e.g. `python -m unittest discover -s tests`).
 Then call `bob_plugin_submit` with the folder (`plugins/<name>`), the `review`, and, if it came from GitHub, the
-`source` the fetch script printed. Bob checks it, installs its libraries and runs its test with no keys and no
+`source` bob_plugin_fetch returned. Bob checks it, installs its libraries and runs its test with no keys and no
 network. If Bob refuses it, tell the person what its author must fix (section 2); never change the plugin to get
 it through.
 

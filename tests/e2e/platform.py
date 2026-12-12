@@ -6,7 +6,9 @@ which partner key), and what changed.
 
 from __future__ import annotations
 
+import io
 import json
+import zipfile
 import secrets
 import ssl
 import subprocess
@@ -33,6 +35,20 @@ class Platform:
     access_tokens: dict[str, str] = field(default_factory=dict)      # access token -> person
     changes: list[dict] = field(default_factory=list)
     requests: list[dict] = field(default_factory=list)
+    github: dict[str, dict] = field(default_factory=dict)   # "owner/repo" -> {"refs": {ref: sha}, "zips": {sha: bytes}}
+
+    def publish(self, repository: str, tag: str, folder: str, files: dict[str, bytes]) -> str:
+        """Stand-in GitHub: a public repository with `files` in `folder` at a commit tagged `tag`. Its sha."""
+        import hashlib
+        sha = hashlib.sha1(f"{repository}{tag}".encode()).hexdigest()
+        top = f"{repository.split('/')[1]}-{sha}"
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for name, body in files.items():
+                archive.writestr(f"{top}/{folder}/{name}", body)
+        entry = self.github.setdefault(repository, {"refs": {}, "zips": {}})
+        entry["refs"][tag], entry["zips"][sha] = sha, buffer.getvalue()
+        return sha
 
     def code_for(self, person: str) -> str:
         """What the platform's sign-in page would hand back for this person."""
@@ -101,12 +117,31 @@ class Platform:
                     return self._send(200, change)
                 return self._send(404, {"error": "not found"})
 
+            def _github(self, parts: list[str]):
+                from urllib.parse import unquote
+                if parts[0] == "codeload" and len(parts) == 5:          # /codeload/OWNER/REPO/zip/SHA
+                    body = platform.github.get(f"{parts[1]}/{parts[2]}", {}).get("zips", {}).get(parts[4])
+                    if body is None:
+                        return self._send(404, {"message": "Not Found"})
+                    self.send_response(200); self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                    return None
+                repo = platform.github.get(f"{parts[2]}/{parts[3]}") if len(parts) >= 4 else None
+                if repo is None:
+                    return self._send(404, {"message": "Not Found"})
+                if len(parts) == 4:                                      # /api/repos/OWNER/REPO
+                    return self._send(200, {"default_branch": "main"})
+                sha = repo["refs"].get(unquote("/".join(parts[5:])))     # /api/repos/OWNER/REPO/commits/REF
+                return self._send(200, {"sha": sha}) if sha else self._send(404, {"message": "No commit found"})
+
             def do_GET(self):
                 url = urlparse(self.path)
                 parts = url.path.strip("/").split("/")
                 person = self._person()
                 platform.requests.append({"path": url.path, "person": person,
                                           "partner_key": self.headers.get("X-Partner-Key")})
+                if parts and parts[0] in ("api", "codeload"):
+                    return self._github(parts)
                 if not parts or parts[0] != "accounts" or len(parts) < 2:
                     return self._send(404, {"error": "not found"})
                 if not person:

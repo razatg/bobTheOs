@@ -147,7 +147,11 @@ def bob_mcp_server(environment):
         'BOB_PACKAGE_SANDBOX',   # how plugin commands are isolated here (bob_plugin_submit runs their test)
     )
     python = str(Path(sys.executable))
-    child_args = ['-i', f'PATH={Path(python).parent}:/usr/local/bin:/usr/bin:/bin', 'PYTHONUNBUFFERED=1',
+    # uv builds plugins' environments (kernel.catalog.deps): wherever this machine has it, the tool server does too.
+    uv = shutil.which('uv')
+    path = ':'.join(dict.fromkeys([str(Path(python).parent), *([str(Path(uv).parent)] if uv else []),
+                                   '/usr/local/bin', '/usr/bin', '/bin']))
+    child_args = ['-i', f'PATH={path}', 'PYTHONUNBUFFERED=1',
                   f'PYTHONPATH={Path(__file__).resolve().parents[1]}']
     child_args.extend(f'{key}={environment[key]}' for key in safe_keys if environment.get(key))
     child_args.extend([python, '-m', 'lib.bob.mcp.server'])
@@ -173,7 +177,7 @@ def bob_mcp_config(environment):
 
 TOOL_ACTIVITY = {
     'bob_resolve_dates': 'waiting on a date lookup', 'bob_data_catalog': 'reading the data catalogue',
-    'bob_plugin_submit': 'checking and testing the plugin', 'bob_plugin_run': 'running a plugin',
+    'bob_plugin_fetch': 'downloading the plugin', 'bob_plugin_submit': 'checking and testing the plugin', 'bob_plugin_run': 'running a plugin',
     'bob_make_live': 'making approved changes live',
     'bob_prepare_data': 'preparing data', 'bob_analyze': 'running an analysis',
     'bob_materialize_exploration': 'setting up an exploration', 'bob_verify_exploration': 'checking an exploration',

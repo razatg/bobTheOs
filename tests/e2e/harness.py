@@ -127,6 +127,7 @@ class ScriptedAgent:
         self.scripts: deque = deque()
         self.turns: list[Turn] = []
         self.prompts: list[str] = []
+        self.outside: dict[str, str] = {}   # where Bob's tool server finds the outside world (e.g. BOB_GITHUB_URL)
 
     def then(self, script) -> None:
         self.scripts.append(script)
@@ -142,6 +143,8 @@ class ScriptedAgent:
         script = self.scripts.popleft()
         environment = {**(policy.environment or {}), **(policy.credentials or {})}
         command, args, cwd, tools = bob_mcp_server(environment)
+        at = args.index("-m") - 1                                      # before `python -m lib.bob.mcp.server`
+        args = [*args[:at], *(f"{key}={value}" for key, value in self.outside.items()), *args[at:]]
         turn = Turn(Path(workspace), environment, emit, tools)
         self.turns.append(turn)
         await emit({"type": "thread.started", "thread_id": session_id or f"scripted-{len(self.turns)}"})
@@ -160,16 +163,24 @@ class ScriptedAgent:
         return session_id or f"scripted-{len(self.turns)}", reply
 
 
+def plugin_files(platform_url: str, secure_url: str) -> dict[str, bytes]:
+    """The example plugin's files, pointed at this run's platform."""
+    files = {}
+    for path in sorted(PLUGIN.rglob("*")):
+        if path.is_file() and "__pycache__" not in path.parts:
+            text = path.read_bytes()
+            if path.name == "package.yaml":
+                text = text.replace(b"{SECURE_PLATFORM}", secure_url.encode()).replace(b"{PLATFORM}", platform_url.encode())
+            files[path.relative_to(PLUGIN).as_posix()] = text
+    return files
+
+
 def plugin_zip(folder: Path, platform_url: str, secure_url: str) -> Path:
-    """The example plugin as an Admin would upload it, pointed at this run's platform."""
+    """The example plugin as an Admin would upload it."""
     target = folder / "e2e-ads.zip"
     with zipfile.ZipFile(target, "w") as archive:
-        for path in sorted(PLUGIN.rglob("*")):
-            if path.is_file() and "__pycache__" not in path.parts:
-                text = path.read_bytes()
-                if path.name == "package.yaml":
-                    text = text.replace(b"{SECURE_PLATFORM}", secure_url.encode()).replace(b"{PLATFORM}", platform_url.encode())
-                archive.writestr(str(path.relative_to(PLUGIN)), text)
+        for name, body in plugin_files(platform_url, secure_url).items():
+            archive.writestr(name, body)
     return target
 
 

@@ -230,6 +230,35 @@ def bob_make_live(plugin: str, command: str, plan: str, approval_hash: str, reso
         raise ToolError(f"nothing was sent: {exc}") from None
 
 
+@server.tool(name="bob_plugin_fetch", structured_output=True)
+def bob_plugin_fetch(link: str, name: str = "") -> dict[str, object]:
+    """Download a plugin from a public GitHub link into this conversation (Plugin Builder), at one exact commit.
+    link: a repository, a tag or branch of it, or a folder in it (https://github.com/OWNER/REPO/tree/TAG/FOLDER).
+    name: the folder to put it in, under plugins/ (default: the plugin's folder or repository name). Returns
+    the folder to read and submit, the commit, and the source to pass to bob_plugin_submit. Bob downloads it,
+    not your shell: use this, never curl or git, to fetch a plugin."""
+    import os
+    import re
+    from pathlib import Path
+
+    from kernel.catalog import github
+
+    exploration = os.environ.get("BOB_EXPLORATION_DIR", "")
+    workspace = Path(exploration).parent if exploration else Path.cwd()
+    match = github.LINK.match((link or "").strip())
+    if not match:
+        raise ToolError("give a GitHub link: https://github.com/OWNER/REPO, or .../tree/TAG/FOLDER for a folder")
+    chosen = (name or (match[3] or match[2]).rstrip("/").split("/")[-1]).strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", chosen):
+        raise ToolError("name: letters, digits, dots, dashes or underscores only")
+    target = workspace / "plugins" / chosen
+    try:
+        found = github.fetch(link, target)
+    except github.FetchError as exc:
+        raise ToolError(str(exc)) from None
+    return {**found, "path": f"plugins/{chosen}"}
+
+
 @server.tool(name="bob_plugin_submit", structured_output=True)
 def bob_plugin_submit(folder: str, source: str = "", review: str = "") -> dict[str, object]:
     """Submit a plugin folder in the workspace (Plugin Builder). Bob checks it, installs its libraries, runs
@@ -237,7 +266,7 @@ def bob_plugin_submit(folder: str, source: str = "", review: str = "") -> dict[s
     use it, with no internet or keys, until their Admin approves it for the client. On problems, nothing is
     submitted: tell the person what the plugin's author must fix; never change the plugin yourself. folder: a
     path relative to the workspace, with package.yaml at its top. source: where it came from when fetched, as
-    the plugin-builder fetch script prints it: https://github.com/owner/repo@<commit>, with :<folder> for a folder
+    bob_plugin_fetch returns it: https://github.com/owner/repo@<commit>, with :<folder> for a folder
     of the repository. review: your summary for the Admin, in
     Markdown, as the plugin-builder skill describes (what it does, sites, keys, what it writes, anything unusual,
     and for an update what changed)."""

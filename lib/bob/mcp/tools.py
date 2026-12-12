@@ -8,6 +8,7 @@ the provenance of saved pages reads it too (bob_memory_save).
 BOB_TOOLS = {
     'bob_resolve_dates': None,
     'bob_memory_save': None,
+    'bob_plugin_fetch': 'plugin-builder',
     'bob_plugin_submit': 'plugin-builder',
     'bob_plugin_run': None,     # any uploaded plugin in the conversation (kernel.runtime.cli)
     'bob_make_live': None,      # any plugin's approved proposal (kernel.runtime.make_live)

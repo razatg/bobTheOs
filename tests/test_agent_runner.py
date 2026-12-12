@@ -37,7 +37,7 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(values['mcp_servers.bob.command'], '/usr/bin/env')
         self.assertEqual(values['mcp_servers.bob.default_tools_approval_mode'], 'approve')
         self.assertEqual(values['mcp_servers.bob.enabled_tools'], [
-            'bob_resolve_dates', 'bob_memory_save', 'bob_plugin_submit', 'bob_plugin_run', 'bob_make_live', 'bob_data_catalog', 'bob_prepare_data',
+            'bob_resolve_dates', 'bob_memory_save', 'bob_plugin_fetch', 'bob_plugin_submit', 'bob_plugin_run', 'bob_make_live', 'bob_data_catalog', 'bob_prepare_data',
             'bob_analyze', 'bob_materialize_exploration', 'bob_verify_exploration', 'bob_publish_result', 'bob_record_decision',
             'bob_schedule_list', 'bob_schedule_create', 'bob_schedule_update',
             'bob_schedule_pause', 'bob_schedule_resume', 'bob_schedule_run_now',
@@ -61,7 +61,7 @@ class AgentRunnerTests(unittest.TestCase):
             'mcp_servers.bob.enabled_tools']
         self.assertEqual(both, google)   # analysis tools: a plugin in scope declares analysis
         builder = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'plugin-builder'}))['mcp_servers.bob.enabled_tools']
-        self.assertEqual(builder, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_submit', 'bob_plugin_run',
+        self.assertEqual(builder, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_fetch', 'bob_plugin_submit', 'bob_plugin_run',
                                    'bob_make_live'])
         scheduler = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'scheduler'}))['mcp_servers.bob.enabled_tools']
         self.assertEqual(scheduler, ['bob_resolve_dates', 'bob_memory_save', 'bob_plugin_run', 'bob_make_live', *schedule])   # only with Scheduler
