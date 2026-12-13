@@ -235,11 +235,6 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     _check_placeholders(commands, {i.name for i in inputs}, problems)
     python_project = raw.get("python") == PYPROJECT
     python = () if python_project else _names(raw.get("python"), "python", problems)
-    if (python_project or command_info) and _minor(contract) < 1:
-        problems.append("python: pyproject.toml and a command's about or args need contract: ver_1.1")
-    marked = [name for name, info in command_info.items() if info.get("needs")]
-    if marked and _minor(contract) < 2:
-        problems.append("a command's needs: network needs contract: ver_1.2")
     proposals = _names(raw.get("proposals"), "proposals", problems)
     requires = _names(raw.get("requires"), "requires", problems)
     produces = _names(raw.get("produces"), "produces", problems)
@@ -252,9 +247,7 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     sign_in = _sign_in(raw.get("sign_in"), problems)
     sandbox = _sandbox(raw, problems)
     resource_settings = _resource_settings(raw, sandbox["resources"], problems)
-    if sandbox["network"] and _minor(contract) >= 2 and not marked and not any(n.endswith("-apply") for n in commands):
-        problems.append("network: mark each command that calls those hosts with needs: network (the others run "
-                        "offline, wherever Bob runs them)")
+    _contract_rules(contract, python_project, commands, command_info, bool(sandbox["network"]), problems)
     client_settings = parse_settings(raw.get("client_settings"), problems, "client_settings")
     resource_id = _resource_id(raw.get("resource_id"), problems)
     wiki = str(raw.get("wiki") or "").strip()
@@ -298,6 +291,20 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
         command_info=command_info,
         **sandbox,
     )
+
+
+def _contract_rules(contract: str, python_project: bool, commands: dict[str, str],
+                    command_info: dict[str, dict[str, object]], network: bool, problems: list[str]) -> None:
+    """What each contract version adds: ver_1.1 pinned libraries and described commands; ver_1.2 marks the
+    commands that call out, and a plugin with network marks at least one."""
+    if (python_project or command_info) and _minor(contract) < 1:
+        problems.append("python: pyproject.toml and a command's about or args need contract: ver_1.1")
+    marked = [name for name, info in command_info.items() if info.get("needs")]
+    if marked and _minor(contract) < 2:
+        problems.append("a command's needs: network needs contract: ver_1.2")
+    if network and _minor(contract) >= 2 and not marked and not any(n.endswith("-apply") for n in commands):
+        problems.append("network: mark each command that calls those hosts with needs: network (the others run "
+                        "offline, wherever Bob runs them)")
 
 
 def python_requirements(manifest: PackageManifest, folder: Path) -> tuple[str, ...]:
@@ -639,55 +646,72 @@ def _command_info(name: str, spec: Mapping[str, Any], problems: list[str]) -> di
             problems.append(f"command '{name}': about must be a sentence saying what it does")
         else:
             info["about"] = " ".join(about.split())
-    args = spec.get("args")
+    args = _command_args(name, spec.get("args"), problems)
+    if args:
+        info["args"] = args
+    return info
+
+
+def _command_args(name: str, args: object, problems: list[str]) -> dict[str, dict[str, object]]:
+    """A command's `args`: each option it takes, `{type, about, default, choices, required}`."""
     if args is None:
-        return info
+        return {}
     if not isinstance(args, Mapping):
         problems.append(f"command '{name}': args must map each argument to {{type, about}}")
-        return info
+        return {}
     parsed: dict[str, dict[str, object]] = {}
     for arg, arg_spec in args.items():
         where = f"command '{name}' argument '{arg}'"
         if not isinstance(arg, str) or not re.match(r"^[a-z][a-z0-9_-]{0,39}$", arg):
             problems.append(f"{where}: names are lowercase letters, digits, - or _")
-            continue
-        if not isinstance(arg_spec, Mapping):
+        elif not isinstance(arg_spec, Mapping):
             problems.append(f"{where} must be {{type, about}}")
-            continue
-        extra = sorted(set(arg_spec) - {"type", "about", "default", "choices", "required"})
-        kind = str(arg_spec.get("type") or "text")
-        if extra:
-            problems.append(f"{where} has unknown fields: {', '.join(extra)}")
-        if kind not in ARG_TYPES:
-            problems.append(f"{where}: type must be one of {', '.join(ARG_TYPES)}")
-        entry: dict[str, object] = {"type": kind}
-        if isinstance(arg_spec.get("about"), str) and arg_spec["about"].strip():
-            entry["about"] = " ".join(arg_spec["about"].split())
         else:
-            problems.append(f"{where} needs about: what to pass")
-        choices = arg_spec.get("choices")
-        if kind == "choice":
-            if not isinstance(choices, list) or not choices or not all(isinstance(c, (str, int, float)) for c in choices):
-                problems.append(f"{where}: a choice lists its choices")
-            else:
-                entry["choices"] = list(choices)
-        elif choices is not None:
+            parsed[arg] = _command_arg(where, arg_spec, problems)
+    return parsed
+
+
+def _command_arg(where: str, arg_spec: Mapping[str, Any], problems: list[str]) -> dict[str, object]:
+    extra = sorted(set(arg_spec) - {"type", "about", "default", "choices", "required"})
+    kind = str(arg_spec.get("type") or "text")
+    if extra:
+        problems.append(f"{where} has unknown fields: {', '.join(extra)}")
+    if kind not in ARG_TYPES:
+        problems.append(f"{where}: type must be one of {', '.join(ARG_TYPES)}")
+    entry: dict[str, object] = {"type": kind}
+    if isinstance(arg_spec.get("about"), str) and arg_spec["about"].strip():
+        entry["about"] = " ".join(arg_spec["about"].split())
+    else:
+        problems.append(f"{where} needs about: what to pass")
+    choices = _arg_choices(where, kind, arg_spec.get("choices"), problems)
+    if choices:
+        entry["choices"] = choices
+    if "default" in arg_spec:
+        entry["default"] = _arg_default(where, kind, arg_spec["default"], arg_spec.get("choices"), problems)
+    if arg_spec.get("required") is True:
+        entry["required"] = True
+    return entry
+
+
+def _arg_choices(where: str, kind: str, choices: object, problems: list[str]) -> list | None:
+    if kind != "choice":
+        if choices is not None:
             problems.append(f"{where}: only a choice has choices")
-        if "default" in arg_spec:
-            default = arg_spec["default"]
-            if kind == "choice" and isinstance(choices, list) and default not in choices:
-                problems.append(f"{where}: the default must be one of its choices")
-            if kind == "number" and (isinstance(default, bool) or not isinstance(default, (int, float))):
-                problems.append(f"{where}: the default must be a number")
-            if kind == "flag" and not isinstance(default, bool):
-                problems.append(f"{where}: the default must be true or false")
-            entry["default"] = default
-        if arg_spec.get("required") is True:
-            entry["required"] = True
-        parsed[arg] = entry
-    if parsed:
-        info["args"] = parsed
-    return info
+        return None
+    if not isinstance(choices, list) or not choices or not all(isinstance(c, (str, int, float)) for c in choices):
+        problems.append(f"{where}: a choice lists its choices")
+        return None
+    return list(choices)
+
+
+def _arg_default(where: str, kind: str, default: object, choices: object, problems: list[str]) -> object:
+    if kind == "choice" and isinstance(choices, list) and default not in choices:
+        problems.append(f"{where}: the default must be one of its choices")
+    if kind == "number" and (isinstance(default, bool) or not isinstance(default, (int, float))):
+        problems.append(f"{where}: the default must be a number")
+    if kind == "flag" and not isinstance(default, bool):
+        problems.append(f"{where}: the default must be true or false")
+    return default
 
 
 def _check_placeholders(commands: Mapping[str, str], inputs: set[str], problems: list[str]) -> None:

@@ -25,7 +25,7 @@ else
 fi
 
 echo "pre-commit: running Bob's end-to-end journeys..."
-if ! (cd "$ROOT" && "$PY" -m unittest tests.e2e.test_journeys); then
+if ! (cd "$ROOT" && "$PY" -m unittest tests.e2e.test_journeys tests.e2e.test_door); then
     echo "pre-commit: fast code gate FAILED — commit aborted." >&2
     echo "  Fix the regression, or deliberately update the journey." >&2
     echo "  Bypass in an emergency with: git commit --no-verify" >&2

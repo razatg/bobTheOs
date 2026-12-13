@@ -126,6 +126,7 @@
           ${p.personal && ['personal', 'tested'].includes(p.status) ? '<button id="pkg-share">APPROVE FOR CLIENT</button>' : ''}
           ${builtIn ? '' : `<a class="pkg-export" href="/api/admin/packages/${esc(p.id)}/export" download="${esc(p.name)}.zip">EXPORT ZIP</a>`}
           ${builtIn ? '' : '<button id="pkg-delete" class="danger">DELETE PLUGIN</button>'}</div>
+        ${builtIn ? '' : '<label id="pkg-bob-only-row" class="admin-note" hidden><input type="checkbox" id="pkg-bob-only"> Runs only on Bob: people using Bob from their own AI never get its code (every command runs on Bob)</label>'}
         ${p.personal ? `<p class="admin-note">From ${esc(p.personal.author)} for ${esc(p.personal.client)}: ${esc(p.personal.summary)}. ${p.status === 'personal' ? 'Until you approve it, only they can use it, with no internet or keys. ' : ''}Approving it makes it live, replaces any earlier copy and switches it on for that client.</p>` : ''}
         ${builtIn ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>
       <div id="pkg-sign-in-app"></div>`;
@@ -135,6 +136,13 @@
     if (s?.sign_in) signInApp(p.name, $('#pkg-sign-in-app')).catch((x) => status(x.message, true));
     if (builtIn) return;
     const base = `/api/admin/packages/${p.id}`;
+    call('/api/connect').then((door) => {   // shown once Bob has a public address (server.door)
+      if (!door.available || !$('#pkg-bob-only')) return;
+      $('#pkg-bob-only-row').hidden = false;
+      $('#pkg-bob-only').checked = door.bob_only.includes(p.name);
+      $('#pkg-bob-only').onchange = (e) => act(e.target.checked ? 'It now runs only on Bob.' : 'Its offline commands can run on people\'s computers again.',
+        () => call(`/api/admin/plugins/${encodeURIComponent(p.name)}/door`, { method: 'PUT', json: { enabled: e.target.checked } }));
+    }).catch(() => {});
     // Saving runs its check straight away when the label has no errors, so the next step is approving it.
     $('#pkg-save') && ($('#pkg-save').onclick = () => act('Saved. Its check result is below.', async () => {
       const saved = await call(base, { method: 'PUT', json: { manifest_yaml: $('#pkg-manifest').value, questions: $('#pkg-questions').value.split('\n') } });

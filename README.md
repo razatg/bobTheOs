@@ -43,7 +43,32 @@ team brings from the folders that already work on their machines.
   through chat, and Bob's AI never sees them.
 - **Everyone** asks in chat. Reports land in the client's wiki (ARTIFACTS); scheduled prompts run on
   their own (JTBD).
-- Bob is used **only through its web app**. There is no desktop or command-line mode.
+- Bob is used through its web app, or **from your own Claude or Codex** (below).
+
+### Use Bob from your own Claude or Codex
+
+Bob is also an MCP server, at `<BOB_PUBLIC_URL>/mcp`. With it on, people ask Bob's plugins and memory from
+the AI they already use:
+
+- **Bob keeps:** sign-in, permissions, keys and people's platform sign-ins; pulls (commands marked
+  `needs: network`, which run on Bob); saving to the wiki; making changes live, only after the person
+  approves the exact change in Bob (in their app where it can ask, else on a link to Bob).
+- **Their computer does:** the heavy work on what was pulled. Their AI downloads the files and the approved
+  plugin and runs its offline commands there. An Admin can keep a plugin's code on Bob ("runs only on Bob").
+
+**Switch it on:**
+1. Set `BOB_PUBLIC_URL` in `.env` to Bob's address (`https://bob.example.com`) and restart. Claude Desktop
+   and claude.ai reach Bob from Anthropic's servers, so they need a public HTTPS address; Claude Code and
+   Codex connect from the person's computer.
+2. Admin → the client → OVERVIEW → USE BOB FROM YOUR OWN AI → SWITCH ON. Switching it off disconnects
+   everyone in that client.
+
+**Connect (each person, once):** Bob's panel shows YOUR OWN AI with the line for each app:
+- Claude Desktop: Settings → Connectors → Add custom connector → the address
+- Claude Code: `claude mcp add --transport http bob <BOB_PUBLIC_URL>/mcp`
+- Codex: `codex mcp add bob --url <BOB_PUBLIC_URL>/mcp`
+
+A browser opens Bob's sign-in, then "Allow … to use Bob as you". Nothing else to install.
 
 ---
 

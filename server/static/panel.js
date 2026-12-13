@@ -43,8 +43,28 @@
     });
   }
 
+  // Use Bob from your own AI (server.door): the address and the line for each app, once the Admin switched it on.
+  async function renderConnect() {
+    const target = document.getElementById('agent-connect'), label = document.getElementById('agent-connect-label');
+    if (!target) return;
+    const info = await api('/api/connect').catch(() => null);
+    if (!info || !info.available) return;
+    target.hidden = label.hidden = false;
+    if (!info.enabled) { target.textContent = 'Not switched on for this client — ask your Admin'; return; }
+    const line = (text) => `<code class="panel-connect-line">${esc(text)}</code>`;
+    const apps = info.apps.length ? `<p>Connected: ${info.apps.map((a) => esc(a.name)).join(', ')} <a href="#" id="panel-disconnect">(disconnect)</a></p>` : '';
+    target.innerHTML = `<p>Add Bob to your Claude or Codex:</p>
+      <p>Claude Desktop: Settings → Connectors → Add custom connector → ${line(info.url)}</p>
+      <p>Claude Code: ${line(`claude mcp add --transport http bob ${info.url}`)}</p>
+      <p>Codex: ${line(`codex mcp add bob --url ${info.url}`)}</p>${apps}`;
+    const off = document.getElementById('panel-disconnect');
+    if (off) off.onclick = async (e) => { e.preventDefault(); await api('/api/connect/apps', { method: 'DELETE' }); renderConnect(); };
+  }
+
   async function render() {
-    if (!window.BobApp || window.BobApp.currentUser?.role === 'admin') return;
+    if (!window.BobApp) return;
+    renderConnect().catch(() => {});
+    if (window.BobApp.currentUser?.role === 'admin') return;
     await Promise.all([renderClients(), renderPackages()]);
   }
 

@@ -195,16 +195,14 @@ class Journey(unittest.TestCase):
         env = {"SSL_CERT_FILE": str(self.platform.certificate),          # Bob trusts the platform's own certificate
                "BOB_METADATA_DB": str(base / "metadata.sqlite3"), "BOB_STATE_ROOT": str(base / "state"),
                "BOB_SECRET_ROOT": str(base / "secrets"), "ADMIN_BOOTSTRAP_SECRET": "e2e-bootstrap",
-               "ADMIN_IDENTIFIER": "", "ADMIN_PASSWORD": ""}
+               "ADMIN_IDENTIFIER": "", "ADMIN_PASSWORD": "", **self.more_environment()}
         self.env = patch.dict(os.environ, env)
         self.env.start()
-        from fastapi.testclient import TestClient
         from server import app as gateway
         self.state = patch.object(gateway, "STATE_ROOT", (base / "state").resolve())
         self.state.start()
         self.app = gateway.app
-        self.client = TestClient(self.app)
-        self.client.__enter__()
+        self.client = self.start_bob()
         self.agent = ScriptedAgent()
         self.app.state.runner = self.agent
         self.base = base
@@ -212,8 +210,21 @@ class Journey(unittest.TestCase):
             "secret": "e2e-bootstrap", "identifier": "admin", "password": PASSWORD, "client_name": "Acme"}))["csrf"]}
         self.client_id = self.app.state.store.one("SELECT id FROM client_instances")["id"]
 
-    def tearDown(self):
+    def more_environment(self) -> dict[str, str]:
+        return {}
+
+    def start_bob(self):
+        """Bob in this process, behind the test client: its chat jobs run in that client's event loop."""
+        from fastapi.testclient import TestClient
+        client = TestClient(self.app)
+        client.__enter__()
+        return client
+
+    def stop_bob(self) -> None:
         self.client.__exit__(None, None, None)
+
+    def tearDown(self):
+        self.stop_bob()
         self.platform.stop()
         self.state.stop()
         self.env.stop()

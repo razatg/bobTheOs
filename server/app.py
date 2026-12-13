@@ -314,7 +314,8 @@ async def lifespan(app):
     app.state.scheduler = Scheduler(app.state.store, lambda task, run: dispatch_scheduled_task(app, task, run))
     app.state.scheduler.start()
     try:
-        yield
+        async with door.running(app):
+            yield
     finally:
         await app.state.scheduler.stop()
         app.state.store.close()
@@ -328,6 +329,7 @@ from server import signin
 from server import plugin_sign_in
 from kernel.identity import sign_in as user_sign_in
 from server import sandbox_check
+from server import door
 from kernel.memory.wiki import ABOUT as WIKI_ABOUT, INDEX as WIKI_INDEX, KERNEL_FOLDERS as WIKI_KERNEL_FOLDERS, build_view as build_wiki_view, client_wiki, ensure_page as ensure_wiki_page, front_matter as wiki_front_matter, migrate as migrate_wiki, wiki_folder
 from kernel.runtime.prompt import conversation_prompt, sources_note
 from kernel.memory import ledger
@@ -925,7 +927,8 @@ async def admin_client_detail(client_id: str, request: Request):
                  for g in package_chat.res.client_grants(s,client_id)]
     return {'client':dict(client),
             'plugin_access':package_chat.chosen_plugins(s,STATE_ROOT,client_id),
-            'resources':resources,'users':users,'permissions':permissions,'enabled_packages':sorted(enabled)}
+            'resources':resources,'users':users,'permissions':permissions,'enabled_packages':sorted(enabled),
+            'door':{'available':bool(request.app.state.door_url),'enabled':door.store.door_open(s,client_id)}}
 
 class ClientUpdateIn(BaseModel):
     name: str; slug: str; codex_model: str | None = None
@@ -1609,6 +1612,45 @@ def job_secret_root(app_instance) -> Path:
     """Per-job credential folders, under the secret store and outside every conversation folder."""
     return Path(app_instance.state.secrets.root) / 'jobs'
 
+def prepare_turn(s, row, cid, jid, secret_dir: Path):
+    """What one turn of a conversation works with, for a chat in Bob and for the door (server.door) alike: its
+    scope (checked against the person's grants now), its workspace with the plugins' skills and the client wiki,
+    this job's keys and the person's sign-ins in `secret_dir`, and the environment Bob's tool server starts with.
+    Returns (scope, workspace, wiki_view, environment)."""
+    scope = package_chat.conversation_scope(s,row,STATE_ROOT,ROOT)
+    workspace, state_root = conversation_runtime(row['workspace_id'])
+    prepare_workspace(workspace, scope.packages, ROOT, ROOT/'skills')
+    wiki_names = client_folder_names(s,row['client_instance_id'])
+    client_wiki_root = client_wiki(STATE_ROOT,row['client_instance_id'])
+    for page, origin in package_chat.declared_knowledge(scope):
+        ensure_wiki_page(client_wiki_root, page, origin, wiki_names)
+    if scope.focus:
+        ensure_account_info(row['client_instance_id'], wiki_folder(scope.focus.external_id, scope.focus.id), scope.focus.name)
+    wiki_view = (state_root/'wiki', client_wiki_root)
+    # Bob reads the whole client wiki; plugins write through their runs (kernel.runtime.handover).
+    build_wiki_view(*wiki_view, [], wiki_names)
+    _safe_link(workspace/'wiki', wiki_view[0])
+    plugin_secrets=write_connections_file(s,row['client_instance_id'],scope,secret_dir)
+    sign_ins=write_sign_ins_file(s,row['user_id'],row['client_instance_id'],scope,secret_dir)
+    environment = {
+        'BOB_STATE_ROOT': str(state_root),
+        'BOB_SHARED_STATE_ROOT': str(STATE_ROOT),
+        'BOB_METADATA_DB': str(s.path),
+        'BOB_CLIENT_INSTANCE_ID': row['client_instance_id'],
+        'BOB_EXPLORATION_DIR': str(workspace / '.wings-it'),
+        'BOB_SCHEDULE_USER_ID': row['user_id'],
+        'BOB_SCHEDULE_CONVERSATION_ID': cid,
+        'BOB_HOST_JOB_ID': jid,
+    }
+    if plugin_secrets:
+        environment[ENV_CONNECTIONS] = plugin_secrets
+    environment.update(sign_ins)
+    environment['BOB_ACCOUNT_PERMISSION'] = scope.permission
+    environment.update(package_chat.scope_environment(scope, state_root))
+    # Pages Bob saves draw on each plugin's focus or only resource (kernel.memory.provenance).
+    environment['BOB_TURN_SOURCES'] = json.dumps(scope.sources())
+    return scope, workspace, wiki_view, environment
+
 async def run_job(app_instance,jid,cid,prompt,row,lock):
     s=app_instance.state.store
     async with lock:
@@ -1656,42 +1698,11 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     if sandbox_broken:
                         return SANDBOX_BROKEN_REPLY
                     return plugin_sign_in.handoff(s,row['user_id'],row['client_instance_id'],[p.name for p in scope.packages]) if auth_required else None
-                scope = package_chat.conversation_scope(s,row,STATE_ROOT,ROOT)
-                workspace, state_root = conversation_runtime(row['workspace_id'])
-                prepare_workspace(workspace, scope.packages, ROOT, ROOT/'skills')
-                wiki_names = client_folder_names(s,row['client_instance_id'])
-                client_wiki_root = client_wiki(STATE_ROOT,row['client_instance_id'])
-                for page, origin in package_chat.declared_knowledge(scope):
-                    ensure_wiki_page(client_wiki_root, page, origin, wiki_names)
-                if scope.focus:
-                    ensure_account_info(row['client_instance_id'], wiki_folder(scope.focus.external_id, scope.focus.id), scope.focus.name)
-                wiki_view = (state_root/'wiki', client_wiki_root)
-                # Bob reads the whole client wiki; plugins write through their runs (kernel.runtime.handover).
-                build_wiki_view(*wiki_view, [], wiki_names)
-                _safe_link(workspace/'wiki', wiki_view[0])
+                scope, workspace, wiki_view, environment = prepare_turn(s,row,cid,jid,job_secret_dir)
                 chat_media_root=workspace/'.chat-media'
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
-                plugin_secrets=write_connections_file(s,row['client_instance_id'],scope,job_secret_dir)
-                sign_ins=write_sign_ins_file(s,row['user_id'],row['client_instance_id'],scope,job_secret_dir)
-                environment = {
-                    'BOB_STATE_ROOT': str(state_root),
-                    'BOB_SHARED_STATE_ROOT': str(STATE_ROOT),
-                    'BOB_METADATA_DB': str(s.path),
-                    'BOB_CLIENT_INSTANCE_ID': row['client_instance_id'],
-                    'BOB_EXPLORATION_DIR': str(workspace / '.wings-it'),
-                    'BOB_SCHEDULE_USER_ID': row['user_id'],
-                    'BOB_SCHEDULE_CONVERSATION_ID': cid,
-                    'BOB_HOST_JOB_ID': jid,
-                }
-                if plugin_secrets:
-                    environment[ENV_CONNECTIONS] = plugin_secrets
-                environment.update(sign_ins)
-                environment['BOB_ACCOUNT_PERMISSION'] = scope.permission
-                environment.update(package_chat.scope_environment(scope, state_root))
                 focus = scope.focus
-                # Pages Bob saves draw on each plugin's focus or only resource (kernel.memory.provenance).
-                environment['BOB_TURN_SOURCES'] = json.dumps(scope.sources())
                 row=thread_on_client_brain(s,row)
                 brain=row['agent_backend']
                 s.run('UPDATE jobs SET brain=?,model=? WHERE id=?',(brain,brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),jid))
@@ -2210,3 +2221,6 @@ async def cancel(jid: str, request: Request):
         except (ProcessLookupError,PermissionError): pass
     runtime_log('job_cancel_requested',job_id=jid,conversation_id=row['conversation_id'],user_id=user['id'])
     return {'ok':True,'status':'cancelled'}
+
+# Last: the door's MCP app is mounted at the root, beneath every route above (server.door).
+door.attach(app)
