@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from kernel.runtime import data_log
 from kernel.catalog.manifest import PLACEHOLDER_PATTERN, PackageManifest
 
 RUN_TIMEOUT_SECONDS = 300
@@ -130,13 +131,17 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
     if sandbox == "bwrap":
         argv = _bwrap(argv, package_dir, resource, Path(python), extras)
     started = time.monotonic()
-    try:
-        completed = subprocess.run(argv, cwd=package_dir, env={**_minimal_env(resource, python), **extras.environment()},
-                                   preexec_fn=lambda: _limit(timeout), capture_output=True,
-                                   text=True, timeout=timeout, check=False)
-        code, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
-    except subprocess.TimeoutExpired as exc:
-        code, stdout, stderr = 124, _text(exc.stdout), stopped_message(timeout)
+    run_id = extras.result_dir.name if extras.result_dir else ""
+    # Bob records what the run writes, so old data can be cleared later (kernel.runtime.data_log, server.cleanup).
+    with data_log.watching(resource.data, manifest.name, command, run_id, os.environ.get("BOB_METADATA_DB", ""),
+                           os.environ.get("BOB_CLIENT_INSTANCE_ID", "")):
+        try:
+            completed = subprocess.run(argv, cwd=package_dir, env={**_minimal_env(resource, python), **extras.environment()},
+                                       preexec_fn=lambda: _limit(timeout), capture_output=True,
+                                       text=True, timeout=timeout, check=False)
+            code, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
+        except subprocess.TimeoutExpired as exc:
+            code, stdout, stderr = 124, _text(exc.stdout), stopped_message(timeout)
     result = RunResult(command=command, exit_code=code, stdout=stdout[-OUTPUT_LIMIT:],
                        stderr=stderr[-OUTPUT_LIMIT:], seconds=round(time.monotonic() - started, 2), sandbox=sandbox)
     _log(resource, manifest, result, extra_args or [])
