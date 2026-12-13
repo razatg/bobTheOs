@@ -1,6 +1,6 @@
 """What a person sees in the browser for the door: Bob's consent page when their app signs in, the approval page
-for a change their AI wants to make live, and one-time download links. Plus the Admin's switches (the door per
-client; plugins that run only on Bob) and what the Connect page shows.
+for a change their AI wants to make live, and one-time download links. Plus the Admin's door switch per client,
+the problems reported about a plugin, and what the Connect page shows.
 """
 
 from __future__ import annotations
@@ -170,14 +170,13 @@ async def set_client_door(client_id: str, body: Switch, request: Request):
     return {"enabled": body.enabled}
 
 
-@router.put("/api/admin/plugins/{name}/door")
-async def set_plugin_bob_only(name: str, body: Switch, request: Request):
-    """`enabled`: the plugin runs only on Bob; its code is never handed to anyone's computer."""
+@router.get("/api/admin/plugins/{name}/reports")
+async def plugin_reports(name: str, request: Request):
+    """Problems people's AIs reported about this plugin through the door (bob_report_problem)."""
     from server.packages_api import admin_only
 
-    admin = await admin_only(request)
-    door.set_bob_only(request.app.state.store, name, body.enabled, admin["id"])
-    return {"bob_only": body.enabled}
+    await admin_only(request)
+    return door.reports(request.app.state.store, name)
 
 
 @router.get("/api/connect")
@@ -192,8 +191,7 @@ async def connect_info(request: Request):
     client = member["client_instance_id"] if member else ""
     url = request.app.state.door_url
     return {"available": bool(url), "enabled": bool(url and client and door.door_open(store, client)),
-            "url": f"{url}/mcp" if url else "", "apps": door.connected_apps(store, person["id"], client) if client else [],
-            "bob_only": sorted(door.bob_only(store))}
+            "url": f"{url}/mcp" if url else "", "apps": door.connected_apps(store, person["id"], client) if client else []}
 
 
 @router.delete("/api/connect/apps")

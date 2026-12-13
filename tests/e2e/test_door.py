@@ -1,7 +1,7 @@
 """The door end to end: a person uses Bob from their own AI (an MCP client, as Claude or Codex is), through Bob
-running on a real port. Bob's sign-in and consent, their own tools, a pull on Bob and the files brought to
-their computer, the plugin's offline command run there, a page saved to the team's wiki, and a change made live
-only after they approve it in Bob. And the doors that stay shut.
+running on a real port. Bob's sign-in and consent, their own tools, every plugin command run on Bob and a file
+brought to their computer, a page saved to the team's wiki, a change made live only after they approve it in Bob,
+a problem reported to the plugin's Admin. And the doors that stay shut.
 """
 
 from __future__ import annotations
@@ -9,20 +9,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import io
 import json
-import os
 import re
 import secrets
 import socket
-import subprocess
-import sys
-import tempfile
 import threading
 import time
 import unittest
-import zipfile
-from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -128,7 +121,7 @@ def _result(answer) -> dict:
 
 
 class UseBobFromYourOwnAI(Door):
-    def test_pull_on_bob_crunch_here_save_for_the_team_and_make_live_only_after_approval(self):
+    def test_everything_runs_on_bob_she_gets_a_file_saves_for_the_team_and_makes_live_after_approval(self):
         self.open_door()
         asha = self.login("asha")
         self.sign_in("asha", asha)
@@ -144,17 +137,17 @@ class UseBobFromYourOwnAI(Door):
             seen["files"] = _result(await session.call_tool("bob_file_get", {"plugin": "e2e-ads", "account": "Main"}))
             seen["file"] = _result(await session.call_tool("bob_file_get", {
                 "plugin": "e2e-ads", "account": "Main", "path": "report_2026-11-01_2026-11-02.csv"}))
-            seen["plugin"] = _result(await session.call_tool("bob_plugin_get", {"plugin": "e2e-ads"}))
+            seen["summary"] = _result(await session.call_tool("bob_plugin_run", {"plugin": "e2e-ads", "command": "summary"}))
             return seen
 
         self.ai(token, look_and_pull)
         # Her own tools, and the door's; nothing that only makes sense in a chat in Bob.
         self.assertLessEqual({"bob_accounts", "bob_plugin_run", "bob_make_live", "bob_memory_save"}, seen["tools"])
         self.assertNotIn("bob_schedule_create", seen["tools"])
+        self.assertNotIn("bob_plugin_get", seen["tools"])                     # a plugin's code never leaves Bob
         plugin = next(p for p in seen["accounts"]["plugins"] if p["plugin"] == "e2e-ads")
         self.assertEqual(plugin["accounts"], [{"name": "Main", "permission": "read_write"}])   # not Second
-        self.assertEqual([c["command"] for c in plugin["run_here"]], ["summary"])
-        self.assertLessEqual({"report", "budget-propose", "budget-apply"}, {c["command"] for c in plugin["run_on_bob"]})
+        self.assertLessEqual({"report", "summary", "budget-propose", "budget-apply"}, {c["command"] for c in plugin["commands"]})
         # The pull ran on Bob, with the key and her sign-in Bob keeps; she gets the file once, by its link.
         self.assertEqual(seen["pull"].get("exit_code"), 0, seen["pull"])
         self.assertIn("report_2026-11-01_2026-11-02.csv", [f["path"] for f in seen["files"]["files"]])
@@ -162,18 +155,8 @@ class UseBobFromYourOwnAI(Door):
         self.assertEqual(csv.status_code, 200)
         self.assertIn("2026-11-01,11", csv.text)
         self.assertEqual(httpx.get(seen["file"]["download"]).status_code, 404)              # used once
-        # The plugin's offline command runs on her computer, on that file, with no key and no network.
-        here = Path(tempfile.mkdtemp(dir=self.base))
-        zipfile.ZipFile(io.BytesIO(httpx.get(seen["plugin"]["download"]).content)).extractall(here)
-        data = here / "data-main"
-        data.mkdir()
-        (data / "report_2026-11-01_2026-11-02.csv").write_text(csv.text)
-        account = next(a for a in seen["plugin"]["accounts"] if a["account"] == "Main")["environment"]
-        self.assertNotIn("PARTNER", json.dumps(account))                                    # never a key
-        ran = subprocess.run([sys.executable, "run.py", "summary"], cwd=here / "e2e-ads", capture_output=True, text=True,
-                             env={"PATH": os.environ["PATH"], **account, "BOB_DATA_DIR": str(data)}, timeout=60)
-        self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertIn("1 reports: spend 23, clicks 9", ran.stdout)
+        # The processing runs on Bob too.
+        self.assertIn("1 reports: spend 23, clicks 9", seen["summary"]["output"])
 
         async def save_and_propose(session):
             seen["saved"] = _result(await session.call_tool("bob_memory_save", {
@@ -254,21 +237,24 @@ class DoorsThatStayShut(Door):
         with self.assertRaises(Exception):
             self.ai(token, lambda s: _accounts(s))
 
-    def test_a_plugin_that_runs_only_on_bob_is_never_handed_out(self):
+    def test_a_result_that_looks_wrong_is_reported_to_the_plugins_admin_not_worked_around(self):
         self.open_door()
-        self._ok(self.client.put("/api/admin/plugins/e2e-ads/door", headers=self.admin, json={"enabled": True}))
         asha = self.login("asha")
         token = self.connect("asha", asha)
 
-        async def ask(session):
-            accounts = _result(await session.call_tool("bob_accounts", {}))
-            got = _result(await session.call_tool("bob_plugin_get", {"plugin": "e2e-ads"}))
-            return accounts, got
+        async def report(session):
+            return (_result(await session.call_tool("bob_report_problem", {
+                        "plugin": "e2e-ads", "command": "summary", "what_looked_wrong": "0 reports for a pulled week",
+                        "expected": "the week's spend"})),
+                    _result(await session.call_tool("bob_report_problem", {
+                        "plugin": "not-here", "what_looked_wrong": "x"})))
 
-        accounts, got = self.ai(token, ask)
-        plugin = next(p for p in accounts["plugins"] if p["plugin"] == "e2e-ads")
-        self.assertEqual(plugin["run_here"], [])
-        self.assertIn("runs only on Bob", got["error"])
+        filed, refused = self.ai(token, report)
+        self.assertTrue(filed.get("reported"), filed)
+        self.assertIn("not one you can use here", refused["error"])
+        reports = self._ok(self.client.get("/api/admin/plugins/e2e-ads/reports", headers=self.admin))
+        self.assertEqual([(r["person"], r["client"], r["what"]) for r in reports], [("asha", "Acme", "0 reports for a pulled week")])
+        self.assertEqual(asha.client.get("/api/admin/plugins/e2e-ads/reports", headers=asha).status_code, 403)
 
 
 async def _accounts(session):

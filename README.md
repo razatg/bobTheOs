@@ -50,11 +50,12 @@ team brings from the folders that already work on their machines.
 Bob is also an MCP server, **bob-growth-os**, at `<BOB_PUBLIC_URL>/mcp`. With it on, people ask Bob's plugins and memory from
 the AI they already use:
 
-- **Bob keeps:** sign-in, permissions, keys and people's platform sign-ins; pulls (commands marked
-  `needs: network`, which run on Bob); saving to the wiki; making changes live, only after the person
-  approves the exact change in Bob (in their app where it can ask, else on a link to Bob).
-- **Their computer does:** the heavy work on what was pulled. Their AI downloads the files and the approved
-  plugin and runs its offline commands there. An Admin can keep a plugin's code on Bob ("runs only on Bob").
+- **Bob does all of a plugin's work:** sign-in, permissions, keys and people's platform sign-ins; every plugin
+  command (pulls, processing, proposals); saving to the wiki; making changes live, only after the person
+  approves the exact change in Bob (in their app where it can ask, else on a link to Bob). A plugin's code
+  never leaves Bob: to the person's AI a plugin is its tools.
+- **Their AI** asks, reads Bob's answers, and can download a file Bob made when the person wants the file itself.
+  If a result looks wrong it reports it (bob_report_problem): the plugin's Admin sees it on its page in Bob.
 
 **Switch it on:**
 1. Set `BOB_PUBLIC_URL` in `.env` to Bob's address (`https://bob.example.com`) and restart. Claude Desktop

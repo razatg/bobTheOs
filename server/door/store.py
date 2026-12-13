@@ -1,5 +1,5 @@
 """The door's tables: the apps people connected (Claude, Codex), the sign-ins in flight, the tokens Bob issued,
-the approvals asked for from outside Bob, and which clients and plugins the door is open to.
+the approvals asked for from outside Bob, the problems reported, and which clients the door is open to.
 
 Tokens and codes are stored only as SHA-256 hashes: a copy of the database gives no one a way in.
 """
@@ -31,8 +31,9 @@ CREATE INDEX IF NOT EXISTS idx_door_tokens_user ON door_tokens(user_id, client_i
 CREATE TABLE IF NOT EXISTS door_clients (
   client_instance_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, changed_by TEXT, changed_at REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS door_bob_only (
-  plugin TEXT PRIMARY KEY, changed_by TEXT, changed_at REAL NOT NULL
+CREATE TABLE IF NOT EXISTS door_reports (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_instance_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+  plugin TEXT NOT NULL, command TEXT NOT NULL, what TEXT NOT NULL, expected TEXT NOT NULL, created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS door_approvals (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_instance_id TEXT NOT NULL, plugin TEXT NOT NULL,
@@ -82,16 +83,13 @@ def set_door_open(store, client_instance_id: str, enabled: bool, admin: str) -> 
                   (now(), client_instance_id))
 
 
-def bob_only(store) -> set[str]:
-    """Plugins whose code never leaves Bob: through the door every command of theirs runs on Bob."""
-    return {row["plugin"] for row in store.all("SELECT plugin FROM door_bob_only")}
-
-
-def set_bob_only(store, plugin: str, only: bool, admin: str) -> None:
-    if only:
-        store.run("INSERT OR REPLACE INTO door_bob_only VALUES (?,?,?)", (plugin, admin, now()))
-    else:
-        store.run("DELETE FROM door_bob_only WHERE plugin=?", (plugin,))
+def reports(store, plugin: str) -> list[dict]:
+    """Problems people's AIs reported about a plugin, newest first, with who and which client."""
+    rows = store.all("SELECT r.*, u.email_or_identifier AS person, c.display_name AS client FROM door_reports r "
+                     "JOIN users u ON u.id=r.user_id JOIN client_instances c ON c.id=r.client_instance_id "
+                     "WHERE r.plugin=? ORDER BY r.created_at DESC LIMIT 200", (plugin,))
+    return [{key: row[key] for key in ("person", "client", "command", "what", "expected", "created_at")}
+            for row in rows]
 
 
 def revoke_person(store, user_id: str, client_instance_id: str) -> int:

@@ -19,11 +19,14 @@ from server.door.connections import Connections
 
 NAME = "bob-growth-os"   # what apps call it; the name people give it when they add it
 INSTRUCTIONS = (
-    "Bob is the team's growth OS: its plugins, accounts and memory. Start with bob_accounts. Commands that call out "
-    "(pulls) run on Bob with bob_plugin_run; to work on the results here, get the files (bob_file_get) and the "
-    "plugin (bob_plugin_get) and run its offline commands on this computer. Save what the team should keep with "
-    "bob_memory_save, after the person agrees. Changes go live only with bob_make_live, after the person approves "
-    "the exact proposal in Bob. Never ask the person for keys or passwords.")
+    "Bob is the team's growth OS: its plugins, accounts and memory. Start with bob_accounts. Every plugin command "
+    "runs on Bob, with bob_plugin_run; changes go live only with bob_make_live, after the person approves the exact "
+    "proposal in Bob. Use Bob's tools as they are: a plugin is its tools, never code to read, patch or redo. If a "
+    "result looks wrong, say so plainly and report it with bob_report_problem instead of working around it. For "
+    "numbers the team will rely on, use Bob's tools (its analysis tools for questions the plugins don't answer "
+    "directly); get a file with bob_file_get only when the person wants the file itself or needs it with files of "
+    "their own. Save what the team should keep with bob_memory_save, after the person agrees. Never ask the person "
+    "for keys or passwords.")
 
 
 def build(connections: Connections, public_url: str) -> Server:
