@@ -49,6 +49,7 @@ class ResourceSettingsIn(BaseModel):
 class ResourceUpdateIn(BaseModel):
     name: str | None = None
     is_active: bool | None = None
+    external_id: str | None = None   # correct the resource's own id; its wiki folder and decisions move with it
 
 
 class GoalsIn(BaseModel):
@@ -647,12 +648,7 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
     if body.package_name not in res.enabled_packages(store, client_id):
         raise HTTPException(409, f"switch {body.package_name} on for this client first")
     # The slug is the resource's folder in the client wiki; it stays put if the resource is renamed.
-    external = body.external_id.strip()
-    if external and not EXTERNAL_ID.match(external):
-        raise HTTPException(400, "the id may use letters, digits, dot, dash and underscore (up to 64), e.g. 123456789")
-    declared = manifest.resource_id if manifest else {}
-    if declared and not re.fullmatch(declared["pattern"], external):
-        raise HTTPException(400, f"enter the {declared['label']}")
+    external = _checked_external_id(body.external_id, manifest)
     resource = _lifecycle(lambda: res.create_resource(store, client_id, body.package_name, body.name, user["id"],
                                                       external_id=external or wiki_slug(body.name)))
     paths = res.resource_paths(state_root(), resource)
@@ -660,6 +656,17 @@ async def create_client_resource(client_id: str, body: ResourceIn, request: Requ
     if sample and sample.inputs.exists():
         shutil.copytree(sample.inputs, paths.inputs, dirs_exist_ok=True)
     return resource_payload(store, resource)
+
+
+def _checked_external_id(value: str, manifest) -> str:
+    """A resource's own id as the Admin typed it, checked like the plugin declares it (package.yaml `resource_id`)."""
+    external = value.strip()
+    if external and not EXTERNAL_ID.match(external):
+        raise HTTPException(400, "the id may use letters, digits, dot, dash and underscore (up to 64), e.g. 123456789")
+    declared = manifest.resource_id if manifest else {}
+    if declared and not re.fullmatch(declared["pattern"], external):
+        raise HTTPException(400, f"enter the {declared['label']}")
+    return external
 
 
 @router.post("/api/admin/clients/{client_id}/resources/{resource_id}/inputs/{name}")
@@ -698,7 +705,8 @@ async def set_resource_settings(client_id: str, resource_id: str, body: Resource
 
 @router.patch("/api/admin/clients/{client_id}/resources/{resource_id}")
 async def update_client_resource(client_id: str, resource_id: str, body: ResourceUpdateIn, request: Request):
-    """Rename a resource (its wiki folder stays put) or switch it off (its chats can no longer open it)."""
+    """Rename a resource (its wiki folder stays put), switch it off (its chats can no longer open it), or correct
+    its own id (its wiki folder and decisions move to the new id)."""
     await admin_for(request, client_id)
     store = request.app.state.store
     resource = _resource(store, client_id, resource_id)
@@ -706,7 +714,21 @@ async def update_client_resource(client_id: str, resource_id: str, body: Resourc
     if name == "":
         raise HTTPException(400, "a resource needs a name")
     updated = _lifecycle(lambda: res.update_resource(store, resource, name=name, is_active=body.is_active))
+    if body.external_id is not None and body.external_id.strip() != updated.external_id:
+        manifest = plugin_manifests(store, state_root()).get(resource.package_name)
+        external = _checked_external_id(body.external_id, manifest) or wiki_slug(updated.name)
+        updated = _lifecycle(lambda: res.change_external_id(store, state_root(), updated, external))
     return resource_payload(store, updated)
+
+
+@router.delete("/api/admin/clients/{client_id}/resources/{resource_id}")
+async def delete_client_resource(client_id: str, resource_id: str, request: Request):
+    """Remove a resource: its settings, goals and access go; its chats lose it; its wiki and data are kept."""
+    await admin_for(request, client_id)
+    store = request.app.state.store
+    resource = _resource(store, client_id, resource_id)
+    res.delete_resource(store, resource)
+    return {"deleted": resource.id, "name": resource.name}
 
 
 @router.put("/api/admin/clients/{client_id}/resources/{resource_id}/goals")

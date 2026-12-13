@@ -680,6 +680,42 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(revoke.status_code,200,revoke.text)
         self.assertIsNone(s.one('SELECT 1 FROM resource_grants WHERE user_id=? AND resource_id=?',(uid,account_id)))
 
+    def test_admin_corrects_an_accounts_id_and_its_history_moves_with_it(self):
+        admin_csrf=self.bootstrap(); s=self.app.state.store; h={'X-CSRF-Token':admin_csrf}
+        client_id=s.one('SELECT id FROM client_instances')['id']
+        account={'id':add_google_account(s,client_id,'typo-account','1112223333','Typo Account')}
+        from server.packages_api import state_root
+        root=state_root()
+        wiki=root/'clients'/client_id/'wiki'/'1112223333'; wiki.mkdir(parents=True); (wiki/'About.md').write_text('# About')
+        decisions=root/'decisions'/'1112223333'; decisions.mkdir(parents=True); (decisions/'decisions.sqlite').write_text('')
+        url=f'/api/admin/clients/{client_id}/resources/{account["id"]}'
+        self.assertEqual(self.client.patch(url,headers=h,json={'external_id':'not an id!'}).status_code,400)
+        fixed=self.client.patch(url,headers=h,json={'name':'Typo Account','external_id':'4445556666'})
+        self.assertEqual(fixed.status_code,200,fixed.text)
+        self.assertEqual(fixed.json()['external_id'],'4445556666')
+        self.assertTrue((root/'clients'/client_id/'wiki'/'4445556666'/'About.md').is_file())
+        self.assertTrue((root/'decisions'/'4445556666'/'decisions.sqlite').is_file())
+        self.assertFalse(wiki.exists())
+        taken=root/'clients'/client_id/'wiki'/'9990001111'; taken.mkdir(parents=True)
+        clash=self.client.patch(url,headers=h,json={'external_id':'9990001111'})
+        self.assertEqual(clash.status_code,400,clash.text)
+        self.assertEqual(s.one('SELECT external_id FROM resources WHERE id=?',(account['id'],))['external_id'],'4445556666')
+        self.assertTrue((root/'clients'/client_id/'wiki'/'4445556666'/'About.md').is_file())
+
+    def test_admin_deletes_an_account_and_keeps_its_wiki(self):
+        admin_csrf=self.bootstrap(); s=self.app.state.store; h={'X-CSRF-Token':admin_csrf}
+        client_id=s.one('SELECT id FROM client_instances')['id']
+        account={'id':add_google_account(s,client_id,'old-account','7778889999','Old Account')}
+        admin=s.one("SELECT id FROM users WHERE role='admin'")['id']
+        self.client.post(f'/api/admin/clients/{client_id}/resources/{account["id"]}/grants',headers=h,json={'user_id':admin,'permission':'read'})
+        from server.packages_api import state_root
+        wiki=state_root()/'clients'/client_id/'wiki'/'7778889999'; wiki.mkdir(parents=True); (wiki/'About.md').write_text('# About')
+        gone=self.client.delete(f'/api/admin/clients/{client_id}/resources/{account["id"]}',headers=h)
+        self.assertEqual(gone.status_code,200,gone.text)
+        self.assertIsNone(s.one('SELECT 1 FROM resources WHERE id=?',(account['id'],)))
+        self.assertIsNone(s.one('SELECT 1 FROM resource_grants WHERE resource_id=?',(account['id'],)))
+        self.assertTrue((wiki/'About.md').is_file())
+
     def test_conversation_runtime_shares_the_clients_memory_and_drops_old_credential_copies(self):
         from server import app as app_module
 

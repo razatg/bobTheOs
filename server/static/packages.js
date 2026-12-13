@@ -224,8 +224,9 @@
 
   function renderUploadedSetup(holder, p, clientId, clientStatus, again) {
     const hasSettings = (p.resource_settings || []).length > 0;
-    const rows = p.resources.map((r) => `<tr data-resource-row="${esc(r.id)}"><td><input data-resource-name value="${esc(r.name)}"><br><span class="admin-note">id ${esc(r.external_id)}</span>
-        <label><input type="checkbox" data-resource-active ${r.is_active ? 'checked' : ''}> ACTIVE</label> <button data-save-resource="${esc(r.id)}">SAVE</button></td>
+    const rows = p.resources.map((r) => `<tr data-resource-row="${esc(r.id)}"><td><input data-resource-name value="${esc(r.name)}"><br><label class="admin-note">id <input data-resource-id value="${esc(r.external_id)}" title="Correct a mistyped id; its wiki and decisions move with it"></label>
+        <label><input type="checkbox" data-resource-active ${r.is_active ? 'checked' : ''}> ACTIVE</label> <button data-save-resource="${esc(r.id)}">SAVE</button>
+        <button class="danger" data-delete-resource="${esc(r.id)}" data-resource-label="${esc(r.name)}">DELETE</button></td>
       <td>${p.inputs.map((i) => `<div>${esc(i.name)}: ${esc((r.inputs[i.name] || ['missing']).join(', '))} <input type="file" data-res="${esc(r.id)}" data-input="${esc(i.name)}"></div>`).join('') || 'No data needed'}</td>
       <td>${hasSettings ? settingsForm(p.resource_settings, r.settings, r.set_settings || [], r.id) : ''}${goalsForm(r)}</td></tr>`).join('');
     const shared = p.client_settings || [];
@@ -256,7 +257,15 @@
     holder.querySelectorAll('[data-save-resource]').forEach((button) => {
       const row = button.closest('[data-resource-row]');
       button.onclick = () => act('Saved.', () => call(`/api/admin/clients/${clientId}/resources/${button.dataset.saveResource}`, {
-        method: 'PATCH', json: { name: row.querySelector('[data-resource-name]').value, is_active: row.querySelector('[data-resource-active]').checked } }));
+        method: 'PATCH', json: { name: row.querySelector('[data-resource-name]').value, is_active: row.querySelector('[data-resource-active]').checked,
+          external_id: row.querySelector('[data-resource-id]').value } }));
+    });
+    holder.querySelectorAll('[data-delete-resource]').forEach((button) => {
+      button.onclick = () => {
+        const name = button.dataset.resourceLabel;
+        if (!confirm(`Delete ${name}? Its settings, goals and who may open it are removed, and its chats lose it. Its wiki and data are kept: adding it again with the same id finds them.`)) return;
+        act(`${name} deleted.`, () => call(`/api/admin/clients/${clientId}/resources/${button.dataset.deleteResource}`, { method: 'DELETE' }));
+      };
     });
     holder.querySelectorAll('[data-save-goals]').forEach((button) => {
       button.onclick = () => act('Goals saved.', () => {

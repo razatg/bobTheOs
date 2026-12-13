@@ -177,6 +177,33 @@ def update_resource(store: Store, resource: Resource, *, name: str | None = None
     return get_resource(store, resource.client_instance_id, resource.id)
 
 
+def change_external_id(store: Store, state_root: Path, resource: Resource, external_id: str) -> Resource:
+    """Correct a resource's own id (e.g. a mistyped ad account id). Its wiki folder and its decisions are named
+    after that id, so both move with it; a run's data folder is named after Bob's id and stays put."""
+    from kernel.memory.wiki import client_wiki, wiki_folder
+
+    old, new = wiki_folder(resource.external_id, resource.id), wiki_folder(external_id, resource.id)
+    moves = [(base / old, base / new) for base in (client_wiki(state_root, resource.client_instance_id),
+                                                   state_root / "decisions")] if old != new else []
+    for source, target in moves:
+        if source.exists() and target.exists():
+            raise ValueError(f"both {old} and {new} already have saved history in {target.parent.name}; "
+                             "nothing was changed")
+    updated = update_resource(store, resource, external_id=external_id)
+    for source, target in moves:
+        if source.exists():
+            source.rename(target)
+    return updated
+
+
+def delete_resource(store: Store, resource: Resource) -> None:
+    """Remove a resource from the client: its settings, goals and who may open it. Its chats lose it, as when it
+    is switched off. Its wiki folder, decisions and data are kept, so adding it again with the same id finds
+    its history."""
+    store.run("DELETE FROM resource_grants WHERE resource_id=?", (resource.id,))
+    store.run("DELETE FROM resources WHERE id=? AND client_instance_id=?", (resource.id, resource.client_instance_id))
+
+
 def get_resource(store: Store, client_instance_id: str, resource_id: str) -> Resource:
     row = store.one("SELECT * FROM resources WHERE id=? AND client_instance_id=?", (resource_id, client_instance_id))
     if not row:
