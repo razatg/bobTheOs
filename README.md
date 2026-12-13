@@ -47,7 +47,7 @@ team brings from the folders that already work on their machines.
 
 ### Use Bob from your own Claude or Codex
 
-Bob is also an MCP server, at `<BOB_PUBLIC_URL>/mcp`. With it on, people ask Bob's plugins and memory from
+Bob is also an MCP server, **bob-growth-os**, at `<BOB_PUBLIC_URL>/mcp`. With it on, people ask Bob's plugins and memory from
 the AI they already use:
 
 - **Bob keeps:** sign-in, permissions, keys and people's platform sign-ins; pulls (commands marked
@@ -64,9 +64,9 @@ the AI they already use:
    everyone in that client.
 
 **Connect (each person, once):** Bob's panel shows YOUR OWN AI with the line for each app:
-- Claude Desktop: Settings → Connectors → Add custom connector → the address
-- Claude Code: `claude mcp add --transport http bob <BOB_PUBLIC_URL>/mcp`
-- Codex: `codex mcp add bob --url <BOB_PUBLIC_URL>/mcp`
+- Claude Desktop: Settings → Connectors → Add custom connector → name `bob-growth-os`, the address
+- Claude Code: `claude mcp add --transport http bob-growth-os <BOB_PUBLIC_URL>/mcp`
+- Codex: `codex mcp add bob-growth-os --url <BOB_PUBLIC_URL>/mcp`
 
 A browser opens Bob's sign-in, then "Allow … to use Bob as you". Nothing else to install.
 

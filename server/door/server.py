@@ -17,6 +17,7 @@ from mcp.server.lowlevel.server import Server
 from server.door import approvals, tools
 from server.door.connections import Connections
 
+NAME = "bob-growth-os"   # what apps call it; the name people give it when they add it
 INSTRUCTIONS = (
     "Bob is the team's growth OS: its plugins, accounts and memory. Start with bob_accounts. Commands that call out "
     "(pulls) run on Bob with bob_plugin_run; to work on the results here, get the files (bob_file_get) and the "
@@ -43,7 +44,7 @@ def build(connections: Connections, public_url: str) -> Server:
             return _waiting(found, arguments, public_url)
         return await found.call(name, arguments)
 
-    return Server("bob", instructions=INSTRUCTIONS, on_list_tools=list_tools, on_call_tool=call_tool)
+    return Server(NAME, instructions=INSTRUCTIONS, on_list_tools=list_tools, on_call_tool=call_tool)
 
 
 async def _connection(connections: Connections):
