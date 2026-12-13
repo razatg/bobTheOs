@@ -1,16 +1,19 @@
-# Bob plugin contract · ver_1.1
+# Bob plugin contract · ver_1.2
 
 The agreement between Bob and every plugin: what a plugin is, what its `package.yaml` says, how Bob runs it and
 what a run is given. A plugin meets Bob **only** through this contract. It imports nothing of Bob's, so it can
 live in its own repository and run unchanged wherever Bob runs it.
 
-- **Versions.** A minor step only adds (Bob on ver_1.1 runs ver_1.0 plugins); a major step changes or removes
+- **Versions.** A minor step only adds (Bob on ver_1.2 runs ver_1.1 and ver_1.0 plugins); a major step changes or removes
   something. Bob refuses a plugin written for a contract it doesn't speak.
+- **What ver_1.2 added to ver_1.1:** a command's `needs: network`. A plugin that declares `network` marks each
+  command that calls those hosts; every other command runs offline, wherever Bob runs it (on Bob, or on the
+  computer of someone using Bob from their own Claude or Codex). Commands that make changes live always call out.
 - **What ver_1.1 added to ver_1.0:** `python: pyproject.toml` (pinned libraries), a command's `about` and `args`,
   and the repository layout below (README.md, CHANGELOG.md and a `test`, which ver_1.0 plugins are only warned
   about).
 - **Checked by** `contract/check.py` (`python -m contract.check <folder>`), the same checks Bob runs when a
-  plugin is submitted, and by the GitHub Action `razatg/bobTheOs/contract@ver_1.1` on every push.
+  plugin is submitted, and by the GitHub Action `razatg/bobTheOs/contract@ver_1.2` on every push.
 - **For plugin authors:** the checklist is `docs/plugin-sop-user.md`; the easiest start is `contract/template`.
 
 ## 1. What a plugin is
@@ -43,7 +46,7 @@ Bob's or of another plugin.
 ```yaml
 name: growthos                  # 2-40 lowercase letters, digits, dashes; unique; kept across updates
 version: 3                      # its own release number: raise it for each release (CHANGELOG.md entry)
-contract: ver_1.1               # the contract it was written for (not its version)
+contract: ver_1.2               # the contract it was written for (not its version)
 owner: growth-analytics
 use_when: >-                    # when Bob should use it, in the words people would use
   IRF and funnel questions: installs, registrations, FTU, funnel ratios by city and month, target misses.
@@ -52,6 +55,7 @@ commands:
   funnel:
     run: python run.py funnel --out {data}
     about: Funnel ratios by city for a month, with the cities that missed their target
+    needs: network             # it reads the reporting database (network, below)
     args:
       month: {type: text, about: "YYYY-MM; the last full month when left out"}
       city: {type: text, about: "one city, or every city when left out"}
@@ -69,16 +73,17 @@ resources: false
 |---|---|
 | `name`, `owner`, `use_when` | Who it is, who owns it, and when Bob picks it. `use_when` is required |
 | `version` | Its release number, a whole number from 1. Each release raises it and adds a `CHANGELOG.md` entry |
-| `contract` | `ver_1.1` (or `ver_1.0`). Without it, Bob reads it as ver_1.0 |
+| `contract` | `ver_1.2` (or an older one). Without it, Bob reads it as ver_1.0 |
 | `python` | `pyproject.toml` (ver_1.1): its `[project] dependencies`, each pinned `name==version`, with a `uv.lock`. Or a list of names. Libraries Bob doesn't ship and that aren't on Bob's list (`kernel/catalog/libraries.yaml`) wait for the Admin's approval once. Installs use pre-built wheels only |
-| `commands` | `name: <line it runs>`, or (ver_1.1) `name: {run, about, args}`. A line is `python <script>.py ...` or `python -m <module> ...` in the plugin, with no shell symbols. `{data}` is the run's data folder; `{inputs.<name>}` a declared input's file |
+| `commands` | `name: <line it runs>`, or (ver_1.1) `name: {run, about, args, needs}`. A line is `python <script>.py ...` or `python -m <module> ...` in the plugin, with no shell symbols. `{data}` is the run's data folder; `{inputs.<name>}` a declared input's file |
 | `about` (ver_1.1) | One sentence: what the command does. Bob's agent sees it; a tool made from the command says it |
+| `needs` (ver_1.2) | `network`: the command calls the plugin's `network` hosts, so it runs where its keys and sign-ins are (Bob). Leave it out for commands that only work on files: they run with no network, wherever they run. With `network`, at least one command is marked |
 | `args` (ver_1.1) | The options it takes, each passed as `--<name> <value>` (a `flag` as `--<name>`): `{type: text\|number\|choice\|flag, about, default, choices, required}`. Its `--help` must list each |
 | `test` | The command that checks it, with no keys and no network: `python -m unittest discover -s tests`. Required from ver_1.1 for a plugin with commands |
 | `timeout` | Seconds a command may run: 1 to 1800, default 300 |
 | `secrets` | Keys and settings it reads, under the exact names its code reads: `NAME: label`, or `{label, get_from, file: true}` (`file`: the run gets a path to a file holding it). The Admin enters each per client. Names starting `BOB_`, `LD_`, `PYTHON`, `DYLD_` and system names are reserved |
 | `sign_in` | Each person signs in to the service themselves: `{oauth2: {authorize_url, token_url, scopes, params}, app: {field: label \| {label, secret: true}}}`. The Admin enters the app once per environment; `client_id` and `client_secret` are required app fields |
-| `network` | Host names it calls. None: its runs have no network |
+| `network` | Host names it calls. None: its runs have no network. Only commands marked `needs: network` (and those that make changes live) get it |
 | `binaries` | Programs it needs on the machine (`ffmpeg`) |
 | `resources` | `false`: it needs no client data, and everyone in the client may use it once switched on. Default: it works on resources (accounts) the Admin adds |
 | `access` | With `resources: false`: `everyone` (default) or `chosen` (only people the Admin ticks) |

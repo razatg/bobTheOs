@@ -94,7 +94,7 @@ def fetch(link: str, target: Path) -> dict[str, str]:
         where = f"the folder {folder}" if folder else "the top of the repository"
         raise FetchError(f"not a Bob plugin: {where} has no package.yaml. Only a plugin can be submitted; "
                          "its author starts from Bob's plugin template (contract/template) and checks it with "
-                         "python -m contract.check (contract/ver_1.1.md in Bob's repository).")
+                         "python -m contract.check (contract/ver_1.2.md in Bob's repository).")
     target.mkdir(parents=True, exist_ok=True)
     root = target.resolve()
     for name in names:

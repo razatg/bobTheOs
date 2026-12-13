@@ -150,7 +150,8 @@ def run_package_command(args: argparse.Namespace) -> int:
         resource = ResourcePaths(Path(package["resources"][resource_name]))
         info = (package.get("resource_info") or {}).get(resource_name)
         handed = handover.prepare(manifest, resource, extra, personal=bool(package.get("personal")),
-                                  resource_info=dict(info, name=resource_name) if info is not None else None)
+                                  resource_info=dict(info, name=resource_name) if info is not None else None,
+                                  calls_out=manifest.calls_out(args.package_command, list(args.args or [])))
     except (OSError, ManifestError, RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2

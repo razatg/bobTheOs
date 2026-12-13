@@ -2,8 +2,8 @@
 # part of the contract a real plugin uses. The harness puts the platform's addresses in place of {PLATFORM}
 # and {SECURE_PLATFORM} (its https address, which Bob's sign-in needs).
 name: e2e-ads
-version: 1
-contract: ver_1.1
+version: 2
+contract: ver_1.2
 owner: bob-tests
 use_when: >-
   Spend, clicks and daily budgets of accounts on the e2e test ad platform (Bob's end-to-end tests only).
@@ -47,11 +47,16 @@ commands:
     args:
       from: {type: text, about: 'first day, YYYY-MM-DD', required: true}
       to: {type: text, about: 'last day, YYYY-MM-DD', required: true}
+    needs: network
+  summary:
+    run: python run.py summary
+    about: Totals of every report pulled so far, from the files alone (no network)
   budget-propose:
     run: python run.py budget-propose
     about: A proposal to change the account's daily budget, saved to the wiki, with its approval hash; changes nothing
     args:
       budget: {type: number, about: the new daily budget, required: true}
+    needs: network
   budget-apply:
     run: python run.py budget-apply
     about: Make an approved budget proposal live; runs only through bob_make_live

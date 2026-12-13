@@ -30,7 +30,7 @@ If there is no `package.yaml`, or Bob's check below finds errors, **do not fix i
 words, what is missing and that its author must add it in the repository and push a new commit or tag. Point
 them to Bob's plugin user guide (`docs/plugin-sop-user.md` in Bob's repository), which has the checklist, and to
 the plugin template in Bob's repository (`contract/template`), which is the easiest start. A repository can run
-the same check on every push with Bob's GitHub Action (`razatg/bobTheOs/contract@ver_1.1`). Never offer to
+the same check on every push with Bob's GitHub Action (`razatg/bobTheOs/contract@ver_1.2`). Never offer to
 write the missing parts yourself.
 
 ## 3. Read it like a new teammate would

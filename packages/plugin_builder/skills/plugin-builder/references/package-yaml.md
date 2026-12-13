@@ -1,12 +1,12 @@
 # package.yaml
 
 What a plugin's `package.yaml` says, to read one and explain its problems (its author writes it; Bob's full
-contract is `contract/ver_1.1.md` in Bob's repository). Example, for a plugin that answers funnel questions from
+contract is `contract/ver_1.2.md` in Bob's repository). Example, for a plugin that answers funnel questions from
 a read-only database:
 
 ```yaml
 name: growthos                   # lowercase letters, digits, dashes; unique; keep it on updates
-contract: ver_1.1                # the kernel contract it was written for
+contract: ver_1.2                # the kernel contract it was written for
 owner: ana@example.com
 use_when: >-                     # when Bob should use it, in one or two sentences
   IRF and funnel questions: installs, registrations, FTU, funnel ratios by city and month, target misses.
@@ -23,7 +23,7 @@ resources: false                 # its data is fetched or brought each time, not
 | Field | Meaning |
 |---|---|
 | `name`, `owner`, `use_when` | Identity, and when Bob picks it |
-| `contract` | The kernel contract it was written for: `ver_1.1` (or `ver_1.0`). Bob refuses one it doesn't speak. Not the plugin's own `version` |
+| `contract` | The kernel contract it was written for: `ver_1.2` (or an older one). Bob refuses one it doesn't speak. Not the plugin's own `version` |
 | `python` | `pyproject.toml` (ver_1.1): its `[project]` dependencies, each pinned `name==version`. Or a list of names. Ones not on Bob's list wait for the Admin's approval |
 | `secrets` | `NAME: label`, or `NAME: {label, get_from, file: true}`. The Admin enters each per client; the run gets it as the setting `NAME` (with `file: true`, or a name ending in `_FILE`, a path to a file holding it). Also all together as JSON in `$BOB_SECRETS_FILE` |
 | `network` | Host names it calls. None: no internet |

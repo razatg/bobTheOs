@@ -80,6 +80,17 @@ def report(args) -> None:
         page.write_text(f"# Spend {args.from_}..{args.to}\n\nSpend {spend}, clicks {clicks}.\n")
 
 
+def summary(_args) -> None:
+    """Works on the pulled files alone: no network, so it runs wherever Bob runs it."""
+    spend = clicks = 0.0
+    files = sorted(Path(os.environ["BOB_DATA_DIR"]).glob("report_*.csv"))
+    for path in files:
+        for line in path.read_text().splitlines()[1:]:
+            _, day_spend, day_clicks = line.split(",")
+            spend, clicks = spend + float(day_spend), clicks + float(day_clicks)
+    print(f"{len(files)} reports: spend {spend:g}, clicks {clicks:g}")
+
+
 def budget_propose(args) -> None:
     account, limit = os.environ["BOB_RESOURCE_ID"], settings().get("max_budget", 500)
     if args.budget > limit:
@@ -117,6 +128,7 @@ def main(argv: list[str]) -> int:
     one.add_argument("--from", dest="from_", required=True, help="first day, YYYY-MM-DD")
     one.add_argument("--to", required=True, help="last day, YYYY-MM-DD")
     one.set_defaults(func=report)
+    commands.add_parser("summary").set_defaults(func=summary)
     one = commands.add_parser("budget-propose")
     one.add_argument("--budget", type=float, required=True, help="the new daily budget")
     one.set_defaults(func=budget_propose)

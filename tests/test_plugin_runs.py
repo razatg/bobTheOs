@@ -138,6 +138,23 @@ class PluginRunTests(unittest.TestCase):
         self.assertIn("makes changes live", err.getvalue())
         self.assertFalse((self.root / "planner" / "applied.txt").exists())
 
+    def test_only_a_command_marked_needs_network_gets_the_network(self):
+        home = self.root / "planner"
+        (home / "package.yaml").write_text(PLUGIN.format(wiki="write").replace("contract: ver_1.0", "contract: ver_1.2")
+                                           .replace("  plan: python plan.py", "  plan: {run: python plan.py, needs: network}")
+                                           + "network: [api.example.com]\n")
+        given = {}
+
+        def run_command(manifest, package_dir, resource, command, args, **kwargs):
+            given[command] = kwargs["extras"].network
+            from kernel.runtime.run import RunResult
+            return RunResult(command=command, exit_code=0, stdout="{}", stderr="", seconds=0, sandbox="process")
+
+        with patch.object(cli, "run_command", run_command):
+            for command in ("plan", "brief"):
+                self.run_bob([command, "--output", "x.md"])
+        self.assertEqual(given, {"plan": True, "brief": False})   # brief works on files alone: no network
+
     def test_without_a_sign_in_a_run_goes_ahead_and_making_a_change_live_stops(self):
         code, out, _ = self.run_bob(["plan", "--output", "x.md"])
         self.assertEqual((code, json.loads(out.splitlines()[0])["sign_in"]), (0, False))

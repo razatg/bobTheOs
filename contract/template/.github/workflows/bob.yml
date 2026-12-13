@@ -6,6 +6,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: razatg/bobTheOs/contract@ver_1.1
+      - uses: razatg/bobTheOs/contract@ver_1.2
         with:
           folder: .          # in a repository of several plugins, the plugin's folder (e.g. google-ads)

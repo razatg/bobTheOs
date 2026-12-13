@@ -4,7 +4,7 @@
     python -m contract.check <plugin folder> --built-in # a plugin that ships inside Bob (packages/<name>)
     python -m contract.check <plugin folder> --no-tests # everything but running its test
 
-It runs, in order: the layout, package.yaml against the contract it names (contract/ver_1.1.md), Bob's own
+It runs, in order: the layout, package.yaml against the contract it names (contract/ver_1.2.md), Bob's own
 import checks (kernel.catalog.check), its libraries, that it imports nothing of Bob's, that each documented
 argument is one its command takes, and finally its own test the way Bob runs it: in a fresh folder, with no keys,
 and with no network when bubblewrap (bwrap) is on the machine. Exit code 1 when anything would stop the import.
@@ -64,7 +64,7 @@ def check(folder: Path, *, built_in: bool = False, run_tests: bool = True) -> Re
     manifest_file = folder / "package.yaml"
     if not manifest_file.is_file():
         return Report(folder, [Finding("error", "no package.yaml here: a plugin is a repository, or a folder of one, "
-                                                "with package.yaml at its top (contract/ver_1.1.md)")])
+                                                "with package.yaml at its top (contract/ver_1.2.md)")])
     text = manifest_file.read_text()
     try:
         manifest = load_manifest_text(text)

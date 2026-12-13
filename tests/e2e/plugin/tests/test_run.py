@@ -27,6 +27,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertIn("BOB_ERROR_CODE=SIGN_IN_REQUIRED", err.getvalue())
 
+    def test_summary_adds_up_the_pulled_reports_from_the_files_alone(self):
+        import tempfile
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as data:
+            Path(data, "report_a.csv").write_text("date,spend,clicks\n2026-11-01,10.5,3\n")
+            Path(data, "report_b.csv").write_text("date,spend,clicks\n2026-11-02,4.5,2\n")
+            out = io.StringIO()
+            with patch.dict(os.environ, {"BOB_DATA_DIR": data}), redirect_stdout(out):
+                self.assertEqual(run.main(["summary"]), 0)
+        self.assertIn("2 reports: spend 15, clicks 5", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

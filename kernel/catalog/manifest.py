@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shlex
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -22,8 +23,8 @@ RESERVED_NAMES = {"PATH", "HOME", "LANG", "PWD", "SHELL", "USER", "TMPDIR"}
 RESERVED_PREFIXES = ("BOB_", "LD_", "PYTHON", "DYLD_")
 PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 # The agreement between the kernel and every plugin: package.yaml's fields, how a command runs, what it returns.
-# A minor step only adds (a kernel on ver_1.1 runs ver_1.0 plugins); a major step changes or removes something.
-CONTRACT = "ver_1.1"   # ver_1.1 added: python: pyproject.toml, and a command's about and args
+# A minor step only adds (a kernel on ver_1.2 runs ver_1.1 and ver_1.0 plugins); a major step changes or removes something.
+CONTRACT = "ver_1.2"   # ver_1.1 added: python: pyproject.toml, a command's about and args; ver_1.2: needs: network
 PYPROJECT = "pyproject.toml"
 ARG_TYPES = ("text", "number", "choice", "flag")
 CONTRACT_PATTERN = re.compile(r"^ver_(\d+)\.(\d+)$")
@@ -125,7 +126,19 @@ class PackageManifest:
                                                                # turn ran it (kernel.memory.ledger)
     python_project: bool = False         # ver_1.1 `python: pyproject.toml`: its libraries, pinned, are the
                                          # [project] dependencies of its own pyproject.toml (python_requirements)
-    command_info: dict[str, dict[str, object]] = field(default_factory=dict)   # ver_1.1: {command: {about, args}}
+    command_info: dict[str, dict[str, object]] = field(default_factory=dict)   # {command: {about, args, needs}}
+
+    def calls_out(self, command: str, args: list[str]) -> bool:
+        """Whether a run may reach the network (its declared hosts), so runs where the keys are (hosted Bob):
+        a command marked `needs: network` (ver_1.2), one that makes changes live, or code that is none of its
+        commands. Any other command works offline, wherever it runs. Before ver_1.2 every command may."""
+        if not self.network:
+            return False
+        matched = matching_commands(self.commands, command, args)
+        if _minor(self.contract) < 2 or not matched:
+            return True
+        return any(name.endswith("-apply") or self.command_info.get(name, {}).get("needs") == "network"
+                   for name in matched)
 
     def _secret(self, name: str) -> str | dict[str, object]:
         if name not in self.secret_help and name not in self.secret_files:
@@ -224,6 +237,9 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     python = () if python_project else _names(raw.get("python"), "python", problems)
     if (python_project or command_info) and _minor(contract) < 1:
         problems.append("python: pyproject.toml and a command's about or args need contract: ver_1.1")
+    marked = [name for name, info in command_info.items() if info.get("needs")]
+    if marked and _minor(contract) < 2:
+        problems.append("a command's needs: network needs contract: ver_1.2")
     proposals = _names(raw.get("proposals"), "proposals", problems)
     requires = _names(raw.get("requires"), "requires", problems)
     produces = _names(raw.get("produces"), "produces", problems)
@@ -236,6 +252,9 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     sign_in = _sign_in(raw.get("sign_in"), problems)
     sandbox = _sandbox(raw, problems)
     resource_settings = _resource_settings(raw, sandbox["resources"], problems)
+    if sandbox["network"] and _minor(contract) >= 2 and not marked and not any(n.endswith("-apply") for n in commands):
+        problems.append("network: mark each command that calls those hosts with needs: network (the others run "
+                        "offline, wherever Bob runs them)")
     client_settings = parse_settings(raw.get("client_settings"), problems, "client_settings")
     resource_id = _resource_id(raw.get("resource_id"), problems)
     wiki = str(raw.get("wiki") or "").strip()
@@ -294,6 +313,32 @@ def python_requirements(manifest: PackageManifest, folder: Path) -> tuple[str, .
     if not isinstance(dependencies, list) or not all(isinstance(d, str) and d.strip() for d in dependencies):
         raise ManifestError([f"{PYPROJECT} [project] dependencies must be a list of requirements"])
     return tuple(d.strip() for d in dependencies)
+
+
+def matching_commands(commands: dict[str, str], command: str, args: list[str]) -> list[str]:
+    """The plugin's commands a run is: the command by name, or those whose code a `python ...` line runs
+    (`python -m apply ...`, `python apply/main.py ...`). Empty when it is none of them."""
+    if command in commands:
+        return [command]
+    if Path(command).name not in {"python", "python3"} or not args:
+        return []
+    ran = _code(["python", *args])
+    matched = []
+    for name, template in commands.items():
+        target = _code(shlex.split(template))
+        if ran and target and (ran == target or ran.startswith(target + ".") or target.startswith(ran + ".")):
+            matched.append(name)
+    return matched
+
+
+def _code(words: list[str]) -> str:
+    """The module a `python ...` line runs, dotted: `python -m apply x` and `python apply/__main__.py` -> apply."""
+    if len(words) >= 3 and words[1] == "-m":
+        return words[2]
+    if len(words) >= 2 and words[1].endswith(".py"):
+        module = words[1][:-3].lstrip("./").replace("/", ".")
+        return module.removesuffix(".__main__")
+    return ""
 
 
 def _minor(contract: str) -> int:
@@ -579,10 +624,15 @@ def _commands(value: object, problems: list[str],
 
 
 def _command_info(name: str, spec: Mapping[str, Any], problems: list[str]) -> dict[str, object]:
-    unknown = sorted(set(spec) - {"run", "about", "args"})
+    unknown = sorted(set(spec) - {"run", "about", "args", "needs"})
     if unknown:
-        problems.append(f"command '{name}' has unknown fields: {', '.join(unknown)} (run, about, args)")
+        problems.append(f"command '{name}' has unknown fields: {', '.join(unknown)} (run, about, args, needs)")
     info: dict[str, object] = {}
+    if "needs" in spec:
+        if spec["needs"] != "network":
+            problems.append(f"command '{name}': needs is network (it calls one of the plugin's network hosts)")
+        else:
+            info["needs"] = "network"
     about = spec.get("about")
     if about is not None:
         if not isinstance(about, str) or not about.strip():

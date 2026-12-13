@@ -1,7 +1,7 @@
 # example-report — a Bob plugin
 
 Start a new Bob plugin from this folder: copy it, rename it in `package.yaml` and `pyproject.toml`, and replace
-the example command with yours. What every field means: `contract/ver_1.1.md` in Bob's repository; what to check
+the example command with yours. What every field means: `contract/ver_1.2.md` in Bob's repository; what to check
 before you submit: `docs/plugin-sop-user.md` there.
 
 ## What it does

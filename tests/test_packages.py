@@ -290,13 +290,38 @@ class ManifestTests(unittest.TestCase):
         base = {"name": "ok", "use_when": "x"}
         self.assertEqual(parse_manifest(base).contract, "ver_1.0")            # no field: written for ver_1.0
         self.assertEqual(parse_manifest({**base, "contract": "ver_1.0"}).to_dict()["contract"], "ver_1.0")
-        for contract, expected in (("ver_2.0", "needs contract ver_2.0; this Bob speaks ver_1.1"),
+        for contract, expected in (("ver_2.0", "needs contract ver_2.0; this Bob speaks ver_1.2"),
                                    ("ver_1.9", "needs contract ver_1.9"), ("1.0", "must look like ver_1.0")):
             with self.subTest(contract=contract), self.assertRaises(ManifestError) as caught:
                 parse_manifest({**base, "contract": contract})
             self.assertIn(expected, str(caught.exception))
         for path in sorted(Path("packages").glob("*/package.yaml")):          # every plugin says which it needs
-            self.assertRegex(path.read_text(), r"\ncontract: ver_1\.[01]\n", path)
+            self.assertRegex(path.read_text(), r"\ncontract: ver_1\.[012]\n", path)
+
+    def test_ver_1_2_only_commands_marked_needs_network_reach_the_network(self):
+        raw = {"name": "ok", "use_when": "x", "contract": "ver_1.2", "network": ["api.example.com"], "commands": {
+            "fetch": {"run": "python -m tools.fetch", "about": "Pull the data", "needs": "network"},
+            "slice": {"run": "python -m tools.slice", "about": "Slice what was pulled"},
+            "bid-apply": {"run": "python -m tools.apply", "about": "Send approved changes"}}}
+        manifest = parse_manifest(raw)
+        self.assertEqual(parse_manifest(manifest.to_dict()).to_dict(), manifest.to_dict())   # round-trips
+        for command, args, calls_out in (
+                ("fetch", [], True), ("slice", [], False), ("bid-apply", [], True),       # changes always call out
+                ("python", ["-m", "tools.fetch"], True), ("python", ["-m", "tools.slice", "--x"], False),
+                ("python", ["other.py"], True)):                                           # unknown code: it may
+            with self.subTest(command=command, args=args):
+                self.assertEqual(manifest.calls_out(command, args), calls_out)
+        offline = {**raw, "network": []}
+        self.assertFalse(parse_manifest(offline).calls_out("fetch", []))
+        older = {**raw, "contract": "ver_1.1", "commands": {"slice": "python -m tools.slice"}}
+        self.assertTrue(parse_manifest(older).calls_out("slice", []))       # before ver_1.2 every command may
+        for broken, expected in (
+                ({**raw, "contract": "ver_1.1"}, "needs: network needs contract: ver_1.2"),
+                ({**raw, "commands": {"fetch": {"run": "x", "needs": "disk"}}}, "needs is network"),
+                ({**raw, "commands": {"slice": "python -m tools.slice"}}, "mark each command that calls")):
+            with self.subTest(expected=expected), self.assertRaises(ManifestError) as caught:
+                parse_manifest(broken)
+            self.assertIn(expected, str(caught.exception))
 
     def test_ver_1_1_plugins_pin_libraries_in_pyproject_and_describe_commands(self):
         from kernel.catalog.manifest import python_requirements

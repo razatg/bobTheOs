@@ -76,10 +76,11 @@ class Handover:
 
 def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
             environment: dict[str, str] | None = None, *, personal: bool = False,
-            resource_info: dict | None = None, proposal: tuple[dict, list[tuple[str, Path]]] | None = None
-            ) -> Handover:
+            resource_info: dict | None = None, proposal: tuple[dict, list[tuple[str, Path]]] | None = None,
+            calls_out: bool = True) -> Handover:
     """`personal`: a plugin only its author uses, not yet shared: it runs without its keys and network even
     when it declares them (it falls back to the files it is given) until the Admin makes it available.
+    `calls_out`: False for a command that works offline (PackageManifest.calls_out): it runs without network.
     `proposal`: an approved plan and the files it lists (as written in it, and where they are)."""
     env = environment if environment is not None else dict(os.environ)
     run_id = uuid.uuid4().hex[:12]
@@ -98,7 +99,7 @@ def prepare(manifest: PackageManifest, resource: ResourcePaths, args: list[str],
     sign_in = None if personal else _hand_sign_in(manifest, env, run_id, required=proposal is not None)
     handed_plan = _hand_proposal(*proposal, staged) if proposal else None
     extras = RunExtras(staged=staged if staged.exists() else None, secrets_file=secrets, result_dir=result_dir,
-                       network=bool(manifest.network) and not personal, variables=variables, secret_dir=secret_dir,
+                       network=bool(manifest.network) and calls_out and not personal, variables=variables, secret_dir=secret_dir,
                        sign_in_file=sign_in, proposal_file=handed_plan)
     cleanup = [path for path in (staged, secrets, secret_dir, sign_in, wiki and wiki.work) if path]
     return Handover(new_args, extras, handed, cleanup, wiki)
