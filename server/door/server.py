@@ -43,6 +43,9 @@ def build(connections: Connections, public_url: str) -> Server:
             return _door_tool(found, name, arguments, public_url)
         if name not in found.tools:
             return _error(f"{name} is not one of your tools here: see bob_accounts")
+        plugin = str(arguments.get("plugin") or "")
+        if plugin and plugin not in tools.offered(found):
+            return _error(f"{plugin} is not offered here: it is used in Bob itself. See bob_accounts for what is.")
         if name == "bob_make_live" and not await _approved(ctx, found, arguments, public_url):
             return _waiting(found, arguments, public_url)
         return await found.call(name, arguments)

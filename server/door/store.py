@@ -1,5 +1,5 @@
 """The door's tables: the apps people connected (Claude, Codex), the sign-ins in flight, the tokens Bob issued,
-the approvals asked for from outside Bob, the problems reported, and which clients the door is open to.
+the approvals asked for from outside Bob, the problems reported, which clients the door is open to and which plugins it offers.
 
 Tokens and codes are stored only as SHA-256 hashes: a copy of the database gives no one a way in.
 """
@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS door_tokens (
 CREATE INDEX IF NOT EXISTS idx_door_tokens_user ON door_tokens(user_id, client_instance_id);
 CREATE TABLE IF NOT EXISTS door_clients (
   client_instance_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, changed_by TEXT, changed_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS door_not_offered (
+  plugin TEXT PRIMARY KEY, changed_by TEXT, changed_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS door_reports (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, client_instance_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
@@ -81,6 +84,18 @@ def set_door_open(store, client_instance_id: str, enabled: bool, admin: str) -> 
     if not enabled:
         store.run("UPDATE door_tokens SET revoked_at=? WHERE client_instance_id=? AND revoked_at IS NULL",
                   (now(), client_instance_id))
+
+
+def not_offered(store) -> set[str]:
+    """Plugins the Admin keeps out of bob-growth-os (their output makes sense only in Bob, e.g. images)."""
+    return {row["plugin"] for row in store.all("SELECT plugin FROM door_not_offered")}
+
+
+def set_offered(store, plugin: str, offered: bool, admin: str) -> None:
+    if offered:
+        store.run("DELETE FROM door_not_offered WHERE plugin=?", (plugin,))
+    else:
+        store.run("INSERT OR REPLACE INTO door_not_offered VALUES (?,?,?)", (plugin, admin, now()))
 
 
 def reports(store, plugin: str) -> list[dict]:

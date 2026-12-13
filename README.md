@@ -56,6 +56,9 @@ the AI they already use:
   never leaves Bob: to the person's AI a plugin is its tools.
 - **Their AI** asks, reads Bob's answers, and can download a file Bob made when the person wants the file itself.
   If a result looks wrong it reports it (bob_report_problem): the plugin's Admin sees it on its page in Bob.
+- **What it offers:** every plugin the person can use, except Bob's own features (JTBD, Plugin Builder), and any
+  plugin an Admin keeps in Bob with its toggle "Offer in bob-growth-os" (Admin → Plugins → the plugin; on by
+  default). Switch it off for a plugin whose output only makes sense in Bob, such as images or video.
 
 **Switch it on:**
 1. Set `BOB_PUBLIC_URL` in `.env` to Bob's address (`https://bob.example.com`) and restart. Claude Desktop

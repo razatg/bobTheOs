@@ -61,10 +61,19 @@ def run(found, name: str, arguments: dict, public_url: str) -> dict:
     return file_put(found, str(arguments.get("name") or ""), str(arguments.get("content") or ""))
 
 
+def offered(found) -> set[str]:
+    """The plugins this person may use through the door: theirs here, less Bob's built-in features and those the
+    Admin keeps in Bob. Read on every call, so an Admin's change counts at once."""
+    from server.door.connections import builtin_names
+    return {package.name for package in found.scope.packages} - builtin_names() - door.not_offered(found_store())
+
+
 def accounts(found) -> dict:
-    manifests = _manifests(found)
+    manifests, shown = _manifests(found), offered(found)
     plugins = []
     for package in found.scope.packages:
+        if package.name not in shown:
+            continue
         manifest = manifests.get(package.name)
         entry = {"plugin": package.name, "label": package.label or package.name, "use_when": package.use_when,
                  "accounts": [{"name": r.name, "permission": r.permission} for r in package.resources]}
@@ -78,7 +87,7 @@ def accounts(found) -> dict:
 
 def report_problem(found, arguments: dict) -> dict:
     plugin, what = str(arguments.get("plugin") or "").strip(), str(arguments.get("what_looked_wrong") or "").strip()
-    if plugin not in {package.name for package in found.scope.packages}:
+    if plugin not in offered(found):
         raise DoorToolError(f"{plugin or 'that plugin'} is not one you can use here: see bob_accounts")
     if not what:
         raise DoorToolError("say what looked wrong")
@@ -128,7 +137,7 @@ def _root(found, plugin: str, account: str) -> Path:
     if not plugin:
         return found.workspace
     resources = ((found.scope.uploaded or {}).get(plugin) or {}).get("resources") or {}
-    if not resources:
+    if not resources or plugin not in offered(found):
         raise DoorToolError(f"{plugin} is not one you can use here: see bob_accounts")
     name = account or (next(iter(resources)) if len(resources) == 1 else "")
     if name not in resources:

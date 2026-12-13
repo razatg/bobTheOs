@@ -145,6 +145,8 @@ class UseBobFromYourOwnAI(Door):
         self.assertLessEqual({"bob_accounts", "bob_plugin_run", "bob_make_live", "bob_memory_save"}, seen["tools"])
         self.assertNotIn("bob_schedule_create", seen["tools"])
         self.assertNotIn("bob_plugin_get", seen["tools"])                     # a plugin's code never leaves Bob
+        self.assertFalse({"bob_plugin_fetch", "bob_plugin_submit"} & seen["tools"])   # Bob's own features stay in Bob
+        self.assertEqual([p["plugin"] for p in seen["accounts"]["plugins"]], ["e2e-ads"])   # no scheduler, no builder
         plugin = next(p for p in seen["accounts"]["plugins"] if p["plugin"] == "e2e-ads")
         self.assertEqual(plugin["accounts"], [{"name": "Main", "permission": "read_write"}])   # not Second
         self.assertLessEqual({"report", "summary", "budget-propose", "budget-apply"}, {c["command"] for c in plugin["commands"]})
@@ -255,6 +257,32 @@ class DoorsThatStayShut(Door):
         reports = self._ok(self.client.get("/api/admin/plugins/e2e-ads/reports", headers=self.admin))
         self.assertEqual([(r["person"], r["client"], r["what"]) for r in reports], [("asha", "Acme", "0 reports for a pulled week")])
         self.assertEqual(asha.client.get("/api/admin/plugins/e2e-ads/reports", headers=asha).status_code, 403)
+
+
+class KeptInBob(Door):
+    def test_a_plugin_the_admin_keeps_in_bob_is_neither_listed_nor_run_until_offered_again(self):
+        self.open_door()
+        self._ok(self.client.put(f"/api/admin/clients/{self.client_id}/packages/plugin-builder/enabled",
+                                 headers=self.admin, json={"enabled": True}))
+        admin_page = f"/api/admin/plugins/e2e-ads/door"
+        self.assertEqual(self._ok(self.client.get(admin_page, headers=self.admin)), {"available": True, "offered": True})
+        self._ok(self.client.put(admin_page, headers=self.admin, json={"enabled": False}))
+        asha = self.login("asha")
+        token = self.connect("asha", asha)
+
+        async def try_it(session):
+            return (_result(await session.call_tool("bob_accounts", {})),
+                    _result(await session.call_tool("bob_plugin_run", {"plugin": "e2e-ads", "command": "summary"})),
+                    _result(await session.call_tool("bob_report_problem", {"plugin": "e2e-ads", "what_looked_wrong": "x"})))
+
+        accounts, ran, reported = self.ai(token, try_it)
+        self.assertEqual(accounts["plugins"], [])
+        self.assertIn("not offered here", ran["error"])
+        self.assertIn("not one you can use here", reported["error"])
+        self._ok(self.client.put(admin_page, headers=self.admin, json={"enabled": True}))
+        accounts, ran, _ = self.ai(token, try_it)
+        self.assertEqual([p["plugin"] for p in accounts["plugins"]], ["e2e-ads"])
+        self.assertEqual(ran.get("exit_code"), 0, ran)
 
 
 async def _accounts(session):

@@ -170,6 +170,27 @@ async def set_client_door(client_id: str, body: Switch, request: Request):
     return {"enabled": body.enabled}
 
 
+@router.get("/api/admin/plugins/{name}/door")
+async def plugin_offered(name: str, request: Request):
+    """Whether bob-growth-os offers this plugin (shown once Bob has a public address)."""
+    from server.auth import current_user
+
+    person = await current_user(request)
+    if person["role"] != "admin":
+        raise HTTPException(403, "admin required")
+    return {"available": bool(request.app.state.door_url), "offered": name not in door.not_offered(request.app.state.store)}
+
+
+@router.put("/api/admin/plugins/{name}/door")
+async def set_plugin_offered(name: str, body: Switch, request: Request):
+    """Offer this plugin in bob-growth-os, or keep it in Bob (its output makes sense only there, e.g. images)."""
+    from server.packages_api import admin_only
+
+    admin = await admin_only(request)
+    door.set_offered(request.app.state.store, name, body.enabled, admin["id"])
+    return {"offered": body.enabled}
+
+
 @router.get("/api/admin/plugins/{name}/reports")
 async def plugin_reports(name: str, request: Request):
     """Problems people's AIs reported about this plugin through the door (bob_report_problem)."""

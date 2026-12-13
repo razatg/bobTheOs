@@ -19,9 +19,14 @@ from pathlib import Path
 from server.door import store as door
 
 IDLE_SECONDS = 30 * 60
-# Tools that make sense only inside a chat in Bob: scheduling creates Bob chats on a timer.
-NOT_THROUGH_THE_DOOR = {"bob_schedule_list", "bob_schedule_create", "bob_schedule_update", "bob_schedule_pause",
-                        "bob_schedule_resume", "bob_schedule_run_now", "bob_schedule_delete"}
+
+
+def builtin_names() -> set[str]:
+    """Bob's own features shipped as built-in plugins (JTBD's scheduler, Plugin Builder): parts of Bob's app, never
+    offered through the door."""
+    from kernel.catalog.builtin import builtin_packages
+    from server import app as bob
+    return {package.manifest().name for package in builtin_packages(bob.ROOT / "packages")}
 
 
 @dataclass
@@ -110,7 +115,9 @@ async def _serve(found: Connection) -> None:
     from server.agent_runner import bob_mcp_server
 
     command, args, cwd, tools = bob_mcp_server(found.environment)
-    found.tools = [name for name in tools if name not in NOT_THROUGH_THE_DOOR]
+    from lib.bob.mcp.tools import BOB_TOOLS
+    builtin = builtin_names()
+    found.tools = [name for name in tools if BOB_TOOLS.get(name) not in builtin]
     try:
         async with stdio_client(StdioServerParameters(command=command, args=args, cwd=cwd)) as (read, write):
             async with ClientSession(read, write) as session:

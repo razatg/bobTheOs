@@ -126,7 +126,7 @@
           ${p.personal && ['personal', 'tested'].includes(p.status) ? '<button id="pkg-share">APPROVE FOR CLIENT</button>' : ''}
           ${builtIn ? '' : `<a class="pkg-export" href="/api/admin/packages/${esc(p.id)}/export" download="${esc(p.name)}.zip">EXPORT ZIP</a>`}
           ${builtIn ? '' : '<button id="pkg-delete" class="danger">DELETE PLUGIN</button>'}</div>
-        ${builtIn ? '' : '<div id="pkg-reports" hidden></div>'}
+        ${builtIn ? '' : '<label id="pkg-door-row" class="admin-note" hidden><input type="checkbox" id="pkg-door"> Offer in bob-growth-os (people using Bob from their own Claude or Codex). Switch it off for a plugin whose output only makes sense in Bob, such as images or video.</label><div id="pkg-reports" hidden></div>'}
         ${p.personal ? `<p class="admin-note">From ${esc(p.personal.author)} for ${esc(p.personal.client)}: ${esc(p.personal.summary)}. ${p.status === 'personal' ? 'Until you approve it, only they can use it, with no internet or keys. ' : ''}Approving it makes it live, replaces any earlier copy and switches it on for that client.</p>` : ''}
         ${builtIn ? '' : `<h4>TEST RESULTS</h4>${results}`}</section>
       <div id="pkg-sign-in-app"></div>`;
@@ -136,6 +136,13 @@
     if (s?.sign_in) signInApp(p.name, $('#pkg-sign-in-app')).catch((x) => status(x.message, true));
     if (builtIn) return;
     const base = `/api/admin/packages/${p.id}`;
+    call(`/api/admin/plugins/${encodeURIComponent(p.name)}/door`).then((door) => {   // once Bob has a public address
+      if (!door.available || !$('#pkg-door')) return;
+      $('#pkg-door-row').hidden = false;
+      $('#pkg-door').checked = door.offered;
+      $('#pkg-door').onchange = (e) => act(e.target.checked ? 'Offered in bob-growth-os.' : 'Kept in Bob: bob-growth-os no longer offers it.',
+        () => call(`/api/admin/plugins/${encodeURIComponent(p.name)}/door`, { method: 'PUT', json: { enabled: e.target.checked } }));
+    }).catch(() => {});
     // Problems people's AIs reported about this plugin through the door (server.door.tools, bob_report_problem).
     call(`/api/admin/plugins/${encodeURIComponent(p.name)}/reports`).then((reports) => {
       if (!reports.length || !$('#pkg-reports')) return;
