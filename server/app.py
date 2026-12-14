@@ -1403,6 +1403,7 @@ async def my_packages(request: Request):
         # don't make it usable.
         state='not_live' if name not in builtin and not live else 'ready' if items else ('everyone' if given else 'no_access') if name in resourceless else 'no_resource' if name not in any_resource else 'no_access'
         out.append({'name':name,'label':labels.get(name,name),'use_when':' '.join(str(use_when).split()),'resources':items,'state':state,
+                    'questions':list(live.questions) if live else [],
                     **(plugin_sign_in.agent_info(s,user,client,name,items) if state!='not_live' else {})})
     return out
 

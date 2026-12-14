@@ -46,6 +46,7 @@
     const thread = await app().api('/api/conversations', { method: 'POST',
       body: JSON.stringify({ resource_id: app().selectedAccountId || null }) });
     await open(thread.id);
+    window.BobPanel?.nextQuestions().catch(() => {});
   };
   document.getElementById('open-threads').onclick = () => drawer('threads');
   document.getElementById('open-info').onclick = () => drawer('info');
