@@ -27,4 +27,5 @@ ENV PATH=/home/bob/.local/bin:$PATH \
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"
 ENTRYPOINT ["/usr/local/bin/bob-entrypoint"]
-CMD ["uv","run","uvicorn","server.app:app","--host","0.0.0.0","--port","8000"]
+# --no-sync: run what the image installed (no dev libraries); starting never downloads anything.
+CMD ["uv","run","--no-sync","uvicorn","server.app:app","--host","0.0.0.0","--port","8000"]

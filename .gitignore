@@ -93,3 +93,7 @@ backup/
 !contract/**/*.md
 !tests/e2e/**/*.md
 /docs/
+
+# This machine's own Docker settings and certificates (e.g. a company proxy's); never in the repo.
+docker-compose.override.yml
+docker/local-ca.pem

@@ -23,7 +23,9 @@ QUIET = {"DISABLE_UPDATES": "1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABL
          "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY": "1",
          # Same limit as Codex (tool_timeout_sec): a plugin run (bob_plugin_run) may take up to 30 minutes.
          "MCP_TOOL_TIMEOUT": "1900000"}
-PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "CLAUDE_CONFIG_DIR")
+# NODE_EXTRA_CA_CERTS: a company network that re-signs encrypted traffic (e.g. a proxy like Netskope) gives its
+# certificate this way, so Claude still reaches Anthropic. Unset everywhere else.
+PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "CLAUDE_CONFIG_DIR", "NODE_EXTRA_CA_CERTS")
 EXIT_CODE = re.compile(r"(?:exit code|exited with code)\s*:?\s*(\d+)", re.I)
 
 
