@@ -69,6 +69,9 @@ def _build(app, url: str):
 async def running(app):
     """For Bob's lifespan: the door's tables; with a public address, the door itself while Bob runs."""
     app.state.store.db.executescript(door.SCHEMA)
+    # Connections made before they had a kind of their own were listed as chats.
+    app.state.store.run("UPDATE conversations SET kind='door' WHERE kind='chat' AND id IN "
+                        "(SELECT conversation_id FROM door_connections)")
     url = public_url()
     if not url:
         yield

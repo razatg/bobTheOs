@@ -12,6 +12,7 @@ from pathlib import Path
 from kernel.errors import CommandError
 from kernel.memory import wiki
 from kernel.memory.provenance import job_provenance
+from server.agent_runner import compact_codex_event
 from kernel.memory.store import save_from_turn
 from kernel.memory.wiki import Page, Provenance, Source
 
@@ -165,6 +166,13 @@ class ProvenanceTests(unittest.TestCase):
         provenance, _ = job_provenance(self.env, {"bob_analyze": "google-ads"})
         self.assertEqual(provenance.folders, ["4445556666", "irf-nov22"])
 
+    def test_the_account_a_call_names_is_its_source_by_name_or_its_own_id(self):
+        self.env["BOB_TURN_SOURCES"] = "{}"   # several accounts and none in focus, as from the person's own AI
+        call = {"type": "mcp_tool_call", "server": "bob", "tool": "bob_analyze",
+                "arguments": {"plugin": "google-ads", "resource": "4445556666"}, "status": "completed"}
+        self.add(compact_codex_event({"type": "item.completed", "item": call}))
+        provenance, _ = job_provenance(self.env, {"bob_analyze": "ability:analysis"})
+        self.assertEqual(provenance.folders, ["4445556666", "irf-nov22"])
 
     def test_saving_from_a_turn_places_attaches_and_links(self):
         attachment = Path(self.tmp.name) / "workspace" / "out.csv"

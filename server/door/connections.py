@@ -50,7 +50,9 @@ class Connection:
 
     async def call(self, name: str, arguments: dict):
         self.last_used = door.now()
-        return await self.session.call_tool(name, arguments)
+        answer = await self.session.call_tool(name, arguments)
+        _log(self.job_id, name, arguments, answer)
+        return answer
 
 
 class Connections:
@@ -144,8 +146,8 @@ def _conversation(store, user_id: str, client_instance_id: str, app: str) -> dic
     name = (json.loads(info["info_json"]).get("client_name") if info else "") or "your AI"
     cid, at = new_id(), _iso()
     store.run("INSERT INTO conversations (id,user_id,client_instance_id,resource_id,workspace_id,title,created_at,"
-              "last_activity_at) VALUES (?,?,?,?,?,?,?,?)",
-              (cid, user_id, client_instance_id, None, new_id(), f"From {name}", at, at))
+              "last_activity_at,kind) VALUES (?,?,?,?,?,?,?,?,?)",
+              (cid, user_id, client_instance_id, None, new_id(), f"From {name}", at, at, "door"))
     store.run("INSERT INTO door_connections VALUES (?,?,?,?)", (user_id, client_instance_id, app, cid))
     return dict(store.one("SELECT * FROM conversations WHERE id=?", (cid,)))
 
@@ -156,10 +158,22 @@ def _job(store, conversation_id: str, app: str) -> str:
 
     message, job, at = new_id(), new_id(), _iso()
     store.run("INSERT INTO messages (id,conversation_id,role,content,status,created_at) VALUES (?,?,?,?,?,?)",
-              (message, conversation_id, "user", "Connected from their own AI (the door)", "completed", at))
+              (message, conversation_id, "user", "Connected through bob-growth-os", "completed", at))
     store.run("INSERT INTO jobs (id,conversation_id,message_id,status,started_at,created_at) VALUES (?,?,?,?,?,?)",
               (job, conversation_id, message, "running", at, at))
     return job
+
+
+def _log(job_id: str, name: str, arguments: dict, answer) -> None:
+    """The call, in the job's record as a chat's turn keeps it: a saved page's account and steps, and the plugins
+    used in the Admin's Sessions, come from there (kernel.memory.provenance)."""
+    from server import app as bob
+    from server.agent_runner import compact_codex_event
+
+    item = {"type": "mcp_tool_call", "server": "bob", "tool": name, "arguments": arguments,
+            "status": "failed" if answer.is_error else "completed",
+            "exit_code": (answer.structured_content or {}).get("exit_code")}
+    bob.app.state.store.event(job_id, "agent", compact_codex_event({"type": "item.completed", "item": item}))
 
 
 def _iso() -> str:

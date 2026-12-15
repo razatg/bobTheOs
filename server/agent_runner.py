@@ -226,6 +226,16 @@ def plugin_run_fields(tool, arguments):
     return bob_command_fields(command, match) if match else {}
 
 
+def tool_call_fields(item):
+    """Which tool was called; for a plugin run the command it performs, for an ability's tool its plugin and account."""
+    tool = bounded_text(item.get('tool') or item.get('tool_name') or item.get('name'), 128)
+    arguments = item.get('arguments') if isinstance(item.get('arguments'), dict) else {}
+    fields = {'server': bounded_text(item.get('server') or item.get('server_name'), 64), 'tool': tool}
+    fields.update({name: bounded_text(arguments[name], 128) for name in ('plugin', 'resource') if arguments.get(name)})
+    fields.update(plugin_run_fields(tool, arguments))
+    return fields
+
+
 def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
     """Project raw Codex JSONL into a small, secret-safe diagnostic event."""
     if not isinstance(event, dict):
@@ -260,12 +270,7 @@ def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
                 if match:
                     compact['item'].update(bob_command_fields(command, match))
             elif item_type in {'mcp_tool_call', 'mcp_call'}:
-                compact['item']['server'] = bounded_text(item.get('server') or item.get('server_name'), 64)
-                compact['item']['tool'] = bounded_text(item.get('tool') or item.get('tool_name') or item.get('name'), 128)
-                compact['item'].update(plugin_run_fields(compact['item']['tool'], item.get('arguments')))
-                arguments = item.get('arguments') if isinstance(item.get('arguments'), dict) else {}
-                if arguments.get('plugin') and 'plugin' not in compact['item']:
-                    compact['item']['plugin'] = bounded_text(arguments['plugin'], 128)   # the plugin an ability's tool ran
+                compact['item'].update(tool_call_fields(item))
             label = activity_label(compact['item'])
             if label:
                 compact['item']['label'] = label  # plain words the web app shows while the step runs

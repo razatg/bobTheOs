@@ -173,9 +173,24 @@ class UseBobFromYourOwnAI(Door):
             return seen
 
         self.ai(token, save_and_propose)
+        # It is no chat in Bob: not in her threads, and Bob doesn't open on it. An Admin sees it in Sessions.
+        threads = self._ok(asha.client.get("/api/conversations"))
+        self.assertNotIn("From Claude Code", [t["title"] for t in threads])
+        opened = self._ok(asha.client.post("/api/threads/open", headers=asha))
+        self.assertTrue(opened["created"], opened)
+        sessions = self._ok(self.client.get("/api/admin/codex-sessions", headers=self.admin))
+        self.assertIn("From Claude Code, through bob-growth-os", [s["user_prompt"] for s in sessions])
         # Saved for the team: in the client wiki on Bob, not on her computer.
         wiki = (self.base / "state").resolve()
-        self.assertTrue([p for p in wiki.rglob("*.md") if "Main spend" in p.read_text()], seen["saved"])
+        # Filed with the account the numbers came from, saying who saved it, from which app, and what ran.
+        page = next(p for p in wiki.rglob("*main-spend*.md"))
+        self.assertIn("/111111/reports/", page.as_posix())
+        header = page.read_text()
+        for part in ("saved_by: asha", "From Claude Code", "Main (e2e-ads v1)", "./bob run e2e-ads report"):
+            self.assertIn(part, header)
+        used = next(s for s in self._ok(self.client.get("/api/admin/codex-sessions", headers=self.admin))
+                    if s["user_prompt"].startswith("From Claude Code"))["plugins_used"]
+        self.assertEqual([(p["name"], p["ok"]) for p in used], [("e2e-ads", True)])
         # Nothing goes live until she approves the exact changes in Bob.
         self.assertIn("/connect/approve/", seen["first"]["error"])
         self.assertEqual(self.platform.changes, [])
@@ -194,6 +209,28 @@ class UseBobFromYourOwnAI(Door):
         self.assertEqual([(c["account"], c["by"], c["to"]) for c in self.platform.changes], [("111111", "asha", 150.0)])
         self.assertNotIn("live", seen["again"])                       # the approval was used; never sent twice
         self.assertEqual(len(self.platform.changes), 1)
+
+
+class SeveralAccounts(Door):
+    def test_a_saved_page_goes_to_the_account_named_and_a_failed_run_is_no_source(self):
+        self.grant(self.accounts["Second"], self.people["asha"], "read_write")
+        self.open_door()
+        asha = self.login("asha")
+        self.sign_in("asha", asha)
+
+        async def work_on_second(session):
+            failed = _result(await session.call_tool("bob_plugin_run", {
+                "plugin": "e2e-ads", "command": "report --resource Main --no-such-option"}))
+            ran = _result(await session.call_tool("bob_plugin_run", {
+                "plugin": "e2e-ads", "command": "report --resource 222222 --from 2026-11-01 --to 2026-11-02"}))
+            await session.call_tool("bob_memory_save", {"kind": "report", "title": "Second spend", "body": "Two days."})
+            return failed, ran
+
+        failed, ran = self.ai(self.connect("asha", asha), work_on_second)
+        self.assertNotEqual(failed.get("exit_code"), 0, failed)
+        self.assertEqual(ran.get("exit_code"), 0, ran)
+        page = next((self.base / "state").resolve().rglob("*second-spend*.md"))
+        self.assertIn("/222222/reports/", page.as_posix())
 
 
 class ApproveInYourOwnApp(Door):

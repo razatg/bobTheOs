@@ -626,7 +626,8 @@ async def admin_codex_sessions(request: Request):
       (SELECT json_extract(je.payload,'$.thread_id') FROM job_events je
        WHERE je.job_id=j.id AND je.event_type='agent' AND json_extract(je.payload,'$.type')='thread.started'
        ORDER BY je.event_id LIMIT 1) AS agent_session_id,
-      c.thread_input_tokens_estimate,c.user_id,c.client_instance_id,c.resource_id AS account_id,m.content AS user_prompt,
+      c.thread_input_tokens_estimate,c.user_id,c.client_instance_id,c.resource_id AS account_id,
+      CASE WHEN c.kind='door' THEN c.title||', through bob-growth-os' ELSE m.content END AS user_prompt,
       u.email_or_identifier AS user_identifier,ci.display_name AS client_name,
       CASE WHEN j.brain IS NOT NULL THEN UPPER(j.brain)||' · '||COALESCE(j.model,'default')
            ELSE 'CODEX · '||COALESCE(NULLIF(ci.codex_model,''),?) END AS model,
@@ -1077,11 +1078,12 @@ async def conversation(request, cid):
     return user,row
 @app.get('/api/conversations')
 async def conversations(request: Request):
-    """The user's threads, newest first, with the name of each thread's focus."""
+    """The user's threads, newest first, with the name of each thread's focus. Their own AI's connections (kind
+    'door') are no chats: an Admin sees them in Sessions."""
     user=await current_user(request); s=request.app.state.store; m=membership(s,user)
     if not m: return []
     rows=s.all('''SELECT c.*, r.name AS focus_name FROM conversations c
-      LEFT JOIN resources r ON r.id=c.resource_id WHERE c.user_id=? AND c.client_instance_id=?
+      LEFT JOIN resources r ON r.id=c.resource_id WHERE c.user_id=? AND c.client_instance_id=? AND c.kind<>'door'
       ORDER BY c.last_activity_at DESC LIMIT 200''',(user['id'],m['client_instance_id']))
     return [dict(x) for x in rows]
 

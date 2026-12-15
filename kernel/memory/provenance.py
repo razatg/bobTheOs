@@ -96,14 +96,22 @@ def _step_sources(db, client: str, item: dict, packages: dict[str, dict], upload
         return _run_sources(db, client, item, uploaded)
     if item.get("tool") == "bob" and item.get("subcommand") not in KERNEL_SUBCOMMANDS:
         plugins = _declaring(packages, str(item.get("subcommand") or ""))   # ./bob <command>
-    elif item.get("type") in {"mcp_tool_call", "mcp_call"} and tool_plugins.get(item.get("tool")):
-        owner = str(tool_plugins[item["tool"]])
-        # An ability's tool (e.g. analysis) works on the plugin it names, else on this turn's resources.
-        plugins = ([str(item["plugin"])] if item.get("plugin") else []) if owner.startswith("ability:") else [owner]
     else:
-        return []
+        plugins = _tool_plugins(item, tool_plugins)
+        if item.get("resource"):   # the account the call named, not the turn's default
+            return [source for plugin in plugins if (source := _named_source(db, client, plugin, item["resource"]))]
     sources = [_id_source(db, client, plugin, turn[plugin]) for plugin in plugins if plugin in turn]
     return [source for source in sources if source]
+
+
+def _tool_plugins(item: dict, tool_plugins: dict[str, str | None]) -> list[str]:
+    """The plugin a tool call worked on: the tool's own, or for an ability's tool (e.g. analysis) the one it names."""
+    if item.get("type") not in {"mcp_tool_call", "mcp_call"}:
+        return []
+    owner = str(tool_plugins.get(item.get("tool")) or "")
+    if owner.startswith("ability:"):
+        owner = str(item.get("plugin") or "")
+    return [owner] if owner else []
 
 
 def _run_sources(db, client: str, item: dict, uploaded: dict[str, list[str]]) -> list[Source]:
@@ -144,8 +152,9 @@ def _uploaded_resources(packages: dict[str, dict]) -> dict[str, list[str]]:
 
 
 def _named_source(db: sqlite3.Connection, client: str, plugin: str, name: str) -> Source | None:
-    row = db.execute("SELECT id,name,external_id FROM resources WHERE client_instance_id=? AND package_name=? AND name=?",
-                     (client, plugin, name)).fetchone()
+    row = db.execute("SELECT id,name,external_id FROM resources WHERE client_instance_id=? AND package_name=? AND "
+                     "(name=? OR replace(external_id,'-','')=?)",   # by name or its own id, as pick_resource takes it
+                     (client, plugin, name, str(name).replace("-", ""))).fetchone()
     if not row:
         return None
     version = db.execute("SELECT version FROM packages WHERE name=? AND status='live' ORDER BY version DESC LIMIT 1",
