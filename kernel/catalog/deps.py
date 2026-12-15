@@ -1,9 +1,9 @@
 """Give a package the Python libraries it declares, without changing Bob's own environment.
 
 A plugin with a lock (`python: pyproject.toml` and its `uv.lock`) gets an environment of its own with exactly the
-locked versions: what its author tested is what runs, and nothing of Bob's is mixed in. Otherwise, libraries Bob
-already has are reused read-only and missing ones are installed into a per-package environment. Either way this
-happens once, at test time, and the exact versions are recorded.
+locked versions: what its author tested is what runs, and nothing of Bob's is mixed in. Otherwise every library it
+declares is installed into an environment of its own, even one Bob has too, so a change to Bob's libraries never
+breaks a plugin. Either way this happens once, at test time, and the exact versions are recorded.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import re
 import json
 import shutil
 import subprocess
-import tempfile
 import sys
 import sysconfig
 from collections.abc import Callable
@@ -67,15 +66,14 @@ def ensure_environment(package_home: Path, declared: tuple[str, ...], installer:
     """`allowed`: when given, a library Bob does not ship must be on it (so a near-miss name is never installed).
     `locked`: the plugin's folder, when its libraries come from its pyproject.toml; with a uv.lock there, the
     environment is exactly that lock."""
-    missing = missing_libraries(declared)
     unknown = unapproved_libraries(declared, allowed) if allowed is not None else []
     if unknown:
         raise DependencyError(f"{', '.join(unknown)} {'is' if len(unknown) == 1 else 'are'} not on Bob's approved "
                               "library list; ask your Admin to approve it, or use a library Bob already has")
     if locked is not None and (locked / "uv.lock").is_file():
         return _locked_environment(package_home, locked, declared, installer)
-    if not missing:
-        return PackageEnvironment(python=sys.executable, installed=_versions(sys.executable, list(declared)))
+    if not declared:
+        return PackageEnvironment(python=sys.executable, installed={})
     venv = package_home / ".venv"
     python = venv / "bin" / "python"
     if not python.exists():
@@ -84,10 +82,7 @@ def ensure_environment(package_home: Path, declared: tuple[str, ...], installer:
         site = Path(subprocess.check_output([str(python), "-c", "import sysconfig;print(sysconfig.get_paths()['purelib'])"],
                                             text=True).strip())
         (site / "bob-base.pth").write_text(sysconfig.get_paths()["purelib"] + "\n")
-    # What it pins holds for the libraries put in its environment and what those bring with them: a pin of a
-    # library Bob already has is not put in again, but stops another library pulling in a different version.
-    pins = [name for name in declared if "==" in name]
-    (installer or (lambda target, names: _uv_install(target, names, pins)))(python, missing)
+    (installer or _uv_install)(python, list(declared))
     return PackageEnvironment(python=str(python), installed=_versions(str(python), list(declared)))
 
 
@@ -127,21 +122,16 @@ def _uv_sync(python: Path, arguments: list[str]) -> None:
         raise DependencyError(f"could not install its locked libraries: {detail.strip()[-500:]}") from exc
 
 
-def _uv_install(python: Path, libraries: list[str], pins: list[str] = ()) -> None:
+def _uv_install(python: Path, libraries: list[str]) -> None:
     uv = shutil.which("uv")
     # Pre-built wheels only: an install never runs a library's own setup code.
     command = [uv, "pip", "install", "--only-binary", ":all:", "--python", str(python), *libraries] if uv else \
         [str(python), "-m", "pip", "install", "--only-binary", ":all:", *libraries]
-    with tempfile.NamedTemporaryFile("w", suffix=".txt") as constraints:
-        if pins:
-            constraints.write("\n".join(pins) + "\n")
-            constraints.flush()
-            command[-len(libraries):-len(libraries)] = ["--constraint", constraints.name]
-        try:
-            subprocess.run(command, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS)
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            detail = getattr(exc, "stderr", "") or str(exc)
-            raise DependencyError(f"could not install {', '.join(libraries)}: {detail.strip()[-500:]}") from exc
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_SECONDS)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        raise DependencyError(f"could not install {', '.join(libraries)}: {detail.strip()[-500:]}") from exc
 
 
 def _versions(python: str, libraries: list[str]) -> dict[str, str]:

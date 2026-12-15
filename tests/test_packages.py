@@ -992,18 +992,14 @@ class GatewayPackageTests(unittest.TestCase):
         listed = {p["name"]: p for p in self.client.get("/api/admin/packages", headers=h).json()}
         self.assertEqual((listed["notes"]["review"], listed["notes"]["changes"]), ("", None))
 
-    def test_an_install_keeps_every_pin_the_plugin_declares(self):
-        from kernel.catalog import deps
+    def test_a_plugin_gets_its_own_copy_of_a_library_bob_has_too(self):
+        from kernel.catalog.deps import ensure_environment
 
-        seen = {}
-
-        def run(command, **_):
-            constraint = command[command.index("--constraint") + 1]
-            seen["command"], seen["pins"] = command, Path(constraint).read_text().split()
-        with patch.object(deps.subprocess, "run", side_effect=run):
-            deps._uv_install(Path("/env/bin/python"), ["newlib==1.0"], ["newlib==1.0", "pyyaml==6.0.3"])
-        self.assertEqual(seen["pins"], ["newlib==1.0", "pyyaml==6.0.3"])     # Bob's own pyyaml stays as pinned
-        self.assertEqual(seen["command"][-1], "newlib==1.0")                  # only what is missing is installed
+        handed = []
+        home = Path(self.tmp.name) / "home"
+        environment = ensure_environment(home, ("pyyaml==6.0.3", "pillow"), installer=lambda python, names: handed.append(names))
+        self.assertEqual(handed, [["pyyaml==6.0.3", "pillow"]])              # everything it declares, as it pins it
+        self.assertTrue(environment.python.startswith(str(home)))            # so Bob dropping one never breaks it
 
     def test_a_plugin_with_a_lock_gets_exactly_its_lock_and_nothing_of_bobs(self):
         import shutil
