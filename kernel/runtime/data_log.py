@@ -56,23 +56,31 @@ def connect(db_path: str) -> sqlite3.Connection:
 
 
 @contextlib.contextmanager
-def watching(folder: Path, plugin: str, command: str, run: str, db_path: str, client: str = "") -> Iterator[None]:
-    """Around one run: record what it wrote in `folder`. Without Bob's database (a plugin's own check) nothing."""
+def watching(folder: Path, plugin: str, command: str, run: str, db_path: str, client: str = "") -> Iterator[list[str]]:
+    """Around one run: record what it wrote in `folder`, and list it (filled in when the run ends). Without Bob's
+    database (a plugin's own check) it is only listed."""
+    before, wrote = snapshot(folder), []
     if not db_path:
-        yield
+        yield wrote
+        wrote += _written(folder, before)
         return
-    before, marker = snapshot(folder), uuid.uuid4().hex
+    marker = uuid.uuid4().hex
     with contextlib.closing(connect(db_path)) as db, db:
         db.execute("INSERT INTO data_runs VALUES (?,?,?)", (marker, str(folder), _iso()))
     try:
-        yield
+        yield wrote
     finally:
-        _record(folder, before, plugin, command, run, db_path, client, marker)
+        written = _written(folder, before)
+        wrote += written
+        _record(folder, written, plugin, command, run, db_path, client, marker)
 
 
-def _record(folder: Path, before: dict, plugin: str, command: str, run: str, db_path: str, client: str,
+def _written(folder: Path, before: dict) -> dict[str, tuple[int, float]]:
+    return {path: seen for path, seen in snapshot(folder).items() if before.get(path) != seen}
+
+
+def _record(folder: Path, written: dict, plugin: str, command: str, run: str, db_path: str, client: str,
             marker: str) -> None:
-    written = {path: seen for path, seen in snapshot(folder).items() if before.get(path) != seen}
     with contextlib.closing(connect(db_path)) as db, db:
         db.executemany(
             "INSERT INTO data_files VALUES (?,?,?,?,?,?,?,?, 'kept', NULL) ON CONFLICT(folder, path) DO UPDATE SET "

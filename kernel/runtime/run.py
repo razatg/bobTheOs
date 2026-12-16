@@ -87,6 +87,7 @@ class RunResult:
     stderr: str
     seconds: float
     sandbox: str
+    wrote: tuple[Path, ...] = ()   # files it saved or changed in its data folder
 
 
 def build_argv(manifest: PackageManifest, command: str, resource: ResourcePaths, python: str,
@@ -134,7 +135,7 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
     run_id = extras.result_dir.name if extras.result_dir else ""
     # Bob records what the run writes, so old data can be cleared later (kernel.runtime.data_log, server.cleanup).
     with data_log.watching(resource.data, manifest.name, command, run_id, os.environ.get("BOB_METADATA_DB", ""),
-                           os.environ.get("BOB_CLIENT_INSTANCE_ID", "")):
+                           os.environ.get("BOB_CLIENT_INSTANCE_ID", "")) as wrote:
         try:
             completed = subprocess.run(argv, cwd=package_dir, env={**_minimal_env(resource, python), **extras.environment()},
                                        preexec_fn=lambda: _limit(timeout), capture_output=True,
@@ -143,7 +144,8 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
         except subprocess.TimeoutExpired as exc:
             code, stdout, stderr = 124, _text(exc.stdout), stopped_message(timeout)
     result = RunResult(command=command, exit_code=code, stdout=stdout[-OUTPUT_LIMIT:],
-                       stderr=stderr[-OUTPUT_LIMIT:], seconds=round(time.monotonic() - started, 2), sandbox=sandbox)
+                       stderr=stderr[-OUTPUT_LIMIT:], seconds=round(time.monotonic() - started, 2), sandbox=sandbox,
+                       wrote=tuple(resource.data / path for path in wrote))
     _log(resource, manifest, result, extra_args or [])
     return result
 

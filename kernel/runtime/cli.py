@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from kernel.catalog.manifest import ManifestError, load_manifest_text
-from kernel.runtime import handover
+from kernel.runtime import handover, saved_tables
 from kernel.runtime.run import ResourcePaths, RunError, default_sandbox, run_command
 
 ENV_PACKAGES = "BOB_PACKAGES_FILE"
@@ -98,7 +98,7 @@ def run_captured(plugin: str, command: str, words: list[str]) -> tuple[int, str,
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = run_package_command(argparse.Namespace(package_name=plugin, package_command=command, list=False,
-                                                      args=words))
+                                                      args=words), saved=[])
     return code, out.getvalue(), err.getvalue()
 
 
@@ -129,7 +129,9 @@ def write_packages_file(path: Path, packages: dict[str, dict[str, object]]) -> P
     return path
 
 
-def run_package_command(args: argparse.Namespace) -> int:
+def run_package_command(args: argparse.Namespace, saved: list[str] | None = None) -> int:
+    """Runs it and prints what it printed. What it saved is described in `saved`, or on stderr without one: never
+    in its output, which may be JSON."""
     packages = packages_in_conversation()
     if packages is None:
         print("./bob run works only in a conversation with uploaded packages.", file=sys.stderr)
@@ -162,12 +164,18 @@ def run_package_command(args: argparse.Namespace) -> int:
         handover.note_sign_in_needed(manifest, handed, result.stderr, dict(os.environ))
         sys.stdout.write(handover.outside_paths(handed, result.stdout))
         sys.stderr.write(handover.outside_paths(handed, result.stderr))
+        tables = saved_tables.describe(result.wrote, manifest.name, resource_name if manifest.resources else "",
+                                       [args.package_command, *(args.args or [])])
+        if tables and saved is None:
+            print(tables, file=sys.stderr)
+        elif tables:
+            saved.append(tables)
         if result.exit_code == 0:
             _save_result(manifest, args.package_command, resource_name, handed, target,
                          counts=manifest.resources and not package.get("personal"))
-            saved = handover.save_wiki(handed, resource, args.package_command, dict(os.environ))
-            if saved:
-                print("\nSaved to the wiki:\n" + "\n".join(f"  {path}" for path in saved))
+            pages = handover.save_wiki(handed, resource, args.package_command, dict(os.environ))
+            if pages:
+                print("\nSaved to the wiki:\n" + "\n".join(f"  {path}" for path in pages))
     except (RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2

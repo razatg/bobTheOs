@@ -33,8 +33,8 @@ def conversation_prompt(prompt: str, packages: list[ScopePackage], *, continuity
         f"data. If the user asks for unrelated general knowledge, reply with {off_scope_sentinel} followed by one "
         "short sentence refusing as out of scope.\n\n"
         "Follow AGENTS.md: use the plugins' skills and run their commands as it describes. Every number you report "
-        "must come from a command you ran. Changes go live only through bob_make_live, after the user approved "
-        "the exact changes shown; keep approval hashes internal and report each change's receipt.\n\n"
+        "must come from a command you ran, or be worked out from its results. Changes go live "
+        "only through bob_make_live, after the user approved the exact changes shown; keep approval hashes internal and report each change's receipt.\n\n"
         "When the user says a blocker was fixed, or asks to retry, check it again now with the relevant command; "
         "do not repeat an earlier failure from memory.\n\n"
         + focused + sources_note(packages) + continuity + media_instruction

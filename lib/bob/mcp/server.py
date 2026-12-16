@@ -186,7 +186,8 @@ def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
     entered (you never see them), its libraries and its network. command: what follows `./bob run <plugin>`,
     i.e. a command from its listing, or its code as its docs write it (e.g. `python -m growthos compare --top
     10`), plus `--resource NAME` / `--for NAME` when needed. Files in this conversation named as options are
-    handed to it. Returns its output and exit code; a result it saves goes to the wiki."""
+    handed to it. Returns its output and exit code, and under `saved` each table it
+    saved, with its rows and columns in order; a result it saves goes to the wiki."""
     import argparse
     import contextlib
     import io
@@ -201,11 +202,12 @@ def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
         raise ToolError("give the plugin's name and the command to run")
     exploration = os.environ.get("BOB_EXPLORATION_DIR", "")
     workspace = Path(exploration).parent if exploration else Path.cwd()
-    out, err = io.StringIO(), io.StringIO()
+    out, err, saved = io.StringIO(), io.StringIO(), []
     with contextlib.chdir(workspace), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         code = cli.run_package_command(argparse.Namespace(package_name=plugin, package_command=words[0],
-                                                          list=False, args=words[1:]))
-    return {"exit_code": code, "output": out.getvalue()[-20000:], "error": err.getvalue()[-8000:]}
+                                                          list=False, args=words[1:]), saved=saved)
+    return {"exit_code": code, "output": out.getvalue()[-20000:], "error": err.getvalue()[-8000:],
+            **({"saved": "\n".join(saved)} if saved else {})}
 
 
 @server.tool(name="bob_make_live", structured_output=True)

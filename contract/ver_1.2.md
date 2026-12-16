@@ -106,7 +106,9 @@ resources: false
 - Options: what the command's line says, then the options the agent passes (`--month 2026-11`).
 - It must run start to finish without asking (no `input()`, no browser step) and within `timeout`.
 - Output: what it prints is what Bob's agent reads (Markdown tables work best). Files it keeps go in its data
-  folder. Exit code 0 on success; a short error on stderr otherwise.
+  folder. When it saves a table, it prints one sentence saying what the table is, the dates it covers, what one
+  row is, its units and anything missing (Bob adds the rows and column names itself). Exit code 0 on success; a
+  short error on stderr otherwise.
 - **Making changes.** Only its `<kind>-apply` commands change anything outside its data folder, and Bob runs them
   only through `bob_make_live`: after a person approved the exact proposal (its `plan_hash`), and only for someone
   with **READ & WRITE** access to that resource (checked at that moment). A run of an apply command any other way,

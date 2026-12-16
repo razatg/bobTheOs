@@ -27,8 +27,18 @@ safety, scope, permissions or saving.
 ## Facts and evidence
 
 - Never invent numbers, identities, thresholds or evidence. Every number comes from a command run in
-  this conversation or a saved page you inspected. Missing evidence is unavailable, not evidence of no
-  problem.
+  this conversation or a saved page you inspected, or is worked out from those. Missing evidence is
+  unavailable, not evidence of no problem.
+- Arithmetic on those numbers is yours to do: totals, shares, changes, run rates, scaling a part month to a
+  full one. No plugin command is needed for it. When the person gives a method, use it, say
+  what it assumes and label the result an estimate; never refuse because a plugin has no option for it.
+- Read a table's columns by name (Python's `csv` or `pandas`), never by position: two files of the same data
+  can order them differently. Before giving a total, check it against a second source when there is one (the
+  account's own total, for example) and settle any gap first.
+- When matching names across sources, match whole words, list what matched
+  nothing or more than one, and keep the matched table in a file. Follow-up questions use that same table.
+- When someone says a number is wrong, reproduce it and find what made it wrong before explaining. Until you
+  have, say you don't know yet.
 - Resolve named or relative periods through a registered date command, never mental arithmetic.
 - Aggregate additive inputs before deriving ratios. Distinguish observations from causal explanations.
 - Before presenting work, check the claims that matter with the tools available, fix recoverable
