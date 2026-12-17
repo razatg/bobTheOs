@@ -2,8 +2,8 @@
 # part of the contract a real plugin uses. The harness puts the platform's addresses in place of {PLATFORM}
 # and {SECURE_PLATFORM} (its https address, which Bob's sign-in needs).
 name: e2e-ads
-version: 2
-contract: ver_1.2
+version: 3
+contract: ver_1.3
 owner: bob-tests
 use_when: >-
   Spend, clicks and daily budgets of accounts on the e2e test ad platform (Bob's end-to-end tests only).
@@ -34,7 +34,6 @@ sign_in:
     client_id: App id
     client_secret: {label: App secret, secret: true}
 network: [ads.e2e.test]        # the platform runs on this machine; bubblewrap cannot limit hosts anyway
-wiki: write
 produces: [report, proposal]
 writes: budget
 proposals: [budget]
@@ -53,7 +52,7 @@ commands:
     about: Totals of every report pulled so far, from the files alone (no network)
   budget-propose:
     run: python run.py budget-propose
-    about: A proposal to change the account's daily budget, saved to the wiki, with its approval hash; changes nothing
+    about: A proposal to change the account's daily budget, which Bob saves; changes nothing
     args:
       budget: {type: number, about: the new daily budget, required: true}
     needs: network

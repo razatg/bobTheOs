@@ -14,10 +14,6 @@ import run  # noqa: E402
 
 
 class RunTests(unittest.TestCase):
-    def test_the_approval_hash_leaves_out_receipts(self):
-        plan = {"kind": "budget", "changes": [{"account": "123456", "from": 100, "to": 120}]}
-        self.assertEqual(run.plan_hash(plan), run.plan_hash({**plan, "applied": True, "apply_results": []}))
-
     def test_without_a_sign_in_it_says_so_as_bob_expects(self):
         err = io.StringIO()
         with patch.dict(os.environ, {"BOB_SETTINGS": json.dumps({"api_base": "http://unused"}),

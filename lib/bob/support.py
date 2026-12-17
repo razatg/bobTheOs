@@ -133,7 +133,7 @@ def _write_bob_launcher() -> None:
     launcher = ROOT / "bob"
     launcher.write_text(
         "#!/bin/bash\n"
-        "# bob - launcher backed by uv-managed, self-healing Python dependencies.\n"
+        "# bob - runs Bob's commands with the Python Bob was installed with.\n"
         "set -e\n"
         "\n"
         'SOURCE="${BASH_SOURCE[0]}"\n'
@@ -144,40 +144,12 @@ def _write_bob_launcher() -> None:
         'done\n'
         'DIR="$(cd "$(dirname "$SOURCE")" && pwd)"\n'
         "\n"
-        'UV_DIR="$DIR/runtime/uv"\n'
-        'UV_BIN="$UV_DIR/uv"\n'
-        "\n"
-        'if command -v uv >/dev/null 2>&1; then\n'
-        '    UV_BIN="$(command -v uv)"\n'
-        'elif [ ! -x "$UV_BIN" ]; then\n'
-        '    if ! command -v curl >/dev/null 2>&1; then\n'
-        '        echo "Bob needs uv to manage its local runtime, and curl to install uv automatically." >&2\n'
-        '        exit 1\n'
-        '    fi\n'
-        '    mkdir -p "$UV_DIR"\n'
-        '    UV_INSTALLER="$(mktemp "${TMPDIR:-/tmp}/bob-uv.XXXXXX.sh")"\n'
-        '    trap "rm -f \\\"$UV_INSTALLER\\\"" EXIT\n'
-        '    echo "Bob is installing its local runtime manager..."\n'
-        '    if ! curl --fail --location --silent --show-error https://astral.sh/uv/install.sh --output "$UV_INSTALLER"; then\n'
-        '        echo "Bob could not download its runtime manager. Check network access and try again." >&2\n'
-        '        exit 1\n'
-        '    fi\n'
-        '    UV_INSTALL_DIR="$UV_DIR" UV_NO_MODIFY_PATH=1 sh "$UV_INSTALLER" >/dev/null\n'
+        '# What was installed, as it is: in a chat there is no internet, and nothing may be downloaded.\n'
+        'if [ -x "$DIR/.venv/bin/python" ]; then\n'
+        '    exec "$DIR/.venv/bin/python" "$DIR/lib/datapull.py" "$@"\n'
         'fi\n'
-        '\n'
-        'if [ ! -x "$UV_BIN" ] && ! command -v uv >/dev/null 2>&1; then\n'
-        '    echo "Bob could not find a usable uv runtime manager." >&2\n'
-        '    exit 1\n'
-        'fi\n'
-        'if [ ! -x "$UV_BIN" ]; then UV_BIN="$(command -v uv)"; fi\n'
-        '# Inside the brain\'s sandbox the home folder is read-only, and uv stops if it cannot write its cache.\n'
-        'if [ -z "${UV_CACHE_DIR:-}" ]; then\n'
-        '    UV_HOME_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/uv"\n'
-        '    if ! { mkdir -p "$UV_HOME_CACHE" && [ -w "$UV_HOME_CACHE" ]; } 2>/dev/null; then\n'
-        '        export UV_CACHE_DIR="${TMPDIR:-/tmp}/bob-uv-cache"\n'
-        '    fi\n'
-        'fi\n'
-        'exec "$UV_BIN" run --project "$DIR" --python 3.12 python "$DIR/lib/datapull.py" "$@"\n'
+        'echo "Bob is not installed here: run uv sync in $DIR first." >&2\n'
+        'exit 1\n'
     )
     launcher.chmod(0o755)
 

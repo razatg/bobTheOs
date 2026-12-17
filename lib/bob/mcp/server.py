@@ -18,7 +18,7 @@ from kernel.runtime import analysis as plugin_analysis
 from kernel.runtime.analysis import AnalysisToolError
 from kernel.dates import resolve_period_dates
 from kernel.errors import CommandError
-from kernel.memory import store as memory
+from kernel.memory import search, store as memory
 from lib.bob.mcp.tools import BOB_TOOLS
 from server.schedule_tools import with_schedule_tools
 
@@ -150,7 +150,7 @@ def bob_publish_result(
     plugin: str,
     resource: str = "",
 ) -> dict[str, object]:
-    """Publish a confirmed result as Markdown or CSV in the resource's wiki folder."""
+    """Save a confirmed result to the wiki as a page (markdown), or a page with a CSV file (csv)."""
     if not user_confirmed:
         raise AnalysisToolError("explicit user confirmation is required before publishing")
     return _step("publish", {"result_handle": result_handle, "title": title, "output_format": output_format},
@@ -160,9 +160,22 @@ def bob_publish_result(
 @server.tool(name="bob_record_decision", structured_output=True)
 def bob_record_decision(decision: dict[str, object], result_handles: list[str], plugin: str,
                         resource: str = "") -> dict[str, object]:
-    """Persist a recommendation and immutable copies of cited analysis inputs/outputs."""
+    """Record a recommendation and what you expect of it, with copies of the results it rests on (result_handles, may be
+    empty when `evidence` names files), so it can be reviewed later. decision: situation, recommendation, prediction
+    {metric, direction, baseline, days, entity}, and proposal: the saved proposal it is about, if any."""
     with contextlib.chdir(_workspace()):
         return plugin_analysis.record_decision(dict(decision), list(result_handles), plugin=plugin, resource=resource)
+
+
+@server.tool(name="bob_search", structured_output=True)
+def bob_search(query: str = "", page: str = "", kind: str = "", since: str = "", limit: int = 10) -> dict[str, object]:
+    """Find what Bob already knows, or read it: the client's wiki (pages and proposals from every plugin, goals,
+    metrics, account notes) and recorded decisions. query: words to look for. page: a page it found, to read in
+    full. kind: about | analysis | proposal | review | creative | report | metric | client | brand | decision.
+    since: YYYY-MM-DD. A proposal comes with whether it is live and what bob_make_live needs for it."""
+    if page:
+        return search.read_page(page)
+    return {"found": search.find(query, kind=kind, since=since, limit=limit)}
 
 
 @server.tool(name="bob_memory_save", structured_output=True)
@@ -184,8 +197,8 @@ def bob_memory_save(kind: str, title: str, body: str, period: str = "", resource
 def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
     """Run an uploaded plugin: always use this, not ./bob run in the shell, so it gets the keys its Admin
     entered (you never see them), its libraries and its network. command: what follows `./bob run <plugin>`,
-    i.e. a command from its listing, or its code as its docs write it (e.g. `python -m growthos compare --top
-    10`), plus `--resource NAME` / `--for NAME` when needed. Files in this conversation named as options are
+    i.e. a command from its listing (`help` lists them, `help <command>` gives its options), or its code as its
+    docs write it (e.g. `python -m growthos compare --top 10`), plus `--resource NAME` / `--for NAME` when needed. Files in this conversation named as options are
     handed to it. Returns its output and exit code, and under `saved` each table it
     saved, with its rows and columns in order; a result it saves goes to the wiki."""
     import argparse
@@ -214,8 +227,8 @@ def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
 def bob_make_live(plugin: str, command: str, plan: str, approval_hash: str, resource: str = "") -> dict[str, object]:
     """Make an approved proposal live on its platform (any plugin that changes things). Call it only after the
     user's own message approved the exact changes you showed them. command: the plugin's apply command, e.g.
-    bid-budget-apply. plan: the proposal file in this conversation. approval_hash: the plan_hash its propose or
-    validate step printed for those exact changes. resource: the account, when the plugin has several here.
+    bid-budget-apply. plan and approval_hash: as Bob gave them when the
+    proposal was saved (bob_search gives them again). resource: the account, when the plugin has several here.
     Bob checks the approval and the user's permission, runs the plugin with the user's own sign-in, and records
     each change's receipt in the plan and on its decision. Report the receipts as they are: live, held or failed."""
     import os

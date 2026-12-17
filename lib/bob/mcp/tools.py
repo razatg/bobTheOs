@@ -7,6 +7,7 @@ the provenance of saved pages reads it too (bob_memory_save).
 
 BOB_TOOLS = {
     'bob_resolve_dates': None,
+    'bob_search': None,
     'bob_memory_save': None,
     'bob_plugin_fetch': 'plugin-builder',
     'bob_plugin_submit': 'plugin-builder',

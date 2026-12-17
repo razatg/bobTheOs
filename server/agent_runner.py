@@ -182,7 +182,7 @@ TOOL_ACTIVITY = {
     'bob_prepare_data': 'preparing data', 'bob_analyze': 'running an analysis',
     'bob_materialize_exploration': 'setting up an exploration', 'bob_verify_exploration': 'checking an exploration',
     'bob_publish_result': 'saving a result', 'bob_record_decision': 'recording a decision',
-    'bob_memory_save': 'saving to the wiki',
+    'bob_memory_save': 'saving to the wiki', 'bob_search': 'looking through the wiki',
 }
 
 def activity_label(item):

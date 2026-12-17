@@ -6,7 +6,7 @@ import json
 import unittest
 from pathlib import Path
 
-from tests.e2e.harness import PASSWORD, Journey, Person, plugin_files, saved_wiki_path
+from tests.e2e.harness import PASSWORD, Journey, Person, plugin_files, saved_proposal
 
 
 class AskAndAnswer(Journey):
@@ -55,10 +55,6 @@ class AskAndAnswer(Journey):
 
 
 
-def _hash(output: str) -> str:
-    return next(line.split(":", 1)[1].strip() for line in output.splitlines() if line.startswith("approval_hash:"))
-
-
 class WithProposals(Journey):
     """The plugin installed and the client set up; a person can propose a budget change and make it live."""
 
@@ -77,9 +73,8 @@ class WithProposals(Journey):
         async def agent(turn):
             ran = await turn.tool("bob_plugin_run", plugin="e2e-ads", command=f"budget-propose --budget {budget}")
             self.assertEqual(ran.get("exit_code"), 0, ran)
-            found["plan"] = saved_wiki_path(ran["output"], "proposals/")
-            found["hash"] = _hash(ran["output"])
-            return ran["output"].split("approval_hash")[0] + "Shall I make it live?"
+            found.update(saved_proposal(ran["output"]))
+            return ran["output"].split("It is a proposal")[0] + "Shall I make it live?"
 
         shown = self.say(headers, chat, f"Raise Main's daily budget to {budget}", agent)
         self.assertIn(f"100.0 -> {float(budget)}", shown["reply"])
@@ -90,7 +85,7 @@ class WithProposals(Journey):
 
         async def agent(turn):
             result.update(await turn.tool("bob_make_live", plugin="e2e-ads", command="budget-apply",
-                                          plan=found["plan"], approval_hash=approval_hash or found["hash"]))
+                                          plan=found["plan"], approval_hash=approval_hash or found["approval_hash"]))
             return json.dumps(result)
 
         self.say(headers, chat, "Yes, make it live", agent)
@@ -209,16 +204,19 @@ class MemoryAndRestart(WithProposals):
 
         self.say(asha, self.conversation(asha, self.accounts["Main"]), "Spend in week one?", report)
         pages = [page["path"] for page in asha.client.get("/api/wiki", headers=asha).json()]
-        page = next(path for path in pages if path.endswith("reports/spend_2026-11-01_2026-11-07.md"))
+        page = next(path for path in pages if path.endswith("spend-2026-11-01-to-2026-11-07.md"))
         self.assertIn("Spend 98, clicks 49", asha.client.get(f"/api/wiki/{page}", headers=asha).json()["content"])
         seen = {}
 
-        async def look(turn):        # a later conversation: the agent finds the page in its wiki
-            seen["files"] = [str(p.relative_to(turn.workspace / "wiki")) for p in (turn.workspace / "wiki").rglob("*.md")]
+        async def look(turn):        # a later conversation: the agent finds the page by searching
+            found = (await turn.tool("bob_search", query="clicks spend"))["found"]
+            seen["files"] = [item["path"].removeprefix("wiki/") for item in found]
+            seen["page"] = await turn.tool("bob_search", page=found[0]["path"])
             return "ok"
 
         self.say(asha, self.conversation(asha, self.accounts["Main"]), "What do we know already?", look)
-        self.assertIn(page, seen["files"])
+        self.assertEqual(seen["files"], [page])
+        self.assertIn("Spend 98, clicks 49", seen["page"]["content"])
         ravi = self.login("ravi")                                  # Ravi reads Main: he sees it too
         self.assertIn(page, [p["path"] for p in ravi.client.get("/api/wiki", headers=ravi).json()])
 
@@ -234,6 +232,39 @@ class MemoryAndRestart(WithProposals):
         done = self.make_live(self.login("asha"), chat, found)
         self.assertTrue(done.get("live"), done)
         self.assertEqual(self.platform.accounts["111111"].budget, 175.0)
+
+    def test_a_later_chat_finds_a_proposal_makes_it_live_and_its_page_says_so(self):
+        headers, _, proposed = self.propose("asha", 160)
+        chat, seen = self.conversation(headers, self.accounts["Main"]), {}
+
+        async def look(turn):
+            seen["before"] = (await turn.tool("bob_search", query="budget", kind="proposal"))["found"][0]
+            return "It is not live yet."
+
+        self.say(headers, chat, "Did we ever raise Main's budget?", look)
+        self.assertEqual({name: seen["before"][key] for name, key in (("plan", "proposal"), ("approval_hash",) * 2)}, proposed)
+        self.assertEqual(seen["before"]["status"], "not live")
+        self.assertTrue(self.make_live(headers, chat, proposed).get("live"))
+
+        async def again(turn):
+            seen["page"] = await turn.tool("bob_search", page=seen["before"]["path"])
+            return "Live."
+
+        self.say(headers, chat, "And now?", again)
+        self.assertEqual(seen["page"]["status"], "live")
+        self.assertIn("## Made live", seen["page"]["content"])
+
+    def test_the_shell_command_and_help_work_with_no_internet(self):
+        asha, seen = self.login("asha"), {}
+
+        async def agent(turn):
+            seen["help"] = await turn.tool("bob_plugin_run", plugin="e2e-ads", command="help budget-propose")
+            seen["ledger"] = await turn.shell("ledger", "--days", "1")
+            return "ok"
+
+        self.say(asha, self.conversation(asha, self.accounts["Main"]), "What can you do?", agent)
+        self.assertIn("--budget` number (required)", seen["help"]["output"])
+        self.assertIn('"posts"', str(seen["ledger"]))
 
 
 

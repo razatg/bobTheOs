@@ -23,12 +23,13 @@ RESERVED_NAMES = {"PATH", "HOME", "LANG", "PWD", "SHELL", "USER", "TMPDIR"}
 RESERVED_PREFIXES = ("BOB_", "LD_", "PYTHON", "DYLD_")
 PLACEHOLDER_PATTERN = re.compile(r"\{([^{}]+)\}")
 # The agreement between the kernel and every plugin: package.yaml's fields, how a command runs, what it returns.
-# A minor step only adds (a kernel on ver_1.2 runs ver_1.1 and ver_1.0 plugins); a major step changes or removes something.
-CONTRACT = "ver_1.2"   # ver_1.1 added: python: pyproject.toml, a command's about and args; ver_1.2: needs: network
+# A kernel runs plugins of every earlier minor step too; a major step changes what they rely on.
+# ver_1.1 added: python: pyproject.toml, a command's about and args; ver_1.2: needs: network; ver_1.3: a proposal in
+# result.json, and it ended `wiki` (an older plugin that still says it runs without a wiki folder).
+CONTRACT = "ver_1.3"
 PYPROJECT = "pyproject.toml"
 ARG_TYPES = ("text", "number", "choice", "flag")
 CONTRACT_PATTERN = re.compile(r"^ver_(\d+)\.(\d+)$")
-WIKI_ACCESS = ("", "read", "write")   # what a run may do with its resource's wiki folder
 ALLOWED_TOP_LEVEL = {
     "name", "version", "contract", "owner", "use_when", "writes", "python", "inputs", "commands",
     "connection", "sign_in", "proposals", "requires", "produces", "knowledge",
@@ -117,8 +118,6 @@ class PackageManifest:
     client_settings: tuple[SettingSpec, ...] = ()     # values the Admin sets once per client, for every resource
     resource_id: dict[str, str] = field(default_factory=dict)   # {label, pattern}: the resource's own id, checked on add
     contract: str = CONTRACT             # the kernel contract it was written for
-    wiki: str = ""                       # "read": runs get a copy of their resource's wiki folder (BOB_WIKI_DIR);
-                                         # "write": and the kernel saves back what they add or change there
     analysis: str = ""                   # the command behind Bob's analysis tools (kernel.runtime.analysis)
     metrics: dict[str, object] = field(default_factory=dict)   # {command, names}: what a decision may predict,
                                                                # and the command that measures it (decision review)
@@ -187,8 +186,6 @@ class PackageManifest:
             data["access"] = self.access
         if self.resource_id:
             data["resource_id"] = dict(self.resource_id)
-        if self.wiki:
-            data["wiki"] = self.wiki
         if self.analysis:
             data["analysis"] = self.analysis
         if self.metrics:
@@ -250,9 +247,8 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
     _contract_rules(contract, python_project, commands, command_info, bool(sandbox["network"]), problems)
     client_settings = parse_settings(raw.get("client_settings"), problems, "client_settings")
     resource_id = _resource_id(raw.get("resource_id"), problems)
-    wiki = str(raw.get("wiki") or "").strip()
-    if wiki not in WIKI_ACCESS:
-        problems.append("wiki must be read or write")
+    if raw.get("wiki") and _minor(contract) >= 3:
+        problems.append("wiki: no plugin reads or writes wiki files; leave its work in result.json (section 3)")
     analysis = str(raw.get("analysis") or "").strip()
     if analysis and analysis not in commands:
         problems.append(f"analysis names {analysis}, which is not one of its commands")
@@ -283,7 +279,6 @@ def parse_manifest(raw: Mapping[str, Any]) -> PackageManifest:
         client_settings=client_settings,
         resource_id=resource_id,
         contract=contract,
-        wiki=wiki,
         analysis=analysis,
         metrics=metrics,
         ledger=ledger,

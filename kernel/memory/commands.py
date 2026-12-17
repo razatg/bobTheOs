@@ -1,9 +1,6 @@
-"""Bob's memory commands, for any plugin's resource: `./bob search`, `./bob skills search`, `./bob decision`.
-
-They read and write the memory of one resource of this conversation (an ad account, a dataset): the one named with
---resource (its name or own id), else the only one, else the chat's focus (kernel.runtime.cli.pick_resource). Its
-wiki folder holds its pages; its decisions sit beside them. `memory_brief` is the memory part of a situation
-brief: what the client wants (goals), what people wrote for Bob (About.md), past decisions and reviews due.
+"""Bob's decision journal, for any plugin's resource: `./bob decision`. A decision belongs to one resource of this
+conversation (an ad account, a dataset): the one named with --resource (its name or own id), else the only one,
+else the chat's focus (kernel.runtime.cli.pick_resource). `bob_search` finds them again.
 """
 
 from __future__ import annotations
@@ -14,13 +11,10 @@ import json
 import os
 from pathlib import Path
 
-import yaml
-
 from kernel.dates import today
 from kernel.memory.decisions import records
-from kernel.memory.search import search, skills_search
 from kernel.catalog.manifest import ManifestError, load_manifest_text
-from kernel.runtime.cli import (ENV_RESOURCE, _split_option, declared_commands, manifest_path,
+from kernel.runtime.cli import (ENV_RESOURCE, declared_commands, manifest_path,
                                 packages_in_conversation, pick_resource, run_captured)
 from kernel.runtime.run import RunError
 
@@ -66,37 +60,7 @@ def _has(package: dict, wanted: str) -> bool:
     return True
 
 
-def memory_brief(root: Path, folder: str, goals: dict, entities: tuple[str, ...] = ()) -> dict:
-    """The memory part of a situation brief for one resource."""
-    about = root / "wiki" / folder / "About.md"   # the resource's info page, edited by people
-    history = records.recent(root, folder, entities=entities)
-    return {
-        "goals": goals,
-        "account_rules": about.read_text() if about.exists() else "",
-        "history": [{key: item.get(key) for key in ("decision_id", "situation", "recommendation", "prediction", "review")}
-                    for item in history],
-        "reviews_due": [item["decision_id"] for item in history if not item.get("review")
-                        and str(item.get("review_due") or item.get("prediction", {}).get("review_date", "9999")) <= str(today())],
-    }
-
-
 def register_commands(sub) -> None:
-    brief = sub.add_parser("brief", help="situation brief: the plugin's own part (its `brief` command, if it has one) "
-                                         "with goals, account rules and decision history")
-    brief.add_argument("args", nargs=argparse.REMAINDER, help="--resource NAME, then the plugin brief's own options")
-    brief.set_defaults(func=_brief)
-    lookup = sub.add_parser("search", help="text search over one resource's pages and decisions")
-    lookup.add_argument("query")
-    lookup.add_argument("--resource", "--account", dest="resource")
-    lookup.add_argument("--kind", choices=["", "about", "analysis", "action", "decision"], default="")
-    lookup.add_argument("--since", default="")
-    lookup.set_defaults(func=_search)
-    skills = sub.add_parser("skills", help="find situational recipes")
-    skills.set_defaults(func=_skills)
-    skill_sub = skills.add_subparsers(dest="action", required=True)
-    find = skill_sub.add_parser("search")
-    find.add_argument("query", nargs="?", default="")
-    find.set_defaults(func=_skills)
     decisions = sub.add_parser("decision", help="record, recall, link or review a decision")
     decisions.set_defaults(func=_decision)
     actions = decisions.add_subparsers(dest="action", required=True)
@@ -108,9 +72,7 @@ def register_commands(sub) -> None:
         if name == "record":
             action.add_argument("--input", required=True, help="JSON record or execution receipt")
         if name == "link":
-            group = action.add_mutually_exclusive_group(required=True)
-            group.add_argument("--input", help="actual execution receipt JSON")
-            group.add_argument("--plan", help="attach decision identity to an existing plan of this resource")
+            action.add_argument("--input", required=True, help="actual execution receipt JSON")
         if name == "review":
             action.add_argument("--source", required=True, help="exact-window processed CSV relative to state root")
             action.add_argument("--maturity-days", type=int, default=None)
@@ -132,33 +94,6 @@ def _resource(args) -> dict:
         raise SystemExit(f"bob: {exc}") from exc
 
 
-def _brief(args) -> None:
-    """The brief of one resource: what its plugin's `brief` command prints (a JSON object; its `entities`, if any, pick
-    the decision history), then the memory part."""
-    words, wanted = _split_option([item for item in args.args or [] if item != "--"], "--resource")
-    resource = _resource(argparse.Namespace(resource=wanted))
-    part: dict = {}
-    if "brief" in declared_commands((packages_in_conversation() or {}).get(resource["plugin"]) or {}):
-        code, out, err = run_captured(resource["plugin"], "brief", ["--resource", resource["name"], *words])
-        try:
-            part = json.JSONDecoder().raw_decode(out.strip())[0] if code == 0 else {}
-        except ValueError:
-            part = {}
-        if not isinstance(part, dict) or not part:
-            part = {"plugin_brief": {"status": "unavailable", "exit_code": code, "error": (err or out)[-2000:]}}
-    entities = [str(item) for item in part.get("entities") or []]   # what the plugin's brief is about, if it says
-    _print({**part, **memory_brief(state_root(), resource["folder"], resource["goals"], entities)})
-
-
-def _skills(args) -> None:
-    _print(skills_search(APP_ROOT, args.query))
-
-
-def _search(args) -> None:
-    resource = _resource(args)
-    _print(search(state_root(), resource["folder"], args.query, kind=args.kind, since=args.since))
-
-
 def _decision(args) -> None:
     resource, root = _resource(args), state_root()
     _print(decision(args, resource, root))
@@ -174,8 +109,6 @@ def decision(args, resource: dict, root: Path) -> dict:
     if args.action == "show":
         return records.get(root, folder, args.id)
     if args.action == "link":
-        if args.plan:
-            return _link_plan(root, folder, args.id, Path(args.plan))
         return records.update(root, folder, args.id, "execution", json.loads(Path(args.input).read_text()))
     from kernel.memory.decisions.review import review
     data = Path(resource["data"]) if resource.get("data") else None
@@ -226,14 +159,3 @@ def _measure(resource: dict):
         return (None if value is None else float(value)), int(answer.get("rows") or 0)
 
     return measure
-
-
-def _link_plan(root: Path, folder: str, decision_id: str, plan_path: Path) -> dict:
-    records.get(root, folder, decision_id)
-    path = plan_path.resolve()
-    if not path.is_relative_to((root / "wiki" / folder).resolve()):
-        raise ValueError("the plan must be in this resource's wiki folder")
-    plan = yaml.safe_load(path.read_text())
-    plan["decision_id"] = decision_id
-    path.write_text(yaml.safe_dump(plan, sort_keys=False, allow_unicode=True))
-    return {"decision_id": decision_id, "linked_plan": str(path)}

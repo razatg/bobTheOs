@@ -36,8 +36,7 @@ WORK_KINDS = {"analysis": "analyses", "proposal": "proposals", "review": "review
 # Knowledge: fixed places.
 KNOWLEDGE_KINDS = ("about", "metric", "client", "brand")
 KINDS = (*WORK_KINDS, *KNOWLEDGE_KINDS)
-# Bob's own writable corners of the wiki (self-improvement notes, built-in plugins' action items).
-KERNEL_WRITABLE = ("_self-improve", "action-items")
+KERNEL_WRITABLE = ("_self-improve",)   # Bob's own writable corner of the wiki: its self-improvement notes
 LARGEST_COPIED_FILE = 5 * 1024 * 1024
 _FRONT = re.compile(r"\A---\n(.*?)\n---\n?", re.S)
 

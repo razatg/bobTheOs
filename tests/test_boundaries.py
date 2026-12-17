@@ -13,7 +13,6 @@ ROOT = Path(__file__).resolve().parents[1]
 KERNEL_IMPORT_EXCEPTIONS: dict[tuple[str, str], str] = {}
 GOOGLE_TERMS = re.compile(r"garf|google|customer_id|in_app_conversions|installs|campaign", re.IGNORECASE)
 KERNEL_TERM_EXCEPTIONS = {
-    "kernel/memory/search.py": "plan search matches plans by the customer_id field they carry",
     "kernel/identity/resources.py": "explains that Google Ads accounts are not yet resources rows",
     "kernel/runtime/workspace.py": "removes other packages' folders (e.g. garf/) from a package workspace",
 }

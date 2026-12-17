@@ -76,9 +76,6 @@ PLUGINS
   run <plugin> <command>        The same, naming the plugin (--list to see every plugin's commands)
 
 MEMORY
-  brief                         The plugin's situation brief with goals, account rules and prior decisions
-  search                        Search account knowledge and decision history
-  skills search                 Find a situational recipe
   decision                      Record, recall, link or review a decision
   ledger                        What was found, proposed, approved, applied and reviewed
 

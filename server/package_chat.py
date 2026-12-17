@@ -299,7 +299,8 @@ def scope_environment(scope: Scope, state_dir: Path) -> dict[str, str]:
 def _scoped(store, user, resource: res.Resource, focus: str | None, permissions: dict[str, str]) -> ScopeResource:
     permission = res.resource_permission(store, user["id"], user["role"], resource)
     permissions[resource.id] = permission
-    return ScopeResource(resource.name, wiki_folder(resource.external_id, resource.id), permission, resource.id == focus)
+    return ScopeResource(resource.name, wiki_folder(resource.external_id, resource.id), permission, resource.id == focus,
+                         dict(resource.goals))
 
 
 def post_kinds(scope: Scope) -> dict[str, str]:

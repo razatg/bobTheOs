@@ -18,9 +18,6 @@ BOB_HANDLERS = {
     "run": "run_cli",
     "ledger": "ledger_cli",
     "resources": "resources_cli",
-    "brief": "_brief",        # Bob's memory commands, for any plugin's resource (kernel.memory.commands)
-    "search": "_search",
-    "skills": "_skills",
     "decision": "_decision",
     "log-signal": "log_signal_cmd",
     "session-debrief": "session_debrief",
@@ -98,19 +95,27 @@ class CliContractTests(unittest.TestCase):
         from lib.bob.cli import _COMMAND_MAP
         self.assertEqual(result.stdout, _COMMAND_MAP)
 
-    def test_generated_launcher_still_targets_the_facade(self):
-        launcher = _generated_launcher()
-        self.assertIn('python "$DIR/lib/datapull.py" "$@"', launcher)
-
-
-def _generated_launcher() -> str:
-    """The ./bob launcher the server image writes (Dockerfile), generated into a temporary folder."""
-    import tempfile
-    from unittest.mock import patch
-    from lib.bob import support as core
-    with tempfile.TemporaryDirectory() as tmp, patch.object(core, "ROOT", Path(tmp)):
-        core._write_bob_launcher()
-        return (Path(tmp) / "bob").read_text()
+    def test_the_launcher_runs_the_installed_python_and_never_downloads(self):
+        """The ./bob the server image writes (Dockerfile), run with nothing else on the PATH: no uv, no internet."""
+        import os
+        import subprocess
+        import tempfile
+        from unittest.mock import patch
+        from lib.bob import support as core
+        with tempfile.TemporaryDirectory() as tmp, patch.object(core, "ROOT", Path(tmp)):
+            core._write_bob_launcher()
+            run = lambda: subprocess.run([str(Path(tmp) / "bob"), "ledger", "--days", "1"], capture_output=True, text=True,
+                                         env={"PATH": "/usr/bin:/bin", "HOME": tmp}, cwd=tmp)
+            missing = run()
+            python = Path(tmp) / ".venv" / "bin" / "python"
+            python.parent.mkdir(parents=True)
+            python.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            os.chmod(python, 0o755)
+            found = run()
+            self.assertEqual((missing.returncode, found.returncode), (1, 0))
+            self.assertIn("not installed", missing.stderr)
+            self.assertEqual(found.stdout.split()[1:], ["ledger", "--days", "1"])
+            self.assertTrue(found.stdout.split()[0].endswith("/lib/datapull.py"))
 
 
 if __name__ == "__main__":

@@ -173,7 +173,7 @@ def _method(steps: list[dict]) -> list[str]:
     for item in steps:
         if item.get("tool") == "bob" and item.get("subcommand"):
             step = " ".join(filter(None, ("./bob", item["subcommand"], item.get("action"), item.get("command_name"))))
-        elif item.get("type") in {"mcp_tool_call", "mcp_call"} and item.get("tool") and item["tool"] != "bob_memory_save":
+        elif item.get("type") in {"mcp_tool_call", "mcp_call"} and item.get("tool") and item["tool"] not in {"bob_memory_save", "bob_search"}:
             step = item["tool"]
         else:
             continue

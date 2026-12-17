@@ -332,9 +332,9 @@ def _days(spend: int, clicks: int) -> list[dict]:
     return [{"date": f"2026-11-{day:02d}", "spend": spend + day, "clicks": clicks + day} for day in range(1, 15)]
 
 
-def saved_wiki_path(output: str, folder: str) -> str:
-    """A path Bob says it saved to the wiki, in the folder asked for."""
-    found = re.findall(r"^\s+(\S*" + re.escape(folder) + r"\S*)$", output, re.M)
+def saved_proposal(output: str) -> dict[str, str]:
+    """What Bob tells the agent to make a saved proposal live with: its plan and approval hash."""
+    found = re.search(r"bob_make_live with plan (\S+) and approval_hash (\w+)", output)
     if not found:
-        raise ScriptError(f"nothing saved under {folder} in:\n{output}")
-    return found[-1]
+        raise ScriptError(f"no proposal saved in:\n{output}")
+    return {"plan": found[1], "approval_hash": found[2]}

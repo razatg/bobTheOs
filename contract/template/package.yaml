@@ -1,7 +1,7 @@
-# A Bob plugin. What each field means: contract/ver_1.2.md in Bob's repository.
+# A Bob plugin. What each field means: contract/ver_1.3.md in Bob's repository.
 name: example-report
 version: 1                      # this plugin's release; bump it, and add a CHANGELOG.md entry, for each release
-contract: ver_1.2
+contract: ver_1.3
 owner: your-team
 use_when: >-
   Questions about the example metric in a CSV the person gives: totals and the change between two periods.

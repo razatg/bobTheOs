@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from kernel.catalog.manifest import ManifestError, load_manifest_text
@@ -64,6 +65,10 @@ def run_step(step: str, request: dict, *, plugin: str = "", resource: str = "", 
     answer = _json_object(out)
     if code != 0 or answer is None:
         raise AnalysisToolError(f"{name}'s {command} {step} failed (exit {code}): {(err or out).strip()[-800:]}")
+    if step == "publish":   # the kernel saved the page the run left; the answer carries its link
+        link = re.search(r"^Saved to the wiki: (.+)$", out, re.M)
+        if link:
+            answer["link"] = link.group(1)
     return answer
 
 
@@ -133,7 +138,8 @@ def exploration_root(environment=None) -> Path:
 def exploration_file(root: Path, relative: str, suffix: str) -> Path:
     candidate = (root / relative).resolve()
     if candidate.parent != root or candidate.suffix != suffix or not candidate.is_file():
-        raise AnalysisToolError("exploration files must be direct files in the disposable workspace")
+        raise AnalysisToolError(f"{relative or 'the file'} must be a {suffix} file directly in {root.name}/ (name it without "
+                                "the folder)")
     return candidate
 
 

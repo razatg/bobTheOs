@@ -160,19 +160,19 @@ class MakeLiveTests(unittest.TestCase):
         with self.assertRaisesRegex(MakeLiveError, "lists /etc/hosts"):
             self.go(path, approval)
 
-    def test_a_proposal_that_needs_a_decision_records_approval_and_execution_on_it(self):
-        path, approval = self.proposal(decision_required=True)
-        with self.assertRaisesRegex(MakeLiveError, "record the decision"):
-            self.go(path, approval)
-        record = {"decision_id": "d1", "prediction": {"days": 7}, "execution": None, "human": None}
+    def test_a_decision_about_the_proposal_learns_it_was_approved_and_what_happened(self):
+        records = [{"decision_id": "d1", "prediction": {"days": 7}, "proposal": "wiki/123456/plan.yaml"},
+                   {"decision_id": "d2", "prediction": {"days": 7}, "proposal": "wiki/123456/another-plan.yaml"}]
         with database(self.state, "123456") as db:
-            db.execute("INSERT INTO decisions VALUES (?,?,?)", ("d1", "2026-12-01", json.dumps(record)))
-        path, approval = self.proposal(decision_required=True, decision_id="d1")
+            for record in records:
+                db.execute("INSERT INTO decisions VALUES (?,?,?)", (record["decision_id"], "2026-12-01", json.dumps(record)))
+        path, approval = self.proposal()
         self.go(path, approval)
         decision = get(self.state, "123456", "d1")
         self.assertEqual(decision["human"]["plan_hash"], approval)
         self.assertTrue(decision["execution"]["complete"])
         self.assertEqual(len(decision["execution"]["results"]), 2)
+        self.assertNotIn("execution", get(self.state, "123456", "d2"))
 
 
 class SettleTests(unittest.TestCase):

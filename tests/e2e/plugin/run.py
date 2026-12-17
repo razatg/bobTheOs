@@ -1,8 +1,6 @@
 """e2e-ads: Bob's end-to-end test plugin, against the made-up platform at the client setting api_base."""
 
 import argparse
-import datetime as dt
-import hashlib
 import json
 import os
 import sys
@@ -11,17 +9,14 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-RECEIPT_KEYS = {"approved_hash", "applied", "applied_at", "applied_by", "apply_results"}
-
 
 class SignInNeeded(Exception):
     pass
 
 
-def plan_hash(plan: dict) -> str:
-    """The approval hash Bob checks: the proposal's content without the receipts added after."""
-    payload = {key: value for key, value in plan.items() if key not in RECEIPT_KEYS}
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()).hexdigest()
+def hand_over(**result) -> None:
+    """What Bob should save to its memory (contract: result.json)."""
+    (Path(os.environ["BOB_RESULT_DIR"]) / "result.json").write_text(json.dumps(result))
 
 
 def settings() -> dict:
@@ -73,11 +68,8 @@ def report(args) -> None:
         print(f"| {d['date']} | {d['spend']} | {d['clicks']} |")
     print(f"\nTotal for {os.environ.get('BOB_RESOURCE_NAME')} ({account}), {args.from_}..{args.to}: "
           f"spend {spend}, clicks {clicks}")
-    wiki = os.environ.get("BOB_WIKI_DIR")
-    if wiki:
-        page = Path(wiki) / "reports" / f"spend_{args.from_}_{args.to}.md"
-        page.parent.mkdir(parents=True, exist_ok=True)
-        page.write_text(f"# Spend {args.from_}..{args.to}\n\nSpend {spend}, clicks {clicks}.\n")
+    hand_over(kind="report", title=f"Spend {args.from_} to {args.to}", body=f"Spend {spend}, clicks {clicks}.",
+              period=f"{args.from_}..{args.to}")
 
 
 def summary(_args) -> None:
@@ -97,12 +89,9 @@ def budget_propose(args) -> None:
         raise SystemExit(f"{args.budget} is above this account's highest daily budget ({limit})")
     current = call("GET", f"/accounts/{account}", token=access_token())["budget"]
     plan = {"kind": "budget", "account": account, "changes": [{"account": account, "from": current, "to": args.budget}]}
-    name = f"budget_{account}_{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%f')}.json"
-    page = Path(os.environ["BOB_WIKI_DIR"]) / "proposals" / name
-    page.parent.mkdir(parents=True, exist_ok=True)
-    page.write_text(json.dumps(plan, indent=2) + "\n")
-    print(f"Proposal: daily budget {current} -> {args.budget} for account {account}")
-    print(f"approval_hash: {plan_hash(plan)}")
+    body = f"Daily budget {current} -> {args.budget} for account {account}"
+    hand_over(kind="proposal", title=f"Budget of {account}", body=body, proposal=plan)
+    print(f"Proposal: {body}")
 
 
 def budget_apply(_args) -> None:

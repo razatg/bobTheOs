@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import os
+import uuid
+from collections import Counter
 from pathlib import Path
 
 from kernel.errors import die
 from kernel.memory.provenance import job_provenance
 from kernel.memory.wiki import (KINDS, VIEWABLE, MemoryError, Page, Provenance, attachment_path, client_wiki,
                                 save_page, show_in_view)
+
+PROPOSAL_FILE = "proposal.json"   # beside a proposal's page: its exact changes, then their receipts
+OUTCOME = "## Made live"
 FILE_NOTE = ("Each attached file has its own link in `files`: put the link for any file the person asked for in "
              "your reply (a page link is not a file link). It opens the file with a DOWNLOAD button; say a CSV "
              "opens in Excel or any spreadsheet app.")
@@ -84,8 +90,12 @@ def save_result(result: dict, result_dir: Path, provenance: Provenance, names: d
     if result.get("body_file"):
         body = _inside(result_dir, str(result["body_file"])).read_text(errors="replace")
     attachments = {name: _inside(result_dir, name) for name in result.get("files") or []}
+    key, plan = str(result.get("key") or ""), result.get("proposal")
+    if plan is not None:
+        attachments[PROPOSAL_FILE] = _proposal_file(plan, kind, attachments, result_dir)
+        key = f"{key or title}-{uuid.uuid4().hex[:6]}"   # each proposal is its own page: receipts are never replaced
     page = Page(kind, title, body, str(result.get("period") or ""), attachments=attachments,
-                editable=bool(result.get("editable")), key=str(result.get("key") or ""))
+                editable=bool(result.get("editable")), key=key)
     wiki = client_wiki(Path(root), client)
     path = save_page(wiki, page, provenance, names)
     _show(environment, wiki, path)
@@ -93,7 +103,48 @@ def save_result(result: dict, result_dir: Path, provenance: Provenance, names: d
     if attachments:
         saved["folder"] = f"wiki/{Path(path).with_suffix('.files').as_posix()}/"
         saved["files"] = file_links(path, list(attachments))
+    if plan is not None:
+        from kernel.runtime.make_live import plan_hash
+
+        saved.update(proposal=f"wiki/{attachment_path(path, PROPOSAL_FILE)}", approval_hash=plan_hash(plan))
     return saved
+
+
+def _proposal_file(plan: object, kind: str, attachments: dict[str, Path], result_dir: Path) -> Path:
+    """The plan a `proposal` result carries, written as the file bob_make_live reads. The files it lists travel with
+    it, by the names they have beside it."""
+    if kind != "proposal":
+        raise MemoryError("a result with a proposal must be of kind proposal")
+    if not isinstance(plan, dict) or not isinstance(plan.get("changes"), list) or not plan["changes"]:
+        raise MemoryError("a proposal needs a list of changes")
+    missing = [str(name) for name in plan.get("files") or [] if name not in attachments]
+    if missing:
+        raise MemoryError(f"the proposal lists {', '.join(missing)}, which the command did not leave in `files`")
+    path = result_dir / PROPOSAL_FILE
+    path.write_text(json.dumps(plan, indent=2, allow_nan=False) + "\n")
+    return path
+
+
+def note_outcome(plan_path: Path, plan: dict) -> Path | None:
+    """What happened when a proposal was made live, on its page, so anyone who opens it sees it. A retry replaces it."""
+    page = plan_path.parent.with_suffix(".md")
+    if plan_path.name != PROPOSAL_FILE or plan_path.parent.suffix != ".files" or not page.is_file():
+        return None
+    receipts = plan.get("apply_results") or []
+    counts = Counter(str(item.get("status") or "unknown") for item in receipts)
+    lines = [f"{OUTCOME}\n", ("All changes are live" if plan.get("applied") else "Not every change is live")
+             + f" ({str(plan.get('applied_at') or '')[:16]}): "
+             + ", ".join(f"{count} {status}" for status, count in sorted(counts.items())) + "."]
+    problems = [item for item in receipts if item.get("error")]
+    lines += ["", *(f"- {_which(item)}: {item.get('status')}: {item['error']}" for item in problems)] if problems else []
+    page.write_text(page.read_text().split(f"\n{OUTCOME}\n")[0].rstrip() + "\n\n" + "\n".join(lines) + "\n")
+    return page
+
+
+def _which(receipt: dict) -> str:
+    """The change a receipt is about, in the plugin's own fields."""
+    return ", ".join(f"{key} {value}" for key, value in receipt.items()
+                     if key not in {"status", "error"} and isinstance(value, (str, int, float)))
 
 
 def _inside(folder: Path, name: str) -> Path:

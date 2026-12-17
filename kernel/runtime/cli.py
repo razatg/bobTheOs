@@ -139,6 +139,9 @@ def run_package_command(args: argparse.Namespace, saved: list[str] | None = None
     if args.list or not args.package_command:
         return _list(packages, args.package_name)
     try:
+        if args.package_command == "help":
+            print(_help(args.package_name, packages, list(args.args or [])))
+            return 0
         package, resource_name, extra, target = _resolve(args, packages)
         manifest = load_manifest_text(manifest_path(package).read_text())
         from kernel.runtime.make_live import makes_changes
@@ -162,8 +165,8 @@ def run_package_command(args: argparse.Namespace, saved: list[str] | None = None
                              python=package.get("python") or sys.executable, sandbox=default_sandbox(),
                              extras=handed.extras)
         handover.note_sign_in_needed(manifest, handed, result.stderr, dict(os.environ))
-        sys.stdout.write(handover.outside_paths(handed, result.stdout))
-        sys.stderr.write(handover.outside_paths(handed, result.stderr))
+        sys.stdout.write(result.stdout)
+        sys.stderr.write(result.stderr)
         tables = saved_tables.describe(result.wrote, manifest.name, resource_name if manifest.resources else "",
                                        [args.package_command, *(args.args or [])])
         if tables and saved is None:
@@ -173,15 +176,24 @@ def run_package_command(args: argparse.Namespace, saved: list[str] | None = None
         if result.exit_code == 0:
             _save_result(manifest, args.package_command, resource_name, handed, target,
                          counts=manifest.resources and not package.get("personal"))
-            pages = handover.save_wiki(handed, resource, args.package_command, dict(os.environ))
-            if pages:
-                print("\nSaved to the wiki:\n" + "\n".join(f"  {path}" for path in pages))
     except (RunError, handover.HandoverError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
     finally:
         handed.close()
     return result.exit_code
+
+
+def _help(plugin: str, packages: dict[str, dict], words: list[str]) -> str:
+    """`help`: what the plugin's commands do. `help <command>`: one command and its options."""
+    from kernel.runtime.workspace import command_help
+
+    manifest = load_manifest_text(manifest_path(_package(plugin, packages)).read_text())
+    unknown = [word for word in words if word not in manifest.commands]
+    if unknown:
+        raise RunError(f"{manifest.name} has no command {', '.join(unknown)}; it has: {', '.join(manifest.commands)}")
+    return "".join(command_help(name, manifest.command_info.get(name, {}), options=bool(words))
+                   for name in words or manifest.commands).rstrip()
 
 
 def manifest_path(package: dict) -> Path:
@@ -193,12 +205,16 @@ def package_dir(package: dict) -> Path:
     return Path(package.get("package_dir") or Path(package["home"]) / "package")
 
 
+def _package(name: str | None, packages: dict[str, dict]) -> dict:
+    package = packages.get(name or "")
+    if not package:
+        raise RunError(f"package '{name}' is not in this conversation; available: {', '.join(packages) or 'none'}")
+    return package
+
+
 def _resolve(args: argparse.Namespace, packages: dict[str, dict]) -> tuple[dict, str, list[str], str | None]:
     """The package, its resource, the plugin's own arguments and the --for target; RunError when unclear."""
-    package = packages.get(args.package_name or "")
-    if not package:
-        raise RunError(f"package '{args.package_name}' is not in this conversation; available: "
-                       f"{', '.join(packages) or 'none'}")
+    package = _package(args.package_name, packages)
     extra, target = _split_option([item for item in args.args if item != "--"], "--for")
     extra, resource_name = _split_option(extra, "--resource")
     return package, pick_resource(args.package_name, package, resource_name), extra, target
@@ -237,8 +253,7 @@ def conversation_resource(plugin: str, wanted: str | None = None, environment=No
 
 def plugin_environment(plugin: str, wanted: str | None = None, environment=None) -> dict[str, str]:
     """What a run of `plugin` is handed about this conversation's resource (pick_resource), for Bob's own tools
-    that still run a plugin's code in their process: its name, own id, settings, goals, data folder and wiki
-    folder. Empty when the conversation has none for that plugin, or it is unclear which."""
+    that still run a plugin's code in their process: its name, own id, settings, goals and data folder. Empty when the conversation has none for that plugin, or it is unclear which."""
     environment = os.environ if environment is None else environment
     package = (packages_in_conversation(environment) or {}).get(plugin)
     if not package or not package.get("resources"):
@@ -253,11 +268,6 @@ def plugin_environment(plugin: str, wanted: str | None = None, environment=None)
     found = {"BOB_DATA_DIR": str(data), "BOB_RESOURCE_NAME": name, "BOB_RESOURCE_ID": str(info.get("external_id", "")),
              "BOB_SETTINGS": json.dumps(info.get("settings") or {}, sort_keys=True),
              "BOB_GOALS": json.dumps(info.get("goals") or {}, sort_keys=True)}
-    shared, client = environment.get("BOB_SHARED_STATE_ROOT", ""), environment.get("BOB_CLIENT_INSTANCE_ID", "")
-    if shared and client and info.get("wiki_folder"):
-        from kernel.memory.wiki import client_wiki
-
-        found["BOB_WIKI_DIR"] = str(client_wiki(Path(shared), client) / str(info["wiki_folder"]))
     return found
 
 
@@ -278,6 +288,11 @@ def _save_result(manifest, command: str, resource_name: str, handed: handover.Ha
     except (MemoryError, OSError) as exc:
         raise handover.HandoverError(f"the result could not be saved to the wiki: {exc}") from exc
     print(f"\nSaved to the wiki: {saved['link']}")
+    if saved.get("proposal"):
+        print(f"It is a proposal: nothing is live. Show the user these changes; once they approve exactly these, call "
+              f"bob_make_live with plan {saved['proposal']} and approval_hash {saved['approval_hash']} (keep the hash "
+              "to yourself).")
+        return
     if saved.get("folder"):
         print(f"Its files, for you to look at: {saved['folder']}")
         print("Links to share them (a page link is not a file link; a CSV opens in Excel or any spreadsheet app):")

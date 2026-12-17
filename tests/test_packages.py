@@ -290,7 +290,7 @@ class ManifestTests(unittest.TestCase):
         base = {"name": "ok", "use_when": "x"}
         self.assertEqual(parse_manifest(base).contract, "ver_1.0")            # no field: written for ver_1.0
         self.assertEqual(parse_manifest({**base, "contract": "ver_1.0"}).to_dict()["contract"], "ver_1.0")
-        for contract, expected in (("ver_2.0", "needs contract ver_2.0; this Bob speaks ver_1.2"),
+        for contract, expected in (("ver_2.0", "needs contract ver_2.0; this Bob speaks ver_1.3"),
                                    ("ver_1.9", "needs contract ver_1.9"), ("1.0", "must look like ver_1.0")):
             with self.subTest(contract=contract), self.assertRaises(ManifestError) as caught:
                 parse_manifest({**base, "contract": contract})
@@ -317,6 +317,7 @@ class ManifestTests(unittest.TestCase):
         self.assertTrue(parse_manifest(older).calls_out("slice", []))       # before ver_1.2 every command may
         for broken, expected in (
                 ({**raw, "contract": "ver_1.1"}, "needs: network needs contract: ver_1.2"),
+                ({**raw, "contract": "ver_1.3", "wiki": "write"}, "no plugin reads or writes wiki files"),
                 ({**raw, "commands": {"fetch": {"run": "x", "needs": "disk"}}}, "needs is network"),
                 ({**raw, "commands": {"slice": "python -m tools.slice"}}, "mark each command that calls")):
             with self.subTest(expected=expected), self.assertRaises(ManifestError) as caught:
@@ -658,7 +659,9 @@ class WorkspaceTests(unittest.TestCase):
             (ads / "AGENTS.md").write_text("# Ads rules\n\nUse ./bob brief.\n")
             packages = [
                 ScopePackage("ads", "Ad spend and installs.", ads,
-                             (ScopeResource("Demand", "1112223333", "read_write", True),), frozenset({"ads-onboarding"})),
+                             (ScopeResource("Demand", "1112223333", "read_write", True, {"objective": "grow"}),),
+                             frozenset({"ads-onboarding"}),
+                             commands={"report": {"about": "Spend by day. With the total.", "args": {"days": {"type": "number"}}}}),
                 ScopePackage("sales", "Sales by region.", root / "pkg",
                              (ScopeResource("Sales North", "sales-north", "read"),
                               ScopeResource("Sales South", "sales-south", "read"))),
@@ -670,10 +673,11 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertIn(name, index)
                 self.assertNotIn("ads-onboarding", index)
             agents = (workspace / "AGENTS.md").read_text()
-            self.assertIn("You are Bob, a marketing analyst", agents)
-            self.assertIn("### Plugin `ads` (commands: the `bob_plugin_run` tool, plugin `ads`, or `./bob <command>`)", agents)
-            self.assertIn("### Plugin `sales` (commands: the `bob_plugin_run` tool, plugin `sales`, or `./bob <command>`)", agents)
-            self.assertIn("Demand: wiki folder `wiki/1112223333/`, permission read_write — **focus of this chat**", agents)
+            self.assertIn("You are Bob, a senior marketing analyst", agents)
+            self.assertIn("### Plugin `sales`\n", agents)
+            self.assertIn('Demand: permission read_write — **focus of this chat**, goals {"objective": "grow"}', agents)
+            self.assertIn("- `report`: Spend by day\n", agents)          # one line; its options come with `help report`
+            self.assertNotIn("--days", agents)
             self.assertIn('--resource "<name>"', agents)
             self.assertIn("## Rules of plugin `ads`", agents)
             self.assertIn("### Sales guide", agents)
@@ -834,8 +838,8 @@ class GatewayPackageTests(unittest.TestCase):
         agents = (Path(call["workspace"]) / "AGENTS.md").read_text()
         self.assertIn("### Plugin `funnel`", agents)
         self.assertIn("Personal: this user built it", agents)
-        self.assertIn("call `bob_plugin_run` with plugin `funnel` and command `python ...`", agents)            # code runs through Bob
-        self.assertIn("ignore those steps", agents)                          # its laptop setup does not apply
+        self.assertIn("pass that to `bob_plugin_run` as the command", agents)            # code runs through Bob
+        self.assertIn("Skip any setup, install or credential steps", agents)                          # its laptop setup does not apply
         entry = json.loads(Path(call["environment"]["BOB_PACKAGES_FILE"]).read_text())["funnel"]
         self.assertTrue(entry["personal"])
         out = io.StringIO()

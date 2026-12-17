@@ -1,11 +1,14 @@
-# Bob plugin contract · ver_1.2
+# Bob plugin contract · ver_1.3
 
 The agreement between Bob and every plugin: what a plugin is, what its `package.yaml` says, how Bob runs it and
 what a run is given. A plugin meets Bob **only** through this contract. It imports nothing of Bob's, so it can
 live in its own repository and run unchanged wherever Bob runs it.
 
-- **Versions.** A minor step only adds (Bob on ver_1.2 runs ver_1.1 and ver_1.0 plugins); a major step changes or removes
-  something. Bob refuses a plugin written for a contract it doesn't speak.
+- **Versions.** Bob on ver_1.3 also runs ver_1.0 to ver_1.2 plugins; a major step would change what they rely on.
+  Bob refuses a plugin written for a contract it doesn't speak.
+- **What ver_1.3 changed:** a plugin hands Bob all it wants kept in `result.json`, now also a proposal and its
+  changes (section 3). `wiki` and `BOB_WIKI_DIR` are gone: no plugin reads or writes wiki files. Bob searches the
+  wiki itself and passes a plugin what it needs. An older plugin that still says `wiki:` runs without it.
 - **What ver_1.2 added to ver_1.1:** a command's `needs: network`. A plugin that declares `network` marks each
   command that calls those hosts; every other command runs offline, wherever Bob runs it (on Bob, or on the
   computer of someone using Bob from their own Claude or Codex). Commands that make changes live always call out.
@@ -13,7 +16,7 @@ live in its own repository and run unchanged wherever Bob runs it.
   and the repository layout below (README.md, CHANGELOG.md and a `test`, which ver_1.0 plugins are only warned
   about).
 - **Checked by** `contract/check.py` (`python -m contract.check <folder>`), the same checks Bob runs when a
-  plugin is submitted, and by the GitHub Action `razatg/bobTheOs/contract@ver_1.2` on every push.
+  plugin is submitted, and by the GitHub Action `razatg/bobTheOs/contract@ver_1.3` on every push.
 - **For plugin authors:** the checklist is `docs/plugin-sop-user.md`; the easiest start is `contract/template`.
 
 ## 1. What a plugin is
@@ -46,7 +49,7 @@ Bob's or of another plugin.
 ```yaml
 name: growthos                  # 2-40 lowercase letters, digits, dashes; unique; kept across updates
 version: 3                      # its own release number: raise it for each release (CHANGELOG.md entry)
-contract: ver_1.2               # the contract it was written for (not its version)
+contract: ver_1.3               # the contract it was written for (not its version)
 owner: growth-analytics
 use_when: >-                    # when Bob should use it, in the words people would use
   IRF and funnel questions: installs, registrations, FTU, funnel ratios by city and month, target misses.
@@ -90,7 +93,6 @@ resources: false
 | `resource_id` | `{label, pattern}`: each resource's own id, checked when the Admin adds it |
 | `resource_settings`, `client_settings` | Values the Admin sets per resource, or once per client: `name: {label, type: number\|text\|choice, default, min, max, pattern, choices}`. A run gets them in `BOB_SETTINGS` |
 | `inputs` | Files the Admin keeps per client (a rate card): `[{name, description}]`, used as `{inputs.<name>}` |
-| `wiki` | `read`: each run gets a copy of its resource's wiki folder (`BOB_WIKI_DIR`). `write`: Bob also saves back what a successful run adds or changes there |
 | `produces`, `accepts` | Kinds of work it makes (`analysis`, `proposal`, `review`, `creative`, `report`) and handoff files it makes or takes from other plugins |
 | `knowledge` | Pages it brings for Bob's memory: `[{file: knowledge/x.md, kind: about\|metric\|client\|brand, title}]` |
 | `analysis` | The command behind Bob's analysis tools (catalog, prepare, analyze, materialize, verify, publish, evidence) |
@@ -109,6 +111,13 @@ resources: false
   folder. When it saves a table, it prints one sentence saying what the table is, the dates it covers, what one
   row is, its units and anything missing (Bob adds the rows and column names itself). Exit code 0 on success; a
   short error on stderr otherwise.
+- **What it wants kept** (an analysis, a report, a proposal) it leaves as `result.json` in `BOB_RESULT_DIR`, with the
+  files it lists beside it. Bob saves the page when the run succeeds, decides where, and records where it came from:
+  `{"kind": "analysis", "title": "...", "body" or "body_file": ..., "files": ["chart.png"], "period": "..."}`.
+- **Proposing changes** is the same with `"kind": "proposal"` and `"proposal": {"changes": [...], ...}`: the exact
+  changes its apply command will make, and in `files` any file they need (also listed in `result.json`'s `files`).
+  Bob saves the proposal, gives it its approval hash and tells the agent how to make it live. The plugin needs no
+  hash, path or review page of its own.
 - **Making changes.** Only its `<kind>-apply` commands change anything outside its data folder, and Bob runs them
   only through `bob_make_live`: after a person approved the exact proposal (its `plan_hash`), and only for someone
   with **READ & WRITE** access to that resource (checked at that moment). A run of an apply command any other way,
@@ -123,13 +132,12 @@ resources: false
 | `BOB_INPUT_DIR` | Read-only: files handed to this run (from the person, or from another plugin) |
 | `BOB_RESOURCE_ID`, `BOB_RESOURCE_NAME`, `BOB_RESOURCE_KEY` | The resource's own id (`resource_id`), its name, and Bob's id for it |
 | `BOB_SETTINGS`, `BOB_GOALS` | JSON: its resource and client settings, and the resource's goals |
-| `BOB_WIKI_DIR` | With `wiki:`: a copy of the resource's wiki folder |
 | `BOB_TODAY` | The date Bob treats as today, when Bob pins it (checks and evaluations); use it before the clock |
 | `<NAME>` for each of `secrets` | The value the Admin entered (with `file: true`, a path to a file holding it) |
 | `BOB_SECRETS_FILE` | All its secrets together, as JSON |
 | `BOB_SIGN_IN_FILE` | With `sign_in:`: this person's own sign-in for the service, only while the run lasts |
 | `BOB_PROPOSAL_FILE` | When making an approved proposal live: that proposal |
-| `BOB_RESULT_DIR` | Where it may leave `result.json` for Bob's memory |
+| `BOB_RESULT_DIR` | Where it may leave `result.json` for Bob's memory (section 3) |
 
 ## 5. What stays Bob's
 

@@ -6,8 +6,7 @@ import unittest
 from argparse import Namespace
 from pathlib import Path
 
-from kernel.memory.commands import conversation_resource, decision, memory_brief
-from kernel.memory.search import search
+from kernel.memory.commands import conversation_resource, decision
 from kernel.runtime.cli import ENV_PACKAGES
 from kernel.runtime.run import RunError
 
@@ -44,7 +43,7 @@ class MemoryCommandTests(unittest.TestCase):
         with self.assertRaises(RunError):
             conversation_resource("Nowhere", self.env(both))
 
-    def test_a_decision_is_recorded_searched_and_briefed_under_any_resources_folder(self):
+    def test_a_decision_is_recorded_under_any_resources_folder(self):
         resource = conversation_resource(environment=self.env({"funnel": package("India", goals={"objective": "grow"})}))
         evidence = self.root / "wiki" / "india" / "analyses" / "week.md"
         evidence.parent.mkdir(parents=True)
@@ -58,10 +57,6 @@ class MemoryCommandTests(unittest.TestCase):
         self.assertEqual((saved["account"], saved["goals"], saved["settings"]), ("india", {"objective": "grow"}, {"window": "7d"}))
         self.assertEqual(decision(Namespace(action="show", id=saved["decision_id"]), resource, self.root)["situation"],
                          "Registrations fell")
-        self.assertTrue(search(self.root, "india", "registrations"))
-        brief = memory_brief(self.root, "india", resource["goals"])
-        self.assertEqual(([item["decision_id"] for item in brief["history"]], brief["goals"]),
-                         ([saved["decision_id"]], {"objective": "grow"}))
 
 
 if __name__ == "__main__":

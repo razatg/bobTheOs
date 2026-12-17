@@ -453,17 +453,16 @@ def _replace_runtime_copy(destination: Path, source: Path):
         shutil.copy2(source, destination)
 
 def conversation_runtime(workspace_id: str):
-    """A conversation's workspace and state folder. Decisions and the search index are the client's memory, shared
+    """A conversation's workspace and state folder. Decisions are the client's memory, shared
     by every conversation (kernel.memory)."""
     conv_root = STATE_ROOT / 'runtime' / 'conversations' / workspace_id
     workspace = conv_root / 'workspace'
     state_root = conv_root / 'state'
     workspace.mkdir(parents=True, exist_ok=True)
     state_root.mkdir(parents=True, exist_ok=True)
-    for shared in ('decisions', 'search'):
-        target = STATE_ROOT / shared
-        target.mkdir(parents=True, exist_ok=True)
-        _safe_link(state_root / shared, target)
+    decisions = STATE_ROOT / 'decisions'
+    decisions.mkdir(parents=True, exist_ok=True)
+    _safe_link(state_root / 'decisions', decisions)
     remove_old_credential_copies(state_root)
     return workspace, state_root
 
@@ -1204,7 +1203,7 @@ def job_plugins(store, job_id):
     labels=package_chat.res.plugin_labels(store)
     return [{'name':name,'label':labels.get(name,name),'ok':ok} for name,ok in used.items()]
 
-BOB_OWN_COMMANDS = {'ledger','brief','search','skills','decision','resources','log-signal','session-debrief',
+BOB_OWN_COMMANDS = {'ledger','decision','resources','log-signal','session-debrief',
                     'self-improve','resolve-dates','snapshot-pull'}
 
 
@@ -1630,7 +1629,7 @@ def prepare_turn(s, row, cid, jid, secret_dir: Path):
     if scope.focus:
         ensure_account_info(row['client_instance_id'], wiki_folder(scope.focus.external_id, scope.focus.id), scope.focus.name)
     wiki_view = (state_root/'wiki', client_wiki_root)
-    # Bob reads the whole client wiki; plugins write through their runs (kernel.runtime.handover).
+    # Bob reads the whole client wiki; plugins hand results to the kernel (kernel.runtime.handover).
     build_wiki_view(*wiki_view, [], wiki_names)
     _safe_link(workspace/'wiki', wiki_view[0])
     plugin_secrets=write_connections_file(s,row['client_instance_id'],scope,secret_dir)

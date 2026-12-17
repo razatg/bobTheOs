@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from tests.e2e.harness import Journey, saved_wiki_path
+from tests.e2e.harness import Journey, saved_proposal
 
 CALLBACK = "http://127.0.0.1:1/callback"   # the app's own address for the sign-in's answer (never called here)
 
@@ -166,8 +166,7 @@ class UseBobFromYourOwnAI(Door):
                 "period": "2026-11-01..2026-11-02"}))
             proposed = _result(await session.call_tool("bob_plugin_run", {
                 "plugin": "e2e-ads", "command": "budget-propose --budget 150"}))
-            seen["proposal"] = {"plan": saved_wiki_path(proposed["output"], "proposals/"),
-                                "approval_hash": re.search(r"approval_hash: (\w+)", proposed["output"])[1]}
+            seen["proposal"] = saved_proposal(proposed["output"])
             seen["first"] = _result(await session.call_tool("bob_make_live", {
                 "plugin": "e2e-ads", "command": "budget-apply", **seen["proposal"]}))
             return seen
@@ -243,9 +242,7 @@ class ApproveInYourOwnApp(Door):
         async def propose_then_ask_twice(session):
             proposed = _result(await session.call_tool("bob_plugin_run", {
                 "plugin": "e2e-ads", "command": "budget-propose --budget 175"}))
-            arguments = {"plugin": "e2e-ads", "command": "budget-apply",
-                         "plan": saved_wiki_path(proposed["output"], "proposals/"),
-                         "approval_hash": re.search(r"approval_hash: (\w+)", proposed["output"])[1]}
+            arguments = {"plugin": "e2e-ads", "command": "budget-apply", **saved_proposal(proposed["output"])}
             declined = _result(await session.call_tool("bob_make_live", arguments))
             approved = _result(await session.call_tool("bob_make_live", arguments))
             return declined, approved

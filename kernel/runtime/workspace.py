@@ -7,6 +7,7 @@ and a `./bob` launcher. The wiki view is added by the caller. It never holds cre
 
 from __future__ import annotations
 
+import json
 import shlex
 import shutil
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ class ScopeResource:
     folder: str          # its folder in the client wiki
     permission: str      # read | read_write
     focus: bool = False  # the resource picked in the chat
+    goals: dict = field(default_factory=dict)   # what the client wants from it, as the Admin entered it
 
 
 @dataclass(frozen=True)
@@ -73,59 +75,58 @@ def agents_text(packages: list[ScopePackage]) -> str:
     if not packages:
         text += "No plugin resources are available to this user yet. Say so and suggest asking the Admin.\n"
     for package in packages:
-        text += _heading(package, f"the `bob_plugin_run` tool, plugin `{package.name}`, or `./bob <command>`")
-        text += (f"`./bob <command>` in the shell runs its commands too, but without internet, its keys or the user's "
-                 f"sign-in: a command that needs them runs only through `bob_plugin_run`. Its files are in "
-                 f"`{package.package_dir}` (links in its skills are relative to that folder). Where its docs run "
-                 f"`python`, `python3` or `.venv/bin/python`, call `bob_plugin_run` with plugin `{package.name}` and "
-                 f"command `python ...`: Bob runs it inside the plugin's folder.\n\n")
-        text += _commands(package)
-        text += _exchange(package)
+        text += _heading(package) + _commands(package) + _exchange(package)
         if package.personal:
             text += ("Personal: this user built it and only they can use it. It works on the files they give it, "
                      "with no internet and no keys, until their Admin makes it available to the client.\n\n")
-            continue
-        if not package.needs_resources:
-            text += ("It needs no resources: everyone in this client can use it. Its work is saved with what it "
-                     "was made for (pass `--for <resource>` when that is not clear from the files it was given).\n\n")
-            continue
-        text += "Resources:\n"
-        for resource in package.resources:
-            focus = " — **focus of this chat**" if resource.focus else ""
-            text += f"- {resource.name}: wiki folder `wiki/{resource.folder}/`, permission {resource.permission}{focus}\n"
-        if len(package.resources) > 1:
-            text += f"\nName the resource with `--resource \"<name>\"` when running `{package.name}` commands.\n"
-        text += "\n"
+        elif not package.needs_resources:
+            text += ("It needs no resources. Its work is saved with what it was made for (pass `--for <resource>` "
+                     "when that is not clear from the files it was given).\n\n")
+        else:
+            text += _resources(package)
     for package in packages:
         rules = package.package_dir / "AGENTS.md"
         if rules.exists():
-            text += (f"## Rules of plugin `{package.name}`\n\nThey apply to its subject matter; where they conflict "
-                     "with Bob's rules above, Bob's rules win (its setup and credential steps do not apply here). "
-                     "Run its code with the `bob_plugin_run` tool as described above.\n\n" + _demote_headings(rules.read_text(errors="replace")) + "\n")
+            text += (f"## Rules of plugin `{package.name}`\n\nFor its subject matter; Bob's rules above win.\n\n"
+                     + _demote_headings(rules.read_text(errors="replace")) + "\n")
     return text
 
 
-def _heading(package: ScopePackage, how: str) -> str:
+def _resources(package: ScopePackage) -> str:
+    text = "Resources" + (" (name one with `--resource \"<name>\"`)" if len(package.resources) > 1 else "") + ":\n"
+    for resource in package.resources:
+        focus = " — **focus of this chat**" if resource.focus else ""
+        goals = f", goals {json.dumps(resource.goals, ensure_ascii=False, sort_keys=True)}" if resource.goals else ""
+        text += f"- {resource.name}: permission {resource.permission}{focus}{goals}\n"
+    return text + "\n"
+
+
+def _heading(package: ScopePackage) -> str:
     """The plugin's section title; a plugin the Admin renamed shows the name people use, and its id."""
+    where = f"Its files are in `{package.package_dir}` (links in its skills start there).\n\n"
     if not package.label or package.label == package.name:
-        return f"### Plugin `{package.name}` (commands: {how})\n\nUse when: {package.use_when}\n\n"
-    return (f"### Plugin {package.label} (id `{package.name}`) (commands: {how})\n\nUse when: {package.use_when}\n\n"
-            f"People call it {package.label}; use that name with them.\n\n")
+        return f"### Plugin `{package.name}`\n\nUse when: {package.use_when}\n\n{where}"
+    return (f"### Plugin {package.label} (id `{package.name}`)\n\nUse when: {package.use_when}\n\n"
+            f"People call it {package.label}; use that name with them.\n\n{where}")
 
 
 def _commands(package: ScopePackage) -> str:
-    """The commands its package.yaml describes (ver_1.1 about and args): what each does and what it takes."""
+    """One line per command its package.yaml describes; its options come with `help <command>` (command_help)."""
     if not package.commands:
-        return ""
-    lines = ["Its commands:"]
-    for name, info in package.commands.items():
-        line = f"- `{name}`" + (f": {info['about']}" if info.get("about") else "")
-        for arg, spec in (info.get("args") or {}).items():
-            kind = "/".join(str(c) for c in spec["choices"]) if spec.get("choices") else spec.get("type", "text")
-            extra = " (required)" if spec.get("required") else (f" (default {spec['default']})" if "default" in spec else "")
-            line += f"\n  - `--{arg}` {kind}{extra}: {spec.get('about', '')}"
-        lines.append(line)
-    return "\n".join(lines) + "\n\n"
+        return ("Its docs run `python ...`: pass that to `bob_plugin_run` as the command, and Bob runs it in the "
+                "plugin's folder.\n\n")
+    return "Its commands:\n" + "".join(command_help(name, info) for name, info in package.commands.items()) + "\n"
+
+
+def command_help(name: str, info: dict, options: bool = False) -> str:
+    """What a command does (its first sentence) or, with `options`, all its package.yaml says about it."""
+    about = str(info.get("about") or "")
+    text = f"- `{name}`" + (f": {about if options else about.split('. ')[0].rstrip('.')}" if about else "") + "\n"
+    for arg, spec in (info.get("args") or {}).items() if options else ():
+        kind = "/".join(str(c) for c in spec["choices"]) if spec.get("choices") else spec.get("type", "text")
+        extra = " (required)" if spec.get("required") else (f" (default {spec['default']})" if "default" in spec else "")
+        text += f"  - `--{arg}` {kind}{extra}: {spec.get('about', '')}\n"
+    return text
 
 
 def _exchange(package: ScopePackage) -> str:

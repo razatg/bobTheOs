@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from kernel.runtime.make_live import MakeLiveError, read_plan
 from server.door import store as door
 
 APPROVAL_SECONDS = 24 * 3600
@@ -77,7 +78,7 @@ def _changes(workspace: Path, plan: str) -> list:
     if not plan or Path(plan).is_absolute() or ".." in Path(plan).parts or not target.is_file():
         return []
     try:
-        changes = json.loads(target.read_text()).get("changes")
-    except (OSError, ValueError, AttributeError):
+        changes = read_plan(target).get("changes")
+    except MakeLiveError:
         return []
     return changes if isinstance(changes, list) else []

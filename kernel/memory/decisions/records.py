@@ -88,6 +88,13 @@ def get(root: Path, account: str, decision_id: str) -> dict:
     return json.loads(row[0])
 
 
+def about(root: Path, account: str, plan: Path) -> list[str]:
+    """The decisions whose `proposal` is this plan (`wiki/...`, as Bob names a saved proposal)."""
+    with database(root, account) as connection:
+        rows = connection.execute("SELECT id, json_extract(record,'$.proposal') FROM decisions").fetchall()
+    return [row[0] for row in rows if row[1] and plan.as_posix().endswith("/" + str(row[1]).removeprefix("wiki/"))]
+
+
 def update(root: Path, account: str, decision_id: str, field: str, value: dict) -> dict:
     if field not in {"execution", "human", "review"}:
         raise ValueError("decision intent and evidence are immutable")
@@ -106,16 +113,3 @@ def update(root: Path, account: str, decision_id: str, field: str, value: dict) 
         connection.execute("UPDATE decisions SET record=? WHERE id=?",
                            (json.dumps(decision, allow_nan=False), decision_id))
     return decision
-
-
-def recent(root: Path, account: str, limit: int = 10, entities: tuple[str, ...] = ()) -> list[dict]:
-    with database(root, account) as connection:
-        if entities:
-            placeholders = ','.join('?' for _ in entities)
-            rows = connection.execute(f'''SELECT record FROM decisions WHERE EXISTS (
-              SELECT 1 FROM json_each(decisions.record, '$.entities') WHERE value IN ({placeholders}))
-              ORDER BY created_at DESC LIMIT ?''', (*entities, max(1, min(limit, 100)))).fetchall()
-        else:
-            rows = connection.execute("SELECT record FROM decisions ORDER BY created_at DESC LIMIT ?",
-                                      (max(1, min(limit, 100)),)).fetchall()
-    return [json.loads(row[0]) for row in rows]

@@ -1,25 +1,26 @@
-"""What the kernel gives every plugin run, the same for any plugin: its resource's wiki folder to work on (saved back
-only when the run succeeds), `./bob <command>` finding the plugin that declares it, a run without the user's
-sign-in where none is at hand, and the brief's memory part on top of the plugin's own."""
+"""What the kernel gives every plugin run, the same for any plugin: the files named for it, its proposal or page saved
+when it succeeds, `./bob <command>` finding the plugin that declares it, and a run without the user's sign-in where none
+is at hand."""
 
 import argparse
 import contextlib
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from kernel.catalog.manifest import ManifestError, load_manifest_text
+from kernel.catalog.manifest import load_manifest_text
 from kernel.runtime import cli, handover
+from kernel.runtime.make_live import plan_hash
 
 PLUGIN = """
 name: planner
 contract: ver_1.0
 use_when: Plans.
-wiki: {wiki}
 sign_in:
   oauth2: {{authorize_url: https://a.example.com/auth, token_url: https://a.example.com/token, scopes: [x]}}
   app: {{client_id: Client ID, client_secret: {{label: Client secret, secret: true}}}}
@@ -30,22 +31,22 @@ commands:
   plan-apply: python apply.py
 """
 
-# Writes the plan it is told to, reads the account notes, and reports what it was handed.
+# Reads the file it is handed, keeps one of its own, and proposes what it says.
 PLAN = r'''
 import json, os, sys
 from pathlib import Path
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
-target = Path(args["--output"])
-target.parent.mkdir(parents=True, exist_ok=True)
-target.write_text("plan for " + os.environ.get("BOB_RESOURCE_NAME", "?"))
-notes = Path(os.environ["BOB_WIKI_DIR"]) / "About.md"
-print(json.dumps({"wrote": str(target), "notes": notes.read_text(), "today": os.environ.get("BOB_TODAY", ""),
-                  "sign_in": bool(os.environ.get("BOB_SIGN_IN_FILE"))}))
+(Path(os.environ["BOB_DATA_DIR"]) / "kept.json").write_text("[1]")
+given = Path(args["--changes"]).read_text() if "--changes" in args else "[1]"
+Path(os.environ["BOB_RESULT_DIR"], "image.png").write_text("picture")
+Path(os.environ["BOB_RESULT_DIR"], "result.json").write_text(json.dumps({"kind": "proposal", "title": "Plan", "body": given,
+    "files": ["image.png"], "proposal": {"changes": json.loads(given), "files": ["image.png"]}}))
+print(json.dumps({"given": given, "today": os.environ.get("BOB_TODAY", ""), "sign_in": bool(os.environ.get("BOB_SIGN_IN_FILE"))}))
 '''
 FAIL = r'''
-import os, sys
+import json, os, sys
 from pathlib import Path
-(Path(os.environ["BOB_WIKI_DIR"]) / "half-done.md").write_text("partial")
+Path(os.environ["BOB_RESULT_DIR"], "result.json").write_text(json.dumps({"kind": "analysis", "title": "Half done", "body": "x"}))
 sys.exit(3)
 '''
 APPLY = 'from pathlib import Path; Path("applied.txt").write_text("changed")\n'
@@ -66,12 +67,12 @@ class PluginRunTests(unittest.TestCase):
         self.workspace.mkdir()
         self.env = {"BOB_SHARED_STATE_ROOT": str(self.shared), "BOB_CLIENT_INSTANCE_ID": "c1",
                     "BOB_STATE_ROOT": str(self.root / "state"), "BOB_PACKAGE_SANDBOX": "process", "BOB_TODAY": "2026-11-30"}
-        self.packages = {"planner": self.plugin("planner", "write")}
+        self.packages = {"planner": self.plugin("planner")}
 
-    def plugin(self, folder: str, wiki: str) -> dict:
+    def plugin(self, folder: str) -> dict:
         home = self.root / folder
         home.mkdir(exist_ok=True)
-        (home / "package.yaml").write_text(PLUGIN.format(wiki=wiki))
+        (home / "package.yaml").write_text(PLUGIN.format())
         for name, text in (("plan.py", PLAN), ("fail.py", FAIL), ("brief.py", BRIEF), ("apply.py", APPLY)):
             (home / name).write_text(text)
         return {"home": str(home), "package_dir": str(home), "manifest": str(home / "package.yaml"),
@@ -87,40 +88,29 @@ class PluginRunTests(unittest.TestCase):
             code = cli.run_declared(argv)
         return code, out.getvalue(), err.getvalue()
 
-    def test_a_run_works_on_a_copy_of_its_wiki_folder_and_bob_saves_back_what_it_added(self):
-        code, out, err = self.run_bob(["plan", "--output", str(self.wiki / "plans" / "week.md")])
-        self.assertEqual(code, 0, err)
-        self.assertEqual((self.wiki / "plans" / "week.md").read_text(), "plan for Demand")
-        report = json.loads(out.splitlines()[0])
-        self.assertEqual(report["wrote"], "wiki/acct-1/plans/week.md")   # its copy's path, written as the wiki's
-        self.assertEqual((report["notes"], report["today"]), ("Account rules.", "2026-11-30"))
-        self.assertIn("Saved to the wiki:\n  wiki/acct-1/plans/week.md", out)
-        logged = json.loads((self.resource / "logs" / handover.WIKI_LOG).read_text())
-        self.assertEqual((logged["command"], logged["files"]), ("plan", ["plans/week.md"]))
-        self.assertEqual(sorted(p.name for p in (self.resource / "results").rglob("*") if p.parent.name == "wiki"), [])
+    def test_a_file_made_in_the_chat_or_by_another_run_becomes_a_proposal_bob_saves(self):
+        (self.workspace / "chosen.json").write_text('[{"id": 1}]')
+        kept = self.resource / "data" / "kept.json"
+        for given, expected in (("chosen.json", [{"id": 1}]), (str(kept), [1])):
+            with self.subTest(given):
+                code, out, err = self.run_bob(["plan", "--changes", given])
+                self.assertEqual(code, 0, err)
+                plan, approval = re.search(r"bob_make_live with plan (\S+) and approval_hash (\w+)", out).groups()
+                saved = self.shared / "clients" / "c1" / plan
+                self.assertEqual(json.loads(saved.read_text())["changes"], expected)
+                self.assertEqual(plan_hash(json.loads(saved.read_text())), approval)
+                self.assertEqual((saved.parent / "image.png").read_text(), "picture")
+        pages = list((self.shared / "clients").rglob("proposals/*.md"))
+        self.assertEqual(len(pages), 2)     # the same title never replaces one
 
-    def test_a_failed_run_saves_nothing_and_a_read_only_plugin_never_writes(self):
-        code, _, _ = self.run_bob(["fail"])
-        self.assertEqual(code, 3)
-        self.assertFalse((self.wiki / "half-done.md").exists())
-        self.packages = {"planner": self.plugin("reader", "read")}
-        code, _, err = self.run_bob(["plan", "--output", str(self.wiki / "plans" / "week.md")])
-        self.assertEqual(code, 0, err)
-        self.assertFalse((self.wiki / "plans").exists())
-
-    def test_a_link_in_the_wiki_folder_is_not_handed_over_or_written_through(self):
-        outside = self.root / "outside.md"
-        outside.write_text("not the account's")
-        (self.wiki / "linked.md").symlink_to(outside)
-        code, out, err = self.run_bob(["plan", "--output", str(self.wiki / "linked.md")])
-        self.assertEqual(code, 2)
-        self.assertIn("is a link", err)
-        self.assertEqual(outside.read_text(), "not the account's")
+    def test_a_failed_run_saves_nothing(self):
+        self.assertEqual(self.run_bob(["fail"])[0], 3)
+        self.assertEqual([path.name for path in self.wiki.rglob("*.md")], ["About.md"])
 
     def test_bob_finds_the_plugin_that_declares_a_command_and_asks_when_two_do(self):
         self.assertIsNone(self.run_bob(["nothing-declares-this"])[0])
-        self.packages["twin"] = self.plugin("twin", "write")
-        code, _, err = self.run_bob(["plan", "--output", "x.md"])
+        self.packages["twin"] = self.plugin("twin")
+        code, _, err = self.run_bob(["plan", "--unused", "x.md"])
         self.assertEqual(code, 2)
         self.assertIn("plan is a command of planner, twin: run it as ./bob run <plugin> plan", err)
 
@@ -140,7 +130,7 @@ class PluginRunTests(unittest.TestCase):
 
     def test_only_a_command_marked_needs_network_gets_the_network(self):
         home = self.root / "planner"
-        (home / "package.yaml").write_text(PLUGIN.format(wiki="write").replace("contract: ver_1.0", "contract: ver_1.2")
+        (home / "package.yaml").write_text(PLUGIN.format().replace("contract: ver_1.0", "contract: ver_1.2")
                                            .replace("  plan: python plan.py", "  plan: {run: python plan.py, needs: network}")
                                            + "network: [api.example.com]\n")
         given = {}
@@ -152,33 +142,16 @@ class PluginRunTests(unittest.TestCase):
 
         with patch.object(cli, "run_command", run_command):
             for command in ("plan", "brief"):
-                self.run_bob([command, "--output", "x.md"])
+                self.run_bob([command, "--unused", "x.md"])
         self.assertEqual(given, {"plan": True, "brief": False})   # brief works on files alone: no network
 
     def test_without_a_sign_in_a_run_goes_ahead_and_making_a_change_live_stops(self):
-        code, out, _ = self.run_bob(["plan", "--output", "x.md"])
+        code, out, _ = self.run_bob(["plan", "--unused", "x.md"])
         self.assertEqual((code, json.loads(out.splitlines()[0])["sign_in"]), (0, False))
-        manifest = load_manifest_text(PLUGIN.format(wiki="write"))
+        manifest = load_manifest_text(PLUGIN.format())
         self.assertIsNone(handover._hand_sign_in(manifest, {}, "run", required=False))
         with self.assertRaisesRegex(handover.HandoverError, "needs your own sign-in"):
             handover._hand_sign_in(manifest, {}, "run", required=True)
-
-    def test_the_brief_is_the_plugins_own_part_with_the_memory_part_added(self):
-        from kernel.memory import commands
-        packages = self.root / "packages.json"
-        packages.write_text(json.dumps({"planner": dict(self.packages["planner"], focus="Demand")}))
-        out = io.StringIO()
-        with patch.dict(os.environ, {**self.env, cli.ENV_PACKAGES: str(packages)}), contextlib.chdir(self.workspace), \
-                contextlib.redirect_stdout(out), patch.object(commands, "memory_brief",
-                                                               return_value={"account_rules": "rules"}) as memory:
-            commands._brief(argparse.Namespace(args=[]))
-        brief = json.loads(out.getvalue())
-        self.assertEqual((brief["performance"], brief["account_rules"]), ({"cost": 10}, "rules"))
-        self.assertEqual(memory.call_args.args[1:], ("acct-1", {}, ["42"]))
-
-    def test_wiki_access_is_read_or_write(self):
-        with self.assertRaisesRegex(ManifestError, "wiki must be read or write"):
-            load_manifest_text(PLUGIN.format(wiki="everything"))
 
 
 class SandboxTests(unittest.TestCase):

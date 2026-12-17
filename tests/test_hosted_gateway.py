@@ -728,8 +728,7 @@ class GatewayTests(unittest.TestCase):
             workspace, state_root = app_module.conversation_runtime('sandbox-safe')
         self.assertEqual((workspace, state_root), (state.parent / 'workspace', state))
         self.assertFalse(stale.exists())
-        for shared in ('decisions', 'search'):
-            self.assertEqual((state_root / shared).resolve(), (runtime_root / shared).resolve())
+        self.assertEqual((state_root / 'decisions').resolve(), (runtime_root / 'decisions').resolve())
         self.assertFalse((app_module.ROOT / '.agents').exists())  # no repo-level skills copy; chats copy their own
 
     def test_customer_artifacts_list_one_creative_run_and_keep_media_directly_viewable(self):

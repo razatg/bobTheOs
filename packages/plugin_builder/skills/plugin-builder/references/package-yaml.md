@@ -1,12 +1,12 @@
 # package.yaml
 
 What a plugin's `package.yaml` says, to read one and explain its problems (its author writes it; Bob's full
-contract is `contract/ver_1.2.md` in Bob's repository). Example, for a plugin that answers funnel questions from
+contract is `contract/ver_1.3.md` in Bob's repository). Example, for a plugin that answers funnel questions from
 a read-only database:
 
 ```yaml
 name: growthos                   # lowercase letters, digits, dashes; unique; keep it on updates
-contract: ver_1.2                # the kernel contract it was written for
+contract: ver_1.3                # the kernel contract it was written for
 owner: ana@example.com
 use_when: >-                     # when Bob should use it, in one or two sentences
   IRF and funnel questions: installs, registrations, FTU, funnel ratios by city and month, target misses.
@@ -23,11 +23,10 @@ resources: false                 # its data is fetched or brought each time, not
 | Field | Meaning |
 |---|---|
 | `name`, `owner`, `use_when` | Identity, and when Bob picks it |
-| `contract` | The kernel contract it was written for: `ver_1.2` (or an older one). Bob refuses one it doesn't speak. Not the plugin's own `version` |
+| `contract` | The kernel contract it was written for: `ver_1.3` (or an older one). Bob refuses one it doesn't speak. Not the plugin's own `version` |
 | `python` | `pyproject.toml` (ver_1.1): its `[project]` dependencies, each pinned `name==version`. Or a list of names. Ones not on Bob's list wait for the Admin's approval |
 | `secrets` | `NAME: label`, or `NAME: {label, get_from, file: true}`. The Admin enters each per client; the run gets it as the setting `NAME` (with `file: true`, or a name ending in `_FILE`, a path to a file holding it). Also all together as JSON in `$BOB_SECRETS_FILE` |
 | `network` | Host names it calls. None: no internet |
-| `wiki` | `read`: each run gets a copy of its resource's wiki folder in `BOB_WIKI_DIR` (an option naming a file there points at the copy). `write`: Bob also saves back what a successful run adds or changes there. None: no wiki folder |
 | `test` | Command for its own offline tests (no keys, no network). Without it, each `commands` entry is run once on sample data |
 | `commands` | Optional named shortcuts: `pacing: python tools/pacing.py --plan tests/samples/plan.csv`, or (ver_1.1) `pacing: {run, about, args}`: what it does and the `--options` it takes. Without them Bob runs it as its docs say |
 | `resources` / `inputs` | `resources: false` for most plugins. `inputs` only for a data file the Admin keeps per client (a rate card): `[{name: rates, description: Rate card CSV}]`, used in commands as `{inputs.rates}` |
@@ -41,4 +40,6 @@ At run time Bob runs `python` (or `python3`, `.venv/bin/python`) with the plugin
 its folder, with its settings, and `$BOB_OUTPUT_DIR` as the folder it may write to.
 
 To have a run saved to the client's wiki, the code writes `result.json` in `$BOB_RESULT_DIR`:
-`{"kind": "analysis", "title": "...", "body_file": "page.md", "files": ["chart.png"]}`.
+`{"kind": "analysis", "title": "...", "body_file": "page.md", "files": ["chart.png"]}`. A proposal to change
+something is `{"kind": "proposal", "title": "...", "body": "...", "proposal": {"changes": [...]}}`: Bob saves it, has it
+approved and hands it to the plugin's `<kind>-apply` command. A plugin never reads or writes wiki files.

@@ -1,6 +1,7 @@
 """Making an approved proposal live: one path for every plugin that changes things.
 
-A proposal is a plan file (YAML or JSON) in the conversation with a `changes` list. The user approves its
+A proposal is a plan with a `changes` list, saved by the kernel when a plugin command proposes one
+(kernel.memory.store.save_result). The user approves its
 exact content, fixed by `plan_hash`; the receipts Bob writes back after applying are left out of that hash.
 
 Bob's kernel, not the plugin, does everything that touches Bob's own state:
@@ -88,8 +89,6 @@ def check_plan(plan: dict, approval_hash: str) -> None:
     if any(not isinstance(item, dict) or item.get("status") not in SETTLED for item in plan.get("apply_results") or []):
         raise MakeLiveError("an earlier attempt left a change with an unknown outcome: check the platform and "
                             "reconcile the proposal before trying again")
-    if plan.get("decision_required") and not plan.get("decision_id"):
-        raise MakeLiveError("record the decision (recommendation and prediction) and link it before making it live")
 
 
 def check_permission(env: dict[str, str], plugin: str, external_id: str) -> None:
@@ -163,25 +162,24 @@ def make_live(request: Request, env: dict[str, str]) -> dict[str, object]:
         plan = read_plan(plan_path)
         check_plan(plan, request.approval_hash)
         check_permission(env, target.manifest.name, target.external_id)
-        files = _listed_files(plan, env)
-        _on_decision(env, target.external_id, plan, "human",
+        files = _listed_files(plan, plan_path, env)
+        _on_decisions(env, target.external_id, plan_path, "human",
                      {"response": "approved", "plan_hash": request.approval_hash, "at": _now()})
         found, code, output, error = _run(target, request.command, plan, files, env)
         now = _now()
         settled = settle(plan, found, code, request.command, now)
         write_plan(plan_path, settled)
-        if view:
-            from kernel.memory.wiki import show_in_view
-            show_in_view(*view)
-        warning = ""
-        try:   # something was sent: a decision that cannot be updated now is reported, not raised
-            _on_decision(env, target.external_id, plan, "execution",
-                         {"executed_at": now, "plan": str(plan_path), "results": settled["apply_results"],
-                          "complete": settled["applied"]})
-        except MakeLiveError as exc:
-            warning = str(exc)
+        from kernel.memory.store import note_outcome
+        from kernel.memory.wiki import show_in_view
+
+        page = note_outcome(plan_path, settled)
+        if view:   # the conversation's copy shows the page and its receipts, or the plan when it has no page
+            show_in_view(view[0], view[1], str(page.relative_to(view[1])) if page else view[2])
+        _on_decisions(env, target.external_id, plan_path, "execution",
+                      {"executed_at": now, "plan": str(plan_path), "results": settled["apply_results"],
+                       "complete": settled["applied"]})
     return {"live": settled["applied"], "plan": str(plan_path), "receipts": settled["apply_results"],
-            "summary": str(found.get("summary") or ""), "warning": warning,
+            "summary": str(found.get("summary") or ""),
             "output": output[-8000:], "error": error[-4000:]}
 
 
@@ -240,8 +238,9 @@ def _target(request: Request, env: dict[str, str]) -> _Target:
     return _Target(manifest, package, ResourcePaths(Path(resources[name])), info, external_id)
 
 
-def _listed_files(plan: dict, env: dict[str, str]) -> list[tuple[str, Path]]:
-    """The files the proposal hands to the run (images to upload, a source manifest), all in this conversation."""
+def _listed_files(plan: dict, plan_path: Path, env: dict[str, str]) -> list[tuple[str, Path]]:
+    """The files the proposal hands to the run (images to upload, a source manifest): saved beside it, or elsewhere
+    in this conversation."""
     from kernel.runtime import handover
 
     listed = plan.get("files") or []
@@ -249,7 +248,9 @@ def _listed_files(plan: dict, env: dict[str, str]) -> list[tuple[str, Path]]:
         raise MakeLiveError("the proposal's files must be a list of paths")
     found = []
     for written in map(str, listed):
-        path = handover.conversation_file(written, env)
+        beside = (plan_path.parent / written).resolve()
+        path = beside if beside.is_relative_to(plan_path.parent.resolve()) and beside.is_file() \
+            else handover.conversation_file(written, env)
         if not path:
             raise MakeLiveError(f"the proposal lists {written}, which is not a file in this conversation")
         found.append((written, path))
@@ -291,15 +292,13 @@ def _reported(handed) -> dict | None:
         return {"receipts": [{"status": "unknown", "error": f"the run's report was unreadable: {exc}"}]}
 
 
-def _on_decision(env: dict[str, str], account: str, plan: dict, field: str, value: dict) -> None:
-    if not plan.get("decision_id"):
-        return
-    from kernel.memory.decisions.records import update
+def _on_decisions(env: dict[str, str], account: str, plan_path: Path, field: str, value: dict) -> None:
+    """The decisions recorded about this proposal (their `proposal`) learn it was approved and what happened."""
+    from kernel.memory.decisions.records import about, update
 
-    try:
-        update(Path(env.get("BOB_STATE_ROOT") or "."), account, str(plan["decision_id"]), field, value)
-    except ValueError as exc:
-        raise MakeLiveError(f"the linked decision cannot be updated: {exc}") from None
+    root = Path(env.get("BOB_STATE_ROOT") or ".")
+    for decision in about(root, account, plan_path):
+        update(root, account, decision, field, value)
 
 
 @contextmanager
