@@ -4,6 +4,27 @@ Start a new Bob plugin from this folder: copy it, rename it in `package.yaml` an
 the example command with yours. What every field means: `contract/ver_1.3.md` in Bob's repository; what to check
 before you submit: `docs/plugin-sop-user.md` there.
 
+## How to build a plugin
+
+1. **Code for what must be exact, the agent for the thinking.** The plugin's code pulls the data, holds the
+   platform's and the account's rules, and makes changes live. Analysis is a short script the agent writes for
+   each question, with a small library the plugin gives it, not a fixed command per report.
+2. **No saved scripts or recipes.** A run's script is thrown away. What is worth keeping goes into Bob's memory
+   or a saved page, not into the plugin.
+3. **Rules, not opinions.** A command refuses only what the platform or the account does not allow. What to
+   change and how is for the agent and the person. Thresholds in the docs are one way to look at it, not rules.
+4. **One path to live.** A `<kind>-propose` command checks a change and saves it as one proposal that names its
+   kind. The person approves that exact proposal, and `<kind>-apply` makes only that change, refusing another
+   kind's proposal or a change gone out of date.
+5. **Plugins work together through files.** One plugin hands another a file (an image set, a creative), never a
+   call into its code.
+6. **Few, simple checks.** A table the agent shows passes basic checks first (totals add up, ratios recomputed),
+   not a large harness.
+7. **Short skill, depth on demand.** `SKILL.md` says what the data is and where to look; the details go in
+   `references/` and tested `examples/` that the agent opens only when it needs them.
+
+The example below is deliberately tiny and has one fixed command; a real plugin follows the points above.
+
 ## What it does
 
 `summarise` reads a CSV with `date` and `value` columns and prints the rows, total and average, overall or for
