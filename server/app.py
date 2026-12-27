@@ -1266,20 +1266,44 @@ def insert_assistant_message(store, conversation_id, content, assets=()):
 
 CHAT_FILES_PER_ANSWER = 5
 
-async def generated_chat_assets(store, text, workspace, row):
-    """Persist the job-local files a reply hands over ([[chat-media:...]]) as assistant attachments."""
+def without_sandbox_links(text):
+    """A link into the agent's own sandbox never opens for the person; a file is handed over by its marker."""
+    text=re.sub(r'\[([^\]\n]+)\]\(\s*<?sandbox:/[^)\n]*\)', r'\1', text, flags=re.I)
+    return re.sub(r'\(?<?sandbox:/[^\s)>]+>?\)?', '', text, flags=re.I)
+
+def _made_this_turn(name, roots, since):
+    """The one file called `name` written since `since` under these folders, without following links inside them;
+    None when there is none or more than one."""
+    found=set()
+    for root in roots:
+        for folder,_,files in os.walk(root):
+            path=Path(folder)/name
+            if name in files and not path.is_symlink() and path.stat().st_mtime>=since:
+                found.add(path.resolve())
+    return found.pop() if len(found)==1 else None
+
+def chat_file(name, media_root, roots=(), since=0.0):
+    """The file a [[chat-media:name|...]] marker hands over: in the chat-files folder, or else the one file of that
+    name this turn wrote elsewhere (a plugin run's files are saved in the wiki, not there)."""
+    if not _SAFE_CHAT_MEDIA_NAME.fullmatch(name):
+        raise ValueError
+    source=media_root/name
+    if not source.exists() and not source.is_symlink():
+        source=_made_this_turn(name,roots,since) or source
+    if source.is_symlink() or not source.is_file():
+        raise ValueError
+    return source
+
+async def generated_chat_assets(store, text, workspace, row, roots=(), since=0.0):
+    """Persist the files a reply hands over ([[chat-media:...]]) as assistant attachments. `roots` and `since`:
+    where else, and since when, a named file missing from the chat-files folder may be found (chat_file)."""
     names=list(dict.fromkeys(match.group(1) for match in _CHAT_MEDIA_MARKER.finditer(text)))
-    clean=_CHAT_MEDIA_MARKER.sub('',text).strip()
+    clean=without_sandbox_links(_CHAT_MEDIA_MARKER.sub('',text)).strip()
     media_root=(workspace/'.chat-media').resolve()
     assets,failed=[],[]
     for name in names[:CHAT_FILES_PER_ANSWER]:
         try:
-            if not _SAFE_CHAT_MEDIA_NAME.fullmatch(name):
-                raise ValueError
-            source=(media_root/name).resolve()
-            source.relative_to(media_root)
-            if source.is_symlink() or not source.is_file():
-                raise ValueError
+            source=chat_file(name,media_root,roots,since)
             asset_id=new_id()
             stored=await store_generated_file(source,STATE_ROOT,row['client_instance_id'],asset_id,source.name)
         except (AssetValidationError,OSError,ValueError):
@@ -1703,6 +1727,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 scope, workspace, wiki_view, environment = prepare_turn(s,row,cid,jid,job_secret_dir)
                 chat_media_root=workspace/'.chat-media'
                 chat_media_root.mkdir(parents=True,exist_ok=True)
+                turn_started=time.time()
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
                 focus = scope.focus
                 row=thread_on_client_brain(s,row)
@@ -1748,7 +1773,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 blocked = blocked_reply()
                 if blocked:
                     final = blocked
-                final,generated_assets=await generated_chat_assets(s,final,workspace,row)
+                final,generated_assets=await generated_chat_assets(s,final,workspace,row,(workspace,wiki_view[1]),turn_started)
                 final = sanitize_user_response(
                     final,
                     technical=user_requested_technical_help(prompt),

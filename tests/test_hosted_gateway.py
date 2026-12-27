@@ -52,20 +52,29 @@ class ChatMediaRunner(FakeRunner):
         )
 
 class ChatFilesRunner(FakeRunner):
-    """Hands over several files in one reply."""
-    def __init__(self, files):
+    """Hands over several files in one reply, written in `folder` of the workspace."""
+    def __init__(self, files, folder='.chat-media', reply=''):
         self.files=files
+        self.folder=folder
+        self.reply=reply
         self.calls=[]
 
     async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
         self.calls.append({'prompt':prompt})
         for name,payload in self.files.items():
-            output=Path(workspace)/'.chat-media'/name
+            base=self.folder(policy) if callable(self.folder) else Path(workspace)/self.folder
+            output=base/name
             output.parent.mkdir(parents=True,exist_ok=True)
             output.write_bytes(payload)
         await emit({'type':'thread.started','thread_id':session_id or 'files-thread'})
         markers='\n'.join(f'[[chat-media:{name}|{name}]]' for name in self.files)
-        return session_id or 'files-thread', f'Here are the cities. Open the CSV in Excel.\n\n{markers}'
+        return session_id or 'files-thread', f'Here are the cities. Open the CSV in Excel.{self.reply}\n\n{markers}'
+
+def _client_wiki_run_folder(policy):
+    """Where the kernel saves a plugin run's files: the client's wiki, outside the agent's workspace."""
+    from kernel.memory.wiki import client_wiki
+    env=policy.environment
+    return client_wiki(Path(env['BOB_SHARED_STATE_ROOT']),env['BOB_CLIENT_INSTANCE_ID'])/'run.files'
 
 class FetchRunner(FakeRunner):
     async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
@@ -422,6 +431,38 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual([a['media_type'] for a in reply['attachments']],['text/csv','image/png'])
         self.assertEqual(self.client.get(reply['attachments'][0]['download_url']).content,csv)
         self.assertIn('CSV',self.app.state.runner.calls[-1]['prompt'])   # Bob is told it can hand over a CSV
+
+    def test_a_file_this_turn_saved_outside_the_chat_folder_is_still_handed_over(self):
+        """A plugin run's files are saved in the wiki, not the chat-files folder; the marker names one of them."""
+        csrf=self.bootstrap()
+        csv=b'asset,ctr\nHeadline A,1.2\n'
+        self.app.state.runner=ChatFilesRunner({'low_text.csv':csv},folder=_client_wiki_run_folder,
+                                              reply=' [Download the CSV](sandbox:/mnt/data/low_text.csv)')
+        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
+        sent=self.client.post(
+            f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},
+            json={'content':'Give me the LOW text as a file'},
+        )
+        self.assertEqual(sent.status_code,200,sent.text)
+        import time; time.sleep(.05)
+        reply=self.client.get(f'/api/conversations/{conversation}').json()['messages'][-1]
+        self.assertEqual([a['media_type'] for a in reply['attachments']],['text/csv'])
+        self.assertEqual(self.client.get(reply['attachments'][0]['download_url']).content,csv)
+        self.assertNotIn('could not be attached',reply['content'])
+        self.assertNotIn('sandbox:',reply['content'])
+        self.assertIn('Download the CSV',reply['content'])
+
+    def test_a_marker_file_found_outside_the_chat_folder_must_be_one_and_new(self):
+        from server.app import chat_file
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder); media=root/'.chat-media'; media.mkdir()
+            (root/'a').mkdir(); (root/'a'/'t.csv').write_text('x\n')
+            self.assertEqual(chat_file('t.csv',media,(root,),0).name,'t.csv')
+            with self.assertRaises(ValueError):   # made before this turn
+                chat_file('t.csv',media,(root,),(root/'a'/'t.csv').stat().st_mtime+1)
+            (root/'b').mkdir(); (root/'b'/'t.csv').write_text('y\n')
+            with self.assertRaises(ValueError):   # two files of that name: which one is unknown
+                chat_file('t.csv',media,(root,),0)
 
     def test_generated_media_rejects_an_unsafe_marker_path(self):
         csrf=self.bootstrap()
