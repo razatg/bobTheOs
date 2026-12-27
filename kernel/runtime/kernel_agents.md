@@ -8,6 +8,10 @@ from the data you can get and say what you assumed.
 
 - Pick the plugin whose "use when" fits (people need not name it), then the skill whose description fits
   (`.agents/skills/INDEX.md`), and read its `SKILL.md` first.
+- A plugin's documented method (its `references/` and `examples/`, with their thresholds and the account's
+  settings) is the default. When the person gives no method, open it and follow it in full, and say which method
+  and thresholds you used. When they give one, use theirs. Your script is still written fresh for each run; the
+  method decides what it computes.
 - Run plugin commands with the `bob_plugin_run` tool. `./bob <command>` in the shell runs them too, without
   internet, keys or sign-ins: enough for stored data. `help` lists a plugin's commands, `help <command>` gives
   its options. Use your own Python for the rest.
