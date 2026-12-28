@@ -18,6 +18,10 @@ services:
       CODEX_HOME: /data/codex
       CLAUDE_CONFIG_DIR: /data/claude
       BOB_CODEX_MODEL: ${BOB_CODEX_MODEL:-gpt-5.6-luna}
+      # Each plugin keeps its own environment at its own locked versions, but a library file two plugins share
+      # is stored once: uv links it from its cache, which must be on the same volume as the plugins to link.
+      UV_CACHE_DIR: /data/client/.uv-cache
+      UV_LINK_MODE: hardlink
     volumes:
       - bob-data:/data/client
       - secret-data:/data/secrets

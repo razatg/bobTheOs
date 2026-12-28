@@ -1,4 +1,5 @@
-"""Clear old data on Bob's server. Run it by hand, or from cron; Bob never runs it on its own.
+"""Clear old data on Bob's server: from the Admin dashboard's STORAGE card, by hand, or from cron. Bob never runs
+it on its own.
 
     python -m server.cleanup --days 30 --dry-run     what would go, deleting nothing
     python -m server.cleanup --days 30               delete it
@@ -38,6 +39,9 @@ class Totals:
     def add(self, client: str, what: str, files: int, size: int) -> None:
         self.by[(client, what)][0] += files
         self.by[(client, what)][1] += size
+
+    def size(self) -> int:
+        return sum(size for _, size in self.by.values())
 
     def lines(self, names: dict[str, str], verb: str) -> list[str]:
         if not self.by:

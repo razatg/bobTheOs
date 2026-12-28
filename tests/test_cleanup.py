@@ -132,5 +132,53 @@ class CleanupTests(unittest.TestCase):
         self.assertIn("Nothing to clear.", out.getvalue())
 
 
+class StorageCardTests(unittest.TestCase):
+    """The Admin dashboard's STORAGE card shows old downloaded data and clears it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        env = unittest.mock.patch.dict(os.environ, {
+            "BOB_METADATA_DB": str(base / "metadata.sqlite3"), "BOB_STATE_ROOT": str(base / "state"),
+            "BOB_SECRET_ROOT": str(base / "secrets"), "ADMIN_BOOTSTRAP_SECRET": "test-bootstrap",
+            "ADMIN_IDENTIFIER": "", "ADMIN_PASSWORD": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        from fastapi.testclient import TestClient
+        from server import app as gateway
+        state = unittest.mock.patch.object(gateway, "STATE_ROOT", base / "state")
+        state.start()
+        self.addCleanup(state.stop)
+        self.client = TestClient(gateway.app)
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__, None, None, None)
+        r = self.client.post("/auth/bootstrap", json={"secret": "test-bootstrap", "identifier": "admin",
+                                                       "password": "a-secure-password", "client_name": "Test"})
+        self.h = {"X-CSRF-Token": r.json()["csrf"]}
+        self.results = base / "state" / "resources" / "c1" / "r1" / "results"
+        for run, size in (("old", 3000), ("new", 10)):
+            (self.results / run).mkdir(parents=True)
+            (self.results / run / "out.csv").write_text("x" * size)
+        _age(self.results / "old" / "out.csv")
+        _age(self.results / "old")
+
+    def test_it_shows_only_old_data_and_clear_removes_only_that(self):
+        card = self.client.get("/api/admin/storage", headers=self.h).json()
+        self.assertEqual((card["old_data"], card["days"]), (3000, 30))
+        self.assertGreater(card["total"], card["used"])
+        self.assertTrue((self.results / "old").exists())                     # looking deletes nothing
+        self.assertEqual(self.client.post("/api/admin/storage/clear", headers=self.h).json(), {"freed": 3000})
+        self.assertFalse((self.results / "old").exists())
+        self.assertTrue((self.results / "new").exists())
+        self.assertEqual(self.client.get("/api/admin/storage", headers=self.h).json()["old_data"], 0)
+
+    def test_only_the_admin_sees_or_clears_it(self):
+        self.client.post("/auth/logout", headers=self.h)
+        self.assertIn(self.client.get("/api/admin/storage").status_code, (401, 403))
+        self.assertIn(self.client.post("/api/admin/storage/clear").status_code, (401, 403))
+        self.assertTrue((self.results / "old").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

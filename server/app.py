@@ -318,6 +318,7 @@ async def lifespan(app):
 app = FastAPI(title='Bob Hosted Gateway', lifespan=lifespan)
 from server.packages_api import router as packages_router
 from server.brains import router as brains_router
+from server.storage_api import router as storage_router
 from server import package_chat
 from server import brains
 from server import signin
@@ -334,6 +335,7 @@ app.include_router(plugin_sign_in.router)
 app.include_router(packages_router)
 app.include_router(brains_router)
 app.include_router(signin.router)
+app.include_router(storage_router)
 app.mount('/static', StaticFiles(directory=str(Path(__file__).with_name('static'))), name='static')
 
 @app.middleware('http')
