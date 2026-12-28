@@ -10,10 +10,9 @@ from pathlib import Path
 
 from kernel.errors import die
 from kernel.memory.provenance import job_provenance
-from kernel.memory.wiki import (KINDS, VIEWABLE, MemoryError, Page, Provenance, attachment_path, client_wiki,
+from kernel.memory.wiki import (KINDS, PROPOSAL_FILE, VIEWABLE, MemoryError, Page, Provenance, attachment_path, client_wiki,
                                 save_page, show_in_view)
 
-PROPOSAL_FILE = "proposal.json"   # beside a proposal's page: its exact changes, then their receipts
 OUTCOME = "## Made live"
 FILE_NOTE = ("Each attached file has its own link in `files`: put the link for any file the person asked for in "
              "your reply (a page link is not a file link). It opens the file with a DOWNLOAD button; say a CSV "

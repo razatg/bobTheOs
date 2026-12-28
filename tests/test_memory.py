@@ -67,6 +67,24 @@ class SaveTests(unittest.TestCase):
         self.assertEqual(wiki.front_matter(self.wiki / second)["supersedes"], Path(first).name)
         self.assertEqual(len(list((self.wiki / "cross" / "analyses" / ".history").iterdir())), 1)
 
+    def test_proposals_are_one_index_line_that_lists_only_those_not_live(self):
+        folder = self.wiki / "4445556666" / "proposals"
+        for name, plan in (("live", {"applied": True, "apply_results": [{"status": "ok"}]}),
+                           ("partly", {"applied": False, "apply_results": [{"status": "failed"}]}),
+                           ("waiting", {"changes": []})):
+            (folder / f"{name}.files").mkdir(parents=True)
+            (folder / f"{name}.files" / wiki.PROPOSAL_FILE).write_text(json.dumps(plan))
+            (folder / f"{name}.md").write_text(f"# Ads: {name}\n")
+        (self.wiki / "4445556666" / "reports").mkdir()
+        (self.wiki / "4445556666" / "reports" / "status.md").write_text("# Rollout status\n")
+        wiki.write_index(self.wiki, {"4445556666": "Demand"})
+        index = (self.wiki / "Index.md").read_text()
+        self.assertIn("- [Rollout status](4445556666/reports/status.md)", index)
+        self.assertIn("- Proposals: 3, 1 live; not live:", index)
+        self.assertIn("  - [Ads: partly](4445556666/proposals/partly.md) · partly live · ", index)
+        self.assertIn("  - [Ads: waiting](4445556666/proposals/waiting.md) · waiting for approval · ", index)
+        self.assertNotIn("Ads: live", index)
+
     def test_an_older_kt_page_becomes_the_about_page(self):
         (self.wiki / "4445556666").mkdir(parents=True)
         (self.wiki / "4445556666" / "KT.md").write_text("# Account Knowledge\n\n- FTU means first-time user.\n")

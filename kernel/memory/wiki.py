@@ -18,6 +18,7 @@ brain or a plugin writes there is kept.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ from pathlib import Path
 CLIENT, METRICS, CROSS = "client", "metrics", "cross"
 LEGACY_SHARED = "shared"
 INDEX, ABOUT, HISTORY = "Index.md", "About.md", ".history"
+PROPOSAL_FILE = "proposal.json"   # beside a proposal's page: its exact changes, then their receipts
 KERNEL_FOLDERS = {CLIENT: "Client", METRICS: "Metrics", CROSS: "Across resources"}
 # Work: placed in the folder of the resource(s) the turn used.
 WORK_KINDS = {"analysis": "analyses", "proposal": "proposals", "review": "reviews",
@@ -269,12 +271,37 @@ def write_index(wiki: Path, names: dict[str, str]) -> None:
         if not pages:
             continue
         lines += [f"## {label}", ""]
+        proposals = [page for page in pages if WORK_KINDS["proposal"] in page.relative_to(wiki / folder).parts[:-1]]
         lines += [f"- [{_title(page)}]({page.relative_to(wiki).as_posix()}){_used(page, names) if folder == CROSS else ''}"
-                  for page in pages]
+                  for page in pages if page not in proposals]
+        lines += _proposal_lines(wiki, proposals)
         lines.append("")
     if len(lines) == 4:
         lines.append("Nothing saved yet.")
     (wiki / INDEX).write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+
+def _proposal_lines(wiki: Path, proposals: list[Path]) -> list[str]:
+    """Proposals as one line, listing only those not live: a rollout of many proposals is a record, found by
+    search and linked from its report, not a page each in the index."""
+    if not proposals:
+        return []
+    waiting = [(page, status) for page in proposals if (status := _proposal_status(page)) != "live"]
+    lines = [f"- Proposals: {len(proposals)}, {len(proposals) - len(waiting)} live"
+             + ("; not live:" if waiting else "")]
+    return lines + [f"  - [{_title(page)}]({page.relative_to(wiki).as_posix()}) · {status} · "
+                    f"{datetime.fromtimestamp(page.stat().st_mtime, timezone.utc):%Y-%m-%d}" for page, status in waiting]
+
+
+def _proposal_status(page: Path) -> str:
+    """live, partly live (some changes went live or their outcome is unclear), or waiting for approval."""
+    try:
+        plan = json.loads((page.with_suffix(".files") / PROPOSAL_FILE).read_text())
+    except (OSError, ValueError):
+        return "waiting for approval"
+    if not isinstance(plan, dict) or not plan.get("apply_results"):
+        return "waiting for approval"
+    return "live" if plan.get("applied") else "partly live"
 
 
 def _used(page: Path, names: dict[str, str]) -> str:
