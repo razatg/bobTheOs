@@ -168,10 +168,26 @@ class StorageCardTests(unittest.TestCase):
         self.assertEqual((card["old_data"], card["days"]), (3000, 30))
         self.assertGreater(card["total"], card["used"])
         self.assertTrue((self.results / "old").exists())                     # looking deletes nothing
-        self.assertEqual(self.client.post("/api/admin/storage/clear", headers=self.h).json(), {"freed": 3000})
+        self.assertEqual(self.client.post("/api/admin/storage/clear", headers=self.h).json(), {"freed": 3000, "days": 30})
         self.assertFalse((self.results / "old").exists())
         self.assertTrue((self.results / "new").exists())
         self.assertEqual(self.client.get("/api/admin/storage", headers=self.h).json()["old_data"], 0)
+
+    def test_the_admin_picks_the_age_and_only_7_14_21_or_30_days_are_accepted(self):
+        week_old = time.time() - 10 * 86400
+        (self.results / "recent").mkdir()
+        (self.results / "recent" / "out.csv").write_text("y" * 500)
+        os.utime(self.results / "recent" / "out.csv", (week_old, week_old))
+        os.utime(self.results / "recent", (week_old, week_old))
+        self.assertEqual(self.client.get("/api/admin/storage?days=30", headers=self.h).json()["old_data"], 3000)
+        self.assertEqual(self.client.get("/api/admin/storage?days=7", headers=self.h).json()["old_data"], 3500)
+        for bad in (0, 1, 20, 365):
+            self.assertEqual(self.client.get(f"/api/admin/storage?days={bad}", headers=self.h).status_code, 400)
+            self.assertEqual(self.client.post("/api/admin/storage/clear", headers=self.h, json={"days": bad}).status_code, 400)
+        self.assertTrue((self.results / "old").exists())                     # a refused age clears nothing
+        self.assertEqual(self.client.post("/api/admin/storage/clear", headers=self.h, json={"days": 7}).json(),
+                         {"freed": 3500, "days": 7})
+        self.assertEqual(sorted(p.name for p in self.results.iterdir()), ["new"])
 
     def test_only_the_admin_sees_or_clears_it(self):
         self.client.post("/auth/logout", headers=self.h)
