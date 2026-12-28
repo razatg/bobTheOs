@@ -230,7 +230,8 @@ def bob_make_live(plugin: str, command: str, plan: str, approval_hash: str, reso
     bid-budget-apply. plan and approval_hash: as Bob gave them when the
     proposal was saved (bob_search gives them again). resource: the account, when the plugin has several here.
     Bob checks the approval and the user's permission, runs the plugin with the user's own sign-in, and records
-    each change's receipt in the plan and on its decision. Report the receipts as they are: live, held or failed."""
+    each change's receipt in the plan and on its decision. Returns how many changes ended in each status, and the
+    receipts (only those not live, when there are many). Report them as they are: live, held or failed."""
     import os
     from pathlib import Path
 

@@ -11,7 +11,8 @@ from pathlib import Path
 import yaml
 
 from kernel.memory.decisions.records import database, get
-from kernel.runtime.make_live import (MakeLiveError, Request, check_plan, make_live, plan_hash, settle)
+from kernel.runtime.make_live import (SHOWN, MakeLiveError, Request, check_plan, for_agent, make_live, plan_hash,
+                                      settle)
 
 # A plugin whose apply command does what its proposal's `mode` says, so each outcome can be tested.
 PLUGIN = textwrap.dedent('''
@@ -124,6 +125,16 @@ class MakeLiveTests(unittest.TestCase):
         self.assertEqual([r["status"] for r in result["receipts"]], ["ok", "error"])
         self.assertFalse(self.saved(path)["applied"])
         check_plan(self.saved(path), approval)   # the same approval still covers the retry
+
+    def test_the_agent_is_told_counts_and_the_changes_not_live_when_there_are_many(self):
+        few = [{"status": "ok"}, {"status": "error", "error": "refused"}]
+        self.assertEqual(for_agent(few), {"counts": {"ok": 1, "error": 1}, "receipts": few})
+        many = [{"status": "ok", "id": n} for n in range(500)] + \
+            [{"status": "failed", "id": n} for n in range(500, 500 + SHOWN + 10)]
+        told = for_agent(many)
+        self.assertEqual(told["counts"], {"ok": 500, "failed": SHOWN + 10})
+        self.assertEqual([r["id"] for r in told["receipts"]], list(range(500, 500 + SHOWN)))
+        self.assertIn(f"{len(many) - SHOWN} of {len(many)} receipts", told["not_shown"])
 
     def test_a_run_without_a_report_sent_nothing_and_changes_nothing(self):
         path, approval = self.proposal("silent")

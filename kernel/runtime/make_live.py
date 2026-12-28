@@ -39,6 +39,7 @@ from kernel.catalog.manifest import matching_commands
 RECEIPT_KEYS = frozenset({"approved_hash", "applied", "applied_at", "applied_by", "apply_results"})
 LIVE = frozenset({"ok", "replaced", "paused", "applied"})                       # the change is live
 SETTLED = LIVE | {"error", "failed", "held", "not_sent", "skipped"}            # outcomes known for certain
+SHOWN = 50                       # receipts told to the agent at most; all of them are in the plan
 WRITE = "read_write"
 
 
@@ -178,9 +179,24 @@ def make_live(request: Request, env: dict[str, str]) -> dict[str, object]:
         _on_decisions(env, target.external_id, plan_path, "execution",
                       {"executed_at": now, "plan": str(plan_path), "results": settled["apply_results"],
                        "complete": settled["applied"]})
-    return {"live": settled["applied"], "plan": str(plan_path), "receipts": settled["apply_results"],
+    return {"live": settled["applied"], "plan": str(plan_path), **for_agent(settled["apply_results"]),
             "summary": str(found.get("summary") or ""),
             "output": output[-8000:], "error": error[-4000:]}
+
+
+def for_agent(receipts: list[dict]) -> dict[str, object]:
+    """What the agent is told of the receipts: how many of each status, and the receipts themselves when there
+    are few, else only those not live, up to SHOWN. Every receipt is in the plan; a run of thousands of changes
+    would otherwise fill the agent's turn with receipts it does not need to report."""
+    counts: dict[str, int] = {}
+    for receipt in receipts:
+        counts[receipt["status"]] = counts.get(receipt["status"], 0) + 1
+    shown = receipts if len(receipts) <= SHOWN else [r for r in receipts if r["status"] not in LIVE][:SHOWN]
+    told = {"counts": counts, "receipts": shown}
+    if len(shown) < len(receipts):
+        told["not_shown"] = (f"{len(receipts) - len(shown)} of {len(receipts)} receipts, live ones first; every "
+                             "receipt is in the plan's apply_results")
+    return told
 
 
 def _real_file(path: Path, env: dict[str, str]) -> tuple[Path, tuple[Path, Path, str] | None]:
