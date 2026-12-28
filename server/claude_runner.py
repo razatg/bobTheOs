@@ -1,7 +1,5 @@
-"""Claude Code as Bob's brain: the command line and an event translator.
-
-`claude -p --output-format stream-json` events are turned into the Codex-shaped events the rest of
-Bob already records and reads (activity feed, ledger typing, schedule-tool detection, usage).
+"""Claude Code as Bob's brain: its command line. Its output is turned into Bob's events by
+server.brain_events.ClaudeEvents.
 
 Unlike Codex, Claude Code gives its Bash tool the whole process environment, so the process is
 started with a minimal one: Bob's non-secret keys, its own settings and the sign-in token. Never
@@ -12,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 from pathlib import Path
 
@@ -26,7 +23,6 @@ QUIET = {"DISABLE_UPDATES": "1", "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABL
 # NODE_EXTRA_CA_CERTS: a company network that re-signs encrypted traffic (e.g. a proxy like Netskope) gives its
 # certificate this way, so Claude still reaches Anthropic. Unset everywhere else.
 PASSTHROUGH = ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "CLAUDE_CONFIG_DIR", "NODE_EXTRA_CA_CERTS")
-EXIT_CODE = re.compile(r"(?:exit code|exited with code)\s*:?\s*(\d+)", re.I)
 
 
 def claude_executable() -> str:
@@ -78,93 +74,3 @@ def _allowed_roots(policy) -> list[str]:
 
 # Every tool Bob's MCP server offers; a turn hides the ones its scope or mode does not allow.
 ALL_BOB_TOOLS = tuple(BOB_TOOLS)
-
-
-class ClaudeEvents:
-    """Translate one Claude Code stream-json event into zero or more Codex-shaped events."""
-
-    def __init__(self):
-        self.pending: dict[str, dict[str, object]] = {}
-        self.error = ""
-
-    def __call__(self, event: dict) -> list[dict]:
-        kind = event.get("type")
-        if kind == "system" and event.get("subtype") == "init":
-            return [{"type": "thread.started", "thread_id": event.get("session_id")}]
-        if kind == "assistant" and not event.get("parent_tool_use_id"):
-            return self._assistant(event)
-        if kind == "user":
-            return self._results(event)
-        if kind == "result":
-            return self._result(event)
-        return []
-
-    def _assistant(self, event: dict) -> list[dict]:
-        out = []
-        for block in (event.get("message") or {}).get("content") or []:
-            if block.get("type") == "text" and block.get("text"):
-                out.append({"type": "item.completed", "item": {"type": "agent_message", "text": block["text"]}})
-            elif block.get("type") == "tool_use":
-                item = _tool_item(block)
-                self.pending[block.get("id", "")] = item
-                out.append({"type": "item.started", "item": {**item, "status": "in_progress"}})
-        return out
-
-    def _results(self, event: dict) -> list[dict]:
-        out = []
-        content = (event.get("message") or {}).get("content")
-        for block in content if isinstance(content, list) else []:
-            if not isinstance(block, dict) or block.get("type") != "tool_result":
-                continue
-            item = self.pending.pop(block.get("tool_use_id", ""), None)
-            if not item:
-                continue
-            text = _text(block.get("content"))
-            failed = bool(block.get("is_error"))
-            if item["type"] == "command_execution":
-                code = _exit_code(event.get("tool_use_result"), text, failed)
-                item = {**item, "exit_code": code, "aggregated_output": text[-4000:]}
-                failed = code != 0
-            out.append({"type": "item.completed", "item": {**item, "status": "failed" if failed else "completed"}})
-        return out
-
-    def _result(self, event: dict) -> list[dict]:
-        usage = event.get("usage") or {}
-        if event.get("is_error") or event.get("subtype") != "success":
-            self.error = str(event.get("result") or "; ".join(event.get("errors") or []) or event.get("subtype"))[:2000]
-        cached = int(usage.get("cache_read_input_tokens") or 0)
-        total_in = int(usage.get("input_tokens") or 0) + cached + int(usage.get("cache_creation_input_tokens") or 0)
-        return [{"type": "turn.completed", "usage": {"input_tokens": total_in, "cached_input_tokens": cached,
-                                                     "output_tokens": int(usage.get("output_tokens") or 0)}},
-                {"type": "result", "result": "" if self.error else str(event.get("result") or "")}]
-
-
-def _tool_item(block: dict) -> dict[str, object]:
-    name, arguments = str(block.get("name") or ""), block.get("input") or {}
-    if name == "Bash":
-        return {"type": "command_execution", "command": str(arguments.get("command") or "")}
-    if name.startswith("mcp__"):
-        _, server, tool = (name.split("__", 2) + ["", ""])[:3]
-        return {"type": "mcp_tool_call", "server": server, "tool": tool, "arguments": arguments}
-    return {"type": "tool_call", "name": name}
-
-
-def _exit_code(structured, text: str, failed: bool) -> int:
-    if isinstance(structured, dict):
-        for key in ("exit_code", "exitCode", "returnCode", "code"):
-            if isinstance(structured.get(key), int):
-                return structured[key]
-        if structured.get("interrupted"):
-            return 130
-    match = EXIT_CODE.search(text or "")
-    if match:
-        return int(match.group(1))
-    return 1 if failed else 0
-
-
-def _text(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(str(part.get("text") or "") for part in content if isinstance(part, dict))
-    return ""

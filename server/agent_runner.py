@@ -52,23 +52,6 @@ def estimate_usage(current, previous=None):
         estimated[key] = value - prior if value >= prior else value
     return estimated
 
-def codex_error_text(event):
-    """The reason a Codex `error` or `turn.failed` event gives, in words; '' for any other event. Codex wraps
-    the model's reply as JSON inside the message: its innermost `message` is the readable part."""
-    if not isinstance(event, dict) or event.get('type') not in {'error', 'turn.failed'}:
-        return ''
-    text = event.get('message') or event.get('error') or ''
-    for _ in range(6):   # at most a few layers: event, reply, error
-        if isinstance(text, dict):
-            text = text.get('message') or text.get('error') or json.dumps(text)
-            continue
-        try:
-            text = json.loads(text)
-        except (TypeError, ValueError):
-            break
-    return redact_event_text(text, 2048).strip()
-
-
 def normalized_bob_error(event):
     """Translate an exact Bob CLI error marker from failed command output."""
     if not isinstance(event, dict) or not str(event.get('type', '')).startswith('item.'):
@@ -372,10 +355,9 @@ class AgentRunner:
         return bytes(data)
 
     @staticmethod
-    async def _read_jsonl(stream, max_output_bytes, emit, session_id=None, translate=None, errors=None):
-        """Read the harness's JSONL without asyncio's default 64 KiB line limit. `translate` turns another
-        harness's events into Codex-shaped ones, which is what the rest of Bob records and reads. `errors`
-        collects the reasons the harness's error events give, so a failed run reports them."""
+    async def _read_jsonl(stream, max_output_bytes, emit, session_id=None, translate=None):
+        """Read the brain's JSONL without asyncio's default 64 KiB line limit. `translate` (server.brain_events)
+        turns each line into Bob's events, the only ones the rest of Bob reads; without it the lines already are."""
         output = 0
         pending = bytearray()
         thread_id = session_id
@@ -403,9 +385,6 @@ class AgentRunner:
             elif event.get('type') == 'item.completed' and item.get('type') == 'agent_message':
                 final = item.get('text') or final
             await emit(event)
-            reason = codex_error_text(event)
-            if reason and errors is not None:
-                errors.append(reason)
             bob_error = normalized_bob_error(event)
             if bob_error:
                 await emit(bob_error)
@@ -431,14 +410,15 @@ class AgentRunner:
 
     async def run(self, backend, session_id, prompt, workspace, policy, emit, cancel_event=None):
         """Run one turn on the chosen brain; returns (session id, final answer)."""
+        from server.brain_events import ClaudeEvents, CodexEvents
         if backend == 'claude':
-            from server.claude_runner import claude_command, ClaudeEvents
+            from server.claude_runner import claude_command
             args, environment = claude_command(self, session_id, prompt, workspace, policy)
             return await self._execute(args, environment, workspace, policy, emit, cancel_event, session_id, ClaudeEvents())
         if backend != 'codex':
             raise ValueError(f'unknown brain: {backend}')
         args, environment = self._codex_command(session_id, prompt, workspace, policy)
-        return await self._execute(args, environment, workspace, policy, emit, cancel_event, session_id, None)
+        return await self._execute(args, environment, workspace, policy, emit, cancel_event, session_id, CodexEvents())
 
     def _codex_command(self, session_id, prompt, workspace, policy):
         environment = os.environ.copy()
@@ -513,9 +493,9 @@ class AgentRunner:
                 'process_group_id': proc.pid,
                 'started_monotonic': started,
             }
-        thread_id = session_id; final = ''; errors = []
+        thread_id = session_id; final = ''
         async def read():
-            return await self._read_jsonl(proc.stdout, policy.max_output_bytes, emit, session_id, translate, errors)
+            return await self._read_jsonl(proc.stdout, policy.max_output_bytes, emit, session_id, translate)
         task = None; stderr_task = asyncio.create_task(self._read_stderr(proc.stderr))
         try:
             task = asyncio.create_task(read())
@@ -546,11 +526,14 @@ class AgentRunner:
                 await asyncio.gather(task, return_exceptions=True)
             if not stderr_task.done():
                 await asyncio.gather(stderr_task, return_exceptions=True)
-        if translate is not None and getattr(translate, 'error', ''):
-            raise RuntimeError(translate.error)
-        if proc.returncode != 0:
+        reasons = getattr(translate, 'reasons', [])
+        if getattr(translate, 'failed', False) or proc.returncode != 0:
             err = (await stderr_task).decode(errors='replace')[-4000:]
-            self._debug('codex failed exit=%s duration=%.2fs stderr=%s', proc.returncode, time.monotonic() - started, err)
-            raise RuntimeError(errors[-1] if errors else err or f'agent exited {proc.returncode}')
+            self._debug('brain failed exit=%s duration=%.2fs stderr=%s', proc.returncode, time.monotonic() - started, err)
+            raise RuntimeError(reasons[-1] if reasons else err or f'agent exited {proc.returncode}')
+        if not final:
+            raise RuntimeError(reasons[-1] if reasons else
+                               'The brain finished without an answer Bob could read. If it was just upgraded, its '
+                               'output format may have changed: see docs/brain-translators.md.')
         self._debug('codex completed exit=0 duration=%.2fs session=%s', time.monotonic() - started, thread_id)
         return thread_id, final

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from server.brain_events import CodexEvents
 from server.agent_runner import AgentRunner, bob_mcp_config, compact_codex_event, custom_analysis_marker, estimate_usage, normalized_bob_error, redact_event_text, schedule_tool_marker
 
 
@@ -220,7 +221,7 @@ class AgentRunnerTests(unittest.TestCase):
                 pass
 
             with self.assertRaises(RuntimeError) as failed:
-                asyncio.run(AgentRunner()._execute([str(fake)], dict(os.environ), tmp, policy, emit, None, None, None))
+                asyncio.run(AgentRunner()._execute([str(fake)], dict(os.environ), tmp, policy, emit, None, None, CodexEvents()))
         self.assertEqual(str(failed.exception), "The 'gpt-6-luna' model is not supported.")
 
     def test_codex_output_limit_is_still_enforced(self):

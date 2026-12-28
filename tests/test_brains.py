@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from server.agent_runner import AgentRunner, ExecutionPolicy
-from server.claude_runner import ClaudeEvents, claude_command
+from server.brain_events import ClaudeEvents
+from server.claude_runner import claude_command
 
 TOKEN = "sk-ant-oat01-" + "x" * 60
 
@@ -39,13 +40,13 @@ class TranslateTests(unittest.TestCase):
                  "usage": {"input_tokens": 10, "cache_read_input_tokens": 90, "cache_creation_input_tokens": 5, "output_tokens": 7}})
         self.assertEqual(end[0], {"type": "turn.completed", "usage": {"input_tokens": 105, "cached_input_tokens": 90, "output_tokens": 7}})
         self.assertEqual(end[1], {"type": "result", "result": "All done."})
-        self.assertEqual(t.error, "")
+        self.assertEqual((t.failed, t.reasons), (False, []))
 
     def test_failed_run_is_an_error_not_an_answer(self):
         t = ClaudeEvents()
         out = t({"type": "result", "subtype": "success", "is_error": True, "result": "Failed to authenticate", "usage": {}})
-        self.assertEqual(out[1]["result"], "")
-        self.assertIn("Failed to authenticate", t.error)
+        self.assertEqual(out, [{"type": "error", "message": "Failed to authenticate"}])   # no answer, no empty usage
+        self.assertTrue(t.failed)
 
 
 class CommandTests(unittest.TestCase):
