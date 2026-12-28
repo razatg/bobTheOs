@@ -1,6 +1,6 @@
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-ARG CODEX_VERSION=0.147.0
+ARG CODEX_VERSION=0.180.0
 ARG CLAUDE_CODE_VERSION=2.1.232
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap ffmpeg nodejs npm curl ca-certificates socat ripgrep \

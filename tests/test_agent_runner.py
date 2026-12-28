@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 import os
 import stat
 import tempfile
@@ -201,6 +202,26 @@ class AgentRunnerTests(unittest.TestCase):
             self.assertEqual(len(events), 1)
 
         asyncio.run(exercise())
+
+    def test_a_failed_codex_run_reports_codexs_reason_not_its_stdin_banner(self):
+        refusal = json.dumps({'type': 'error', 'status': 400, 'error': {
+            'type': 'invalid_request_error', 'message': "The 'gpt-6-luna' model is not supported."}})
+        events = '\n'.join(json.dumps(e) for e in ({'type': 'error', 'message': refusal},
+                                                    {'type': 'turn.failed', 'error': {'message': refusal}}))
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'events.jsonl').write_text(events + '\n')
+            fake = Path(tmp) / 'codex'
+            fake.write_text('#!/bin/sh\necho "Reading additional input from stdin..." >&2\n'
+                            f'cat "{tmp}/events.jsonl"\nexit 1\n')
+            fake.chmod(0o755)
+            policy = type('Policy', (), {'timeout_seconds': 10, 'max_output_bytes': 100_000, 'job_id': None})()
+
+            async def emit(_event):
+                pass
+
+            with self.assertRaises(RuntimeError) as failed:
+                asyncio.run(AgentRunner()._execute([str(fake)], dict(os.environ), tmp, policy, emit, None, None, None))
+        self.assertEqual(str(failed.exception), "The 'gpt-6-luna' model is not supported.")
 
     def test_codex_output_limit_is_still_enforced(self):
         async def exercise():

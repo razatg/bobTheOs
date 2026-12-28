@@ -52,6 +52,23 @@ def estimate_usage(current, previous=None):
         estimated[key] = value - prior if value >= prior else value
     return estimated
 
+def codex_error_text(event):
+    """The reason a Codex `error` or `turn.failed` event gives, in words; '' for any other event. Codex wraps
+    the model's reply as JSON inside the message: its innermost `message` is the readable part."""
+    if not isinstance(event, dict) or event.get('type') not in {'error', 'turn.failed'}:
+        return ''
+    text = event.get('message') or event.get('error') or ''
+    for _ in range(6):   # at most a few layers: event, reply, error
+        if isinstance(text, dict):
+            text = text.get('message') or text.get('error') or json.dumps(text)
+            continue
+        try:
+            text = json.loads(text)
+        except (TypeError, ValueError):
+            break
+    return redact_event_text(text, 2048).strip()
+
+
 def normalized_bob_error(event):
     """Translate an exact Bob CLI error marker from failed command output."""
     if not isinstance(event, dict) or not str(event.get('type', '')).startswith('item.'):
@@ -353,9 +370,10 @@ class AgentRunner:
         return bytes(data)
 
     @staticmethod
-    async def _read_jsonl(stream, max_output_bytes, emit, session_id=None, translate=None):
+    async def _read_jsonl(stream, max_output_bytes, emit, session_id=None, translate=None, errors=None):
         """Read the harness's JSONL without asyncio's default 64 KiB line limit. `translate` turns another
-        harness's events into Codex-shaped ones, which is what the rest of Bob records and reads."""
+        harness's events into Codex-shaped ones, which is what the rest of Bob records and reads. `errors`
+        collects the reasons the harness's error events give, so a failed run reports them."""
         output = 0
         pending = bytearray()
         thread_id = session_id
@@ -383,6 +401,9 @@ class AgentRunner:
             elif event.get('type') == 'item.completed' and item.get('type') == 'agent_message':
                 final = item.get('text') or final
             await emit(event)
+            reason = codex_error_text(event)
+            if reason and errors is not None:
+                errors.append(reason)
             bob_error = normalized_bob_error(event)
             if bob_error:
                 await emit(bob_error)
@@ -490,9 +511,9 @@ class AgentRunner:
                 'process_group_id': proc.pid,
                 'started_monotonic': started,
             }
-        thread_id = session_id; final = ''
+        thread_id = session_id; final = ''; errors = []
         async def read():
-            return await self._read_jsonl(proc.stdout, policy.max_output_bytes, emit, session_id, translate)
+            return await self._read_jsonl(proc.stdout, policy.max_output_bytes, emit, session_id, translate, errors)
         task = None; stderr_task = asyncio.create_task(self._read_stderr(proc.stderr))
         try:
             task = asyncio.create_task(read())
@@ -528,6 +549,6 @@ class AgentRunner:
         if proc.returncode != 0:
             err = (await stderr_task).decode(errors='replace')[-4000:]
             self._debug('codex failed exit=%s duration=%.2fs stderr=%s', proc.returncode, time.monotonic() - started, err)
-            raise RuntimeError(err or f'agent exited {proc.returncode}')
+            raise RuntimeError(errors[-1] if errors else err or f'agent exited {proc.returncode}')
         self._debug('codex completed exit=0 duration=%.2fs session=%s', time.monotonic() - started, thread_id)
         return thread_id, final
