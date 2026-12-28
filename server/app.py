@@ -267,7 +267,6 @@ class PasswordIn(BaseModel): current_password: str; new_password: str
 class ClientIn(BaseModel):
     name: str; slug: str | None = None; identifier: str; password: str = ''  # ignored for an existing user or a Google client
     sign_in: str = 'password'; sign_in_domain: str = ''
-    codex_model: str | None = None
     scheduling_timezone: str = 'Asia/Kolkata'
 class RuntimeSettingsIn(BaseModel): thread_handoff_input_tokens: int
 
@@ -280,10 +279,6 @@ def validated_scheduling_timezone(value):
     except ZoneInfoNotFoundError:
         raise HTTPException(400, 'scheduling timezone must be a valid IANA timezone such as Asia/Kolkata') from None
     return timezone_name
-def default_codex_model(): return os.getenv('BOB_CODEX_MODEL', 'gpt-5.6-luna').strip() or 'gpt-5.6-luna'
-def client_codex_model(store, client_instance_id):
-    row=store.one('SELECT codex_model FROM client_instances WHERE id=?',(client_instance_id,))
-    return (row['codex_model'] or '').strip() if row else ''
 
 def provision_environment_admin(store):
     """Create the first super-admin from deployment secrets, never from the browser UI."""
@@ -640,7 +635,7 @@ async def admin_codex_sessions(request: Request):
       JOIN users u ON u.id=c.user_id
       LEFT JOIN client_instances ci ON ci.id=c.client_instance_id
       LEFT JOIN (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) a ON a.id=c.resource_id
-      ORDER BY CASE WHEN j.status IN ('queued','running') THEN 0 ELSE 1 END,j.created_at DESC LIMIT 100''',(default_codex_model(),))
+      ORDER BY CASE WHEN j.status IN ('queued','running') THEN 0 ELSE 1 END,j.created_at DESC LIMIT 100''',(brains.codex_default_model(),))
     registry=getattr(request.app.state.runner,'process_registry',{})
     result=[]
     for row in rows:
@@ -900,8 +895,8 @@ async def create_client(body: ClientIn, request: Request):
     scheduling_timezone=validated_scheduling_timezone(body.scheduling_timezone)
     cid=new_id(); uid=existing['id'] if existing else new_id(); t=now()
     s.run('''INSERT INTO client_instances
-      (id,slug,display_name,worker_ref,status,created_at,codex_model,scheduling_timezone,sign_in,sign_in_domain)
-      VALUES (?,?,?,?,?,?,?,?,?,?)''',(cid,slug,name,cid,'active',t,(body.codex_model or '').strip(),scheduling_timezone,method,domain))
+      (id,slug,display_name,worker_ref,status,created_at,scheduling_timezone,sign_in,sign_in_domain)
+      VALUES (?,?,?,?,?,?,?,?,?)''',(cid,slug,name,cid,'active',t,scheduling_timezone,method,domain))
     s.run('INSERT INTO client_memberships VALUES (?,?,?,?,?,?)',(user['id'],cid,'admin','approved',user['id'],t))
     if not existing:
         create_account(s,uid,identifier,method,body.password,t)
@@ -931,7 +926,7 @@ async def admin_client_detail(client_id: str, request: Request):
             'door':{'available':bool(request.app.state.door_url),'enabled':door.store.door_open(s,client_id)}}
 
 class ClientUpdateIn(BaseModel):
-    name: str; slug: str; codex_model: str | None = None
+    name: str; slug: str
     scheduling_timezone: str | None = None
     sign_in: str | None = None; sign_in_domain: str | None = None
 @app.patch('/api/admin/clients/{client_id}')
@@ -955,8 +950,8 @@ async def update_client(client_id: str, body: ClientUpdateIn, request: Request):
       if not signin.in_domain(x['email_or_identifier'],domain)]
     if others or outside:
         raise HTTPException(409,'remove these users first; they could not sign in to this client any more: '+', '.join(sorted(set(others+outside))))
-    s.run('''UPDATE client_instances SET display_name=?,slug=?,codex_model=?,
-      scheduling_timezone=?,sign_in=?,sign_in_domain=? WHERE id=?''',(name,slug,(body.codex_model or '').strip(),scheduling_timezone,method,domain,client_id))
+    s.run('''UPDATE client_instances SET display_name=?,slug=?,
+      scheduling_timezone=?,sign_in=?,sign_in_domain=? WHERE id=?''',(name,slug,scheduling_timezone,method,domain,client_id))
     return {'ok':True,'client_id':client_id,'display_name':name,'slug':slug,'scheduling_timezone':scheduling_timezone,'sign_in':method,'sign_in_domain':domain}
 class UserCreateIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -1732,8 +1727,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 focus = scope.focus
                 row=thread_on_client_brain(s,row)
                 brain=row['agent_backend']
-                s.run('UPDATE jobs SET brain=?,model=? WHERE id=?',(brain,brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),jid))
-                policy=ExecutionPolicy(model=brains.brain_model(s,row['client_instance_id'],brain,default_codex_model()),timeout_seconds=job_timeout_seconds(),environment=environment,job_id=jid,credentials=brains.brain_credentials(s,app.state.secrets,brain))
+                s.run('UPDATE jobs SET brain=?,model=? WHERE id=?',(brain,brains.brain_model(s,row['client_instance_id'],brain),jid))
+                policy=ExecutionPolicy(model=brains.brain_model(s,row['client_instance_id'],brain),timeout_seconds=job_timeout_seconds(),environment=environment,job_id=jid,credentials=brains.brain_credentials(s,app.state.secrets,brain))
                 media_instruction = (
                     f"CHAT FILES: To hand the person a file you made (a CSV of results, or a PNG, JPEG, WebP or "
                     f"MP4), save the final file in {chat_media_root} and append [[chat-media:filename|caption]] "
@@ -1951,7 +1946,7 @@ async def agent_info(request: Request):
     resource_name = package_chat.resource_label(request.app.state.store, client['client_instance_id'], conversation_row['resource_id']) if client and conversation_row else None
     account = {'account_name': resource_name} if resource_name else active_account(request.app.state.store, client['client_instance_id'], None) if client else None
     brain = brains.client_brain(request.app.state.store, client['client_instance_id']) if client else 'codex'
-    configured_model = brains.brain_model(request.app.state.store, client['client_instance_id'], brain, default_codex_model()) if client else default_codex_model()
+    configured_model = brains.brain_model(request.app.state.store, client['client_instance_id'], brain) if client else brains.codex_default_model()
     return {
         'ascii': bob_ascii(),
         'photo_url': '/static/assets/bob-agent-card.png',

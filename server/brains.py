@@ -2,7 +2,8 @@
 
 Global (admin dashboard): the Claude plan sign-in token (from `claude setup-token`, kept in the secret
 store) and the default Claude model. Claude runs only on a Claude plan (Pro/Max/Team/Enterprise): API
-keys are refused here and never passed to the Claude process, so nothing is billed per token. Per client (client overview): the brain and its model. A thread
+keys are refused here and never passed to the Claude process, so nothing is billed per token. Per client (client overview): the brain and
+its model, set in one place; each brain keeps its own model, so switching back finds it as it was. A thread
 keeps the brain it started with until the client's brain changes; then it moves over with the usual
 summary hand-off, because a harness's session cannot be resumed by another.
 """
@@ -20,6 +21,8 @@ from kernel.identity.connections import platform_setting, save_platform_setting
 BRAINS = ("codex", "claude")
 LABELS = {"codex": "Codex", "claude": "Claude"}
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
+CODEX_DEFAULT_MODEL = "gpt-5.6-luna"
+MODEL_COLUMNS = {"codex": "codex_model", "claude": "claude_model"}
 TOKEN_KEY = "claude_oauth_token_ref"
 MODEL_KEY = "claude_default_model"
 COLUMNS = (("agent_backend", "TEXT NOT NULL DEFAULT 'codex'"), ("claude_model", "TEXT NOT NULL DEFAULT ''"))
@@ -45,17 +48,28 @@ def claude_default_model(store) -> str:
     return platform_setting(store, MODEL_KEY) or os.getenv("BOB_CLAUDE_MODEL", "").strip() or CLAUDE_DEFAULT_MODEL
 
 
+def codex_default_model() -> str:
+    return os.getenv("BOB_CODEX_MODEL", "").strip() or CODEX_DEFAULT_MODEL
+
+
+def default_model(store, brain: str) -> str:
+    return claude_default_model(store) if brain == "claude" else codex_default_model()
+
+
 def client_brain(store, client_instance_id: str) -> str:
     row = store.one("SELECT agent_backend FROM client_instances WHERE id=?", (client_instance_id,))
     brain = (row["agent_backend"] if row else "") or "codex"
     return brain if brain in BRAINS else "codex"
 
 
-def brain_model(store, client_instance_id: str, brain: str, codex_default: str) -> str:
-    row = store.one("SELECT codex_model, claude_model FROM client_instances WHERE id=?", (client_instance_id,))
-    if brain == "claude":
-        return ((row["claude_model"] if row else "") or "").strip() or claude_default_model(store)
-    return ((row["codex_model"] if row else "") or "").strip() or codex_default
+def client_model(store, client_instance_id: str, brain: str) -> str:
+    """The model the Admin set for this client and brain; empty means the brain's default."""
+    row = store.one(f"SELECT {MODEL_COLUMNS[brain]} AS model FROM client_instances WHERE id=?", (client_instance_id,))
+    return ((row["model"] if row else "") or "").strip()
+
+
+def brain_model(store, client_instance_id: str, brain: str) -> str:
+    return client_model(store, client_instance_id, brain) or default_model(store, brain)
 
 
 def brain_credentials(store, vault, brain: str) -> dict[str, str]:
@@ -114,10 +128,9 @@ async def get_client_brain(client_id: str, request: Request):
     store = request.app.state.store
     if not store.one("SELECT 1 FROM client_instances WHERE id=?", (client_id,)):
         raise HTTPException(404, "client not found")
-    brain = client_brain(store, client_id)
-    row = store.one("SELECT claude_model FROM client_instances WHERE id=?", (client_id,))
-    return {"brain": brain, "claude_model": row["claude_model"] or "", "claude_default_model": claude_default_model(store),
-            "claude_ready": claude_configured(store), "brains": [{"name": b, "label": LABELS[b]} for b in BRAINS]}
+    models = {b: {"model": client_model(store, client_id, b), "default": default_model(store, b)} for b in BRAINS}
+    return {"brain": client_brain(store, client_id), "models": models, "claude_ready": claude_configured(store),
+            "brains": [{"name": b, "label": LABELS[b]} for b in BRAINS]}
 
 
 @router.put("/api/admin/clients/{client_id}/brain")
@@ -130,7 +143,7 @@ async def put_client_brain(client_id: str, body: ClientBrainIn, request: Request
         raise HTTPException(409, "add the Claude token under BRAINS on the dashboard first")
     if not store.one("SELECT 1 FROM client_instances WHERE id=?", (client_id,)):
         raise HTTPException(404, "client not found")
-    store.run("UPDATE client_instances SET agent_backend=?, claude_model=? WHERE id=?",
+    store.run(f"UPDATE client_instances SET agent_backend=?, {MODEL_COLUMNS[body.brain]}=? WHERE id=?",
               (body.brain, body.model.strip(), client_id))
     return await get_client_brain(client_id, request)
 

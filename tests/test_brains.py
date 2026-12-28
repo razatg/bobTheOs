@@ -182,6 +182,22 @@ class BrainGatewayTests(unittest.TestCase):
         info = self.client.get("/api/agent-info", params={"conversation_id": new_thread}).json()
         self.assertEqual(info["model"], "CLAUDE / claude-opus-5-5")
 
+    def test_one_model_field_saves_the_chosen_brains_model(self):
+        base = f"/api/admin/clients/{self.client_id}/brain"
+        self.client.put("/api/admin/brains/claude", headers=self.h, json={"token": TOKEN})
+        codex = self.client.put(base, headers=self.h, json={"brain": "codex", "model": " gpt-5.6-terra "}).json()
+        self.assertEqual(codex["models"]["codex"], {"model": "gpt-5.6-terra", "default": "gpt-5.6-luna"})
+        claude = self.client.put(base, headers=self.h, json={"brain": "claude", "model": "claude-sonnet-5-5"}).json()
+        self.assertEqual(claude["models"]["claude"]["model"], "claude-sonnet-5-5")
+        self.assertEqual(claude["models"]["codex"]["model"], "gpt-5.6-terra")  # each brain keeps its own
+        thread = self.client.post("/api/conversations", headers=self.h).json()["id"]
+        info = self.client.get("/api/agent-info", params={"conversation_id": thread}).json()
+        self.assertEqual(info["model"], "CLAUDE / claude-sonnet-5-5")
+        # Editing the client no longer touches its model: the Brain panel is the one place to set it.
+        self.client.patch(f"/api/admin/clients/{self.client_id}", headers=self.h,
+                          json={"name": "Test Client", "slug": "test-client", "codex_model": ""})
+        self.assertEqual(self.client.get(base, headers=self.h).json()["models"]["codex"]["model"], "gpt-5.6-terra")
+
 
 if __name__ == "__main__":
     unittest.main()

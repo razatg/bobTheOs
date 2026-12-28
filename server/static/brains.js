@@ -34,16 +34,27 @@
   async function renderClient(root, clientId) {
     if (!root || !window.BobApp || !clientId) return;
     const d = await api(`/api/admin/clients/${clientId}/brain`);
+    const label = (name) => d.brains.find((b) => b.name === name).label;
     root.innerHTML = `<div class="detail-panel"><h3>BRAIN</h3>
       <p class="admin-note">New and existing threads move to this brain on their next message, carrying a summary of the conversation.</p>
       <div class="pkg-row"><label>Brain <select id="client-brain-pick">${d.brains.map((b) => `<option value="${b.name}" ${b.name === d.brain ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}</select></label>
-        <label>Claude model <input id="client-brain-model" value="${esc(d.claude_model)}" placeholder="${esc(d.claude_default_model)}" size="18"></label>
+        <label><span id="client-brain-model-label"></span> <input id="client-brain-model" size="18"></label>
         <button id="client-brain-save">SAVE</button></div>
+      <p class="admin-note">Leave the model blank for the brain's default. Each brain keeps its own model.</p>
       ${d.claude_ready ? '' : '<p class="admin-note">Claude needs a token first (dashboard → BRAINS).</p>'}<p data-note class="admin-note"></p></div>`;
+    const pick = root.querySelector('#client-brain-pick');
+    const model = root.querySelector('#client-brain-model');
+    const show = () => {
+      root.querySelector('#client-brain-model-label').textContent = `${label(pick.value)} model`;
+      model.value = d.models[pick.value].model;
+      model.placeholder = d.models[pick.value].default;
+    };
+    pick.onchange = show;
+    show();
     root.querySelector('#client-brain-save').onclick = async () => {
       try {
         await api(`/api/admin/clients/${clientId}/brain`, { method: 'PUT', body: JSON.stringify({
-          brain: root.querySelector('#client-brain-pick').value, model: root.querySelector('#client-brain-model').value }) });
+          brain: pick.value, model: model.value }) });
         await renderClient(root, clientId); note(root, 'Saved.');
       } catch (x) { note(root, x.message, true); }
     };

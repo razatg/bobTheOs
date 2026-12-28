@@ -122,7 +122,7 @@
     root.querySelector('#client-sign-in-save').onclick = async () => {
       try {
         await api(`/api/admin/clients/${clientId}`, { method: 'PATCH', body: JSON.stringify({
-          name: c.display_name, slug: c.slug, codex_model: c.codex_model || '', scheduling_timezone: c.scheduling_timezone,
+          name: c.display_name, slug: c.slug, scheduling_timezone: c.scheduling_timezone,
           sign_in: root.querySelector('#client-sign-in-pick').value, sign_in_domain: root.querySelector('#client-sign-in-domain').value }) });
         await renderClient(anchor, clientId); note(root, 'Saved.');
       } catch (x) { note(root, x.message, true); }
