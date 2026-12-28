@@ -307,7 +307,9 @@ def compact_codex_event(event, max_bytes=MAX_PERSISTED_EVENT_BYTES):
 class ExecutionPolicy:
     model: str | None = None
     timeout_seconds: int = 240
-    max_output_bytes: int = 2_000_000
+    # A guard against a brain whose output never stops, not a size for a turn: Codex repeats each tool's answer
+    # in what it prints, so a turn of a few page reads and plugin runs passed 2 MB.
+    max_output_bytes: int = 20_000_000
     environment: dict[str, str] | None = None
     job_id: str | None = None
     # Secrets for the harness process only (e.g. the Claude token); never logged or persisted.
