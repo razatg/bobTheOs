@@ -417,61 +417,9 @@ class AgentRunner:
             return await self._execute(args, environment, workspace, policy, emit, cancel_event, session_id, ClaudeEvents())
         if backend != 'codex':
             raise ValueError(f'unknown brain: {backend}')
-        args, environment = self._codex_command(session_id, prompt, workspace, policy)
+        from server.codex_runner import codex_command
+        args, environment = codex_command(self, session_id, prompt, workspace, policy)
         return await self._execute(args, environment, workspace, policy, emit, cancel_event, session_id, CodexEvents())
-
-    def _codex_command(self, session_id, prompt, workspace, policy):
-        environment = os.environ.copy()
-        if policy.environment: environment.update(policy.environment)
-        if policy.model:
-            environment['BOB_AGENT_MODEL'] = policy.model
-        if session_id:
-            # Resume options must precede the session ID. The native session
-            # retains its original working directory, so resume does not take
-            # --cd in this Codex CLI version.
-            args = [self.executable, 'exec', 'resume']
-        else:
-            args = [self.executable, 'exec']
-        if not session_id:
-            # Codex's shell always runs in its bubblewrap sandbox; there is no bypass.
-            # The container's seccomp profile (docker/seccomp-bwrap.json) allows bwrap.
-            if not self._hosted_sandbox_available():
-                raise RuntimeError('Codex sandbox is unavailable: bubblewrap (bwrap) is not installed in the container')
-            args += ['--sandbox', 'workspace-write']
-        # Codex intentionally filters the environment inherited by shell
-        # commands. Pass only Bob's non-secret state paths and client scope;
-        # never inherit the container environment wholesale because it also
-        # contains admin credentials and deployment secrets.
-        for key in self.SHELL_ENV_KEYS:
-            value = environment.get(key)
-            if value:
-                args += ['-c', f'shell_environment_policy.set.{key}={json.dumps(str(value))}']
-        for key, value in bob_mcp_config(environment):
-            args += ['-c', f'{key}={json.dumps(value)}']
-        if not session_id: args += ['--cd', str(workspace)]
-        args += ['--json', '--skip-git-repo-check']
-        # Conversation workspaces contain symlinks to image-owned skills and
-        # CLI code under the application root. Hosted Codex must be told that
-        # this root is an allowed sandbox directory, otherwise `.agents` is
-        # rejected when the skill is loaded through the symlink.
-        add_dirs = [str(Path(__file__).resolve().parents[1])]
-        for key in ('BOB_STATE_ROOT', 'BOB_SHARED_STATE_ROOT'):
-            root = environment.get(key)
-            if root:
-                resolved = str(Path(root).expanduser().resolve())
-                if resolved not in add_dirs:
-                    add_dirs.append(resolved)
-        # `exec resume` does not accept --add-dir, and a resumed session does not
-        # keep the folders it was started with: it could write only its workspace.
-        # The same folders go in as config on every turn, first or resumed.
-        if not session_id:
-            for root in add_dirs:
-                args += ['--add-dir', root]
-        args += ['-c', f'sandbox_workspace_write.writable_roots={json.dumps(add_dirs)}']
-        if policy.model: args += ['--model', policy.model]
-        if session_id: args.append(session_id)
-        args.append(prompt)
-        return args, environment
 
     async def _execute(self, args, environment, workspace, policy, emit, cancel_event, session_id, translate):
         if not Path(workspace).exists(): Path(workspace).mkdir(parents=True, exist_ok=True)

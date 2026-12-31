@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from server.brain_events import CodexEvents
+from server.codex_runner import codex_command
 from server.agent_runner import AgentRunner, bob_mcp_config, compact_codex_event, custom_analysis_marker, estimate_usage, normalized_bob_error, redact_event_text, schedule_tool_marker
 
 
@@ -242,8 +243,8 @@ class AgentRunnerTests(unittest.TestCase):
         policy = type('Policy', (), {'environment': None, 'model': None})()
         with patch.dict(os.environ, {'BOB_RUNTIME': 'desktop'}), \
                 patch.object(AgentRunner, '_hosted_sandbox_available', return_value=True):
-            args, _ = AgentRunner(executable='codex')._codex_command(None, 'hi', '/tmp/ws', policy)
-        self.assertEqual(args[args.index('--sandbox') + 1], 'workspace-write')
+            args, _ = codex_command(AgentRunner(executable='codex'), None, 'hi', '/tmp/ws', policy)
+        self.assertIn('sandbox_mode="workspace-write"', args)
         self.assertFalse(any('dangerously' in arg for arg in args))
 
     def test_a_resumed_codex_turn_can_write_the_same_folders_as_the_first(self):
@@ -254,8 +255,8 @@ class AgentRunnerTests(unittest.TestCase):
             return json.loads(setting.split('=', 1)[1])
 
         with patch.object(AgentRunner, '_hosted_sandbox_available', return_value=True):
-            first, _ = AgentRunner(executable='codex')._codex_command(None, 'hi', '/tmp/ws', policy)
-            resumed, _ = AgentRunner(executable='codex')._codex_command('thread-1', 'again', '/tmp/ws', policy)
+            first, _ = codex_command(AgentRunner(executable='codex'), None, 'hi', '/tmp/ws', policy)
+            resumed, _ = codex_command(AgentRunner(executable='codex'), 'thread-1', 'again', '/tmp/ws', policy)
         self.assertIn(os.path.realpath('/tmp/bob-state'), writable(first))
         self.assertEqual(writable(first), writable(resumed))
         self.assertNotIn('--add-dir', resumed)
@@ -264,7 +265,7 @@ class AgentRunnerTests(unittest.TestCase):
         policy = type('Policy', (), {'environment': None, 'model': None})()
         with patch.object(AgentRunner, '_hosted_sandbox_available', return_value=False):
             with self.assertRaisesRegex(RuntimeError, 'sandbox is unavailable'):
-                AgentRunner(executable='codex')._codex_command(None, 'hi', '/tmp/ws', policy)
+                codex_command(AgentRunner(executable='codex'), None, 'hi', '/tmp/ws', policy)
 
     def test_codex_sessions_from_before_the_sandbox_start_afresh_once(self):
         from server.models import Store

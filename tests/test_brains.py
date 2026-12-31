@@ -13,6 +13,7 @@ from unittest.mock import patch
 from server.agent_runner import AgentRunner, ExecutionPolicy
 from server.brain_events import ClaudeEvents
 from server.claude_runner import claude_command
+from server.codex_runner import codex_command
 
 TOKEN = "sk-ant-oat01-" + "x" * 60
 
@@ -71,6 +72,29 @@ class CommandTests(unittest.TestCase):
         mcp = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["bob"]
         self.assertTrue(any(arg.startswith("PYTHONPATH=") for arg in mcp["args"]))
         self.assertNotIn(TOKEN, " ".join(mcp["args"]))
+
+    def test_a_resumed_turn_gets_the_same_policy_as_the_first_on_every_brain(self):
+        """A resumed session may forget its sandbox (Codex 0.180 fell back to read-only), so each turn says it."""
+        def policy_options(args, session):
+            dropped = {"--resume", "resume", "--cd", "--add-dir", session, "hi"}
+            kept, skip = [], False
+            for arg in args:
+                if skip:
+                    skip = False
+                elif arg in ("--resume", "--cd", "--add-dir"):
+                    skip = True        # new-conversation and resume options, with their value
+                elif arg not in dropped:
+                    kept.append(arg)
+            return kept
+
+        for name, command in (("claude", claude_command), ("codex", codex_command)):
+            with self.subTest(brain=name), patch.object(AgentRunner, "_hosted_sandbox_available", return_value=True):
+                first, _ = command(AgentRunner(), None, "hi", "/tmp/ws", self.policy())
+                resumed, _ = command(AgentRunner(), "sess-9", "hi", "/tmp/ws", self.policy())
+                self.assertIn("sess-9", resumed)
+                self.assertEqual(policy_options(first, "sess-9"), policy_options(resumed, "sess-9"))
+                if name == "codex":
+                    self.assertIn('sandbox_mode="workspace-write"', resumed)
 
     def test_the_sandbox_is_always_on(self):
         with patch.dict(os.environ, {"BOB_RUNTIME": "desktop"}):  # the old switch no longer turns it off
