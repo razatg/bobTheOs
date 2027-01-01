@@ -25,8 +25,7 @@ CODEX_DEFAULT_MODEL = "gpt-5.6-luna"
 MODEL_COLUMNS = {"codex": "codex_model", "claude": "claude_model"}
 TOKEN_KEY = "claude_oauth_token_ref"
 MODEL_KEY = "claude_default_model"
-COLUMNS = (("agent_backend", "TEXT NOT NULL DEFAULT 'codex'"), ("claude_model", "TEXT NOT NULL DEFAULT ''"),
-           ("plan_required", "INTEGER NOT NULL DEFAULT 1"))   # plugin commands wait for the turn's bob_eval
+COLUMNS = (("agent_backend", "TEXT NOT NULL DEFAULT 'codex'"), ("claude_model", "TEXT NOT NULL DEFAULT ''"))
 
 router = APIRouter()
 
@@ -39,7 +38,6 @@ class ClaudeIn(BaseModel):
 class ClientBrainIn(BaseModel):
     brain: str
     model: str = ""
-    plan_required: bool = True
 
 
 def claude_configured(store) -> bool:
@@ -68,13 +66,6 @@ def client_model(store, client_instance_id: str, brain: str) -> str:
     """The model the Admin set for this client and brain; empty means the brain's default."""
     row = store.one(f"SELECT {MODEL_COLUMNS[brain]} AS model FROM client_instances WHERE id=?", (client_instance_id,))
     return ((row["model"] if row else "") or "").strip()
-
-
-def plan_required(store, client_instance_id: str) -> bool:
-    """Whether this client's plugin commands wait for the turn's plan (bob_eval): on unless the Admin turned it off,
-    e.g. for a model that plans well on its own."""
-    row = store.one("SELECT plan_required FROM client_instances WHERE id=?", (client_instance_id,))
-    return row is None or bool(row["plan_required"])
 
 
 def brain_model(store, client_instance_id: str, brain: str) -> str:
@@ -139,7 +130,6 @@ async def get_client_brain(client_id: str, request: Request):
         raise HTTPException(404, "client not found")
     models = {b: {"model": client_model(store, client_id, b), "default": default_model(store, b)} for b in BRAINS}
     return {"brain": client_brain(store, client_id), "models": models, "claude_ready": claude_configured(store),
-            "plan_required": plan_required(store, client_id),
             "brains": [{"name": b, "label": LABELS[b]} for b in BRAINS]}
 
 
@@ -153,8 +143,8 @@ async def put_client_brain(client_id: str, body: ClientBrainIn, request: Request
         raise HTTPException(409, "add the Claude token under BRAINS on the dashboard first")
     if not store.one("SELECT 1 FROM client_instances WHERE id=?", (client_id,)):
         raise HTTPException(404, "client not found")
-    store.run(f"UPDATE client_instances SET agent_backend=?, {MODEL_COLUMNS[body.brain]}=?, plan_required=? WHERE id=?",
-              (body.brain, body.model.strip(), int(body.plan_required), client_id))
+    store.run(f"UPDATE client_instances SET agent_backend=?, {MODEL_COLUMNS[body.brain]}=? WHERE id=?",
+              (body.brain, body.model.strip(), client_id))
     return await get_client_brain(client_id, request)
 
 

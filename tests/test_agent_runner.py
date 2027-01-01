@@ -40,7 +40,7 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(values['mcp_servers.bob.command'], '/usr/bin/env')
         self.assertEqual(values['mcp_servers.bob.default_tools_approval_mode'], 'approve')
         self.assertEqual(values['mcp_servers.bob.enabled_tools'], [
-            'bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_plugin_fetch', 'bob_plugin_submit', 'bob_eval', 'bob_plugin_run', 'bob_make_live', 'bob_data_catalog', 'bob_prepare_data',
+            'bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_plugin_fetch', 'bob_plugin_submit', 'bob_plugin_run', 'bob_make_live', 'bob_data_catalog', 'bob_prepare_data',
             'bob_analyze', 'bob_materialize_exploration', 'bob_verify_exploration', 'bob_publish_result', 'bob_record_decision',
             'bob_schedule_list', 'bob_schedule_create', 'bob_schedule_update',
             'bob_schedule_pause', 'bob_schedule_resume', 'bob_schedule_run_now',
@@ -54,20 +54,20 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertFalse(any('ADMIN_PASSWORD' in value for value in args))
 
     def test_a_turn_offers_only_the_tools_of_plugins_in_scope(self):
-        google = ['bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_eval', 'bob_plugin_run', 'bob_make_live', 'bob_data_catalog', 'bob_prepare_data', 'bob_analyze',
+        google = ['bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_plugin_run', 'bob_make_live', 'bob_data_catalog', 'bob_prepare_data', 'bob_analyze',
                   'bob_materialize_exploration', 'bob_verify_exploration', 'bob_publish_result', 'bob_record_decision']
         schedule = ['bob_schedule_list', 'bob_schedule_create', 'bob_schedule_update', 'bob_schedule_pause',
                     'bob_schedule_resume', 'bob_schedule_run_now', 'bob_schedule_delete']
         only_irf = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'irf'}))['mcp_servers.bob.enabled_tools']
-        self.assertEqual(only_irf, ['bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_eval', 'bob_plugin_run', 'bob_make_live'])
+        self.assertEqual(only_irf, ['bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_plugin_run', 'bob_make_live'])
         both = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'google-ads,irf', 'BOB_SCOPE_ABILITIES': 'analysis'}))[
             'mcp_servers.bob.enabled_tools']
         self.assertEqual(both, google)   # analysis tools: a plugin in scope declares analysis
         builder = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'plugin-builder'}))['mcp_servers.bob.enabled_tools']
-        self.assertEqual(builder, ['bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_plugin_fetch', 'bob_plugin_submit', 'bob_eval', 'bob_plugin_run',
+        self.assertEqual(builder, ['bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_plugin_fetch', 'bob_plugin_submit', 'bob_plugin_run',
                                    'bob_make_live'])
         scheduler = dict(bob_mcp_config({'BOB_SCOPE_PACKAGES': 'scheduler'}))['mcp_servers.bob.enabled_tools']
-        self.assertEqual(scheduler, ['bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_eval', 'bob_plugin_run', 'bob_make_live', *schedule])   # only with Scheduler
+        self.assertEqual(scheduler, ['bob_resolve_dates', 'bob_search', 'bob_memory_save', 'bob_plugin_run', 'bob_make_live', *schedule])   # only with Scheduler
 
     def test_claude_hides_the_tools_of_plugins_out_of_scope(self):
         from types import SimpleNamespace
@@ -163,14 +163,6 @@ class AgentRunnerTests(unittest.TestCase):
             'command': './bob run google-ads-dist fetch --gaql low.sql --from 2026-12-17 --api-key=abc123 --token xyz'}})
         self.assertEqual(fetch['item']['command_line'],
                          'fetch --gaql low.sql --from 2026-12-17 --api-key [REDACTED] --token [REDACTED]')
-
-    def test_the_turns_plan_is_kept_in_its_event(self):
-        plan = {'asked': 'Which bids to change', 'data': 'campaign_daily, 21 days; today\'s bids',
-                'approach': 'references/bid-budget-algorithm.md', 'deliver': 'a table, then a proposal'}
-        event = compact_codex_event({'type': 'item.completed', 'item': {
-            'type': 'mcp_tool_call', 'server': 'bob', 'tool': 'bob_eval', 'status': 'completed', 'arguments': plan}})
-        self.assertEqual(event['item']['plan'], plan)
-        self.assertEqual(event['item']['label'], 'planning')
 
     def test_compact_event_redacts_secret_and_path_from_preview(self):
         event = compact_codex_event({'type': 'error', 'message':

@@ -1695,7 +1695,6 @@ def prepare_turn(s, row, cid, jid, secret_dir: Path):
         'BOB_SCHEDULE_USER_ID': row['user_id'],
         'BOB_SCHEDULE_CONVERSATION_ID': cid,
         'BOB_HOST_JOB_ID': jid,
-        'BOB_PLAN_REQUIRED': '1' if brains.plan_required(s,row['client_instance_id']) else '0',   # wait for bob_eval
     }
     if plugin_secrets:
         environment[ENV_CONNECTIONS] = plugin_secrets

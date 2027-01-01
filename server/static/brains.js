@@ -39,10 +39,8 @@
       <p class="admin-note">New and existing threads move to this brain on their next message, carrying a summary of the conversation.</p>
       <div class="pkg-row"><label>Brain <select id="client-brain-pick">${d.brains.map((b) => `<option value="${b.name}" ${b.name === d.brain ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}</select></label>
         <label><span id="client-brain-model-label"></span> <input id="client-brain-model" size="18"></label>
-        <label><input id="client-brain-plan" type="checkbox" ${d.plan_required ? 'checked' : ''}> Plan first</label>
         <button id="client-brain-save">SAVE</button></div>
       <p class="admin-note">Leave the model blank for the brain's default. Each brain keeps its own model.</p>
-      <p class="admin-note">Plan first: plugin commands wait for the turn's plan (bob_eval). Off: they run, and the agent is reminded to send one.</p>
       ${d.claude_ready ? '' : '<p class="admin-note">Claude needs a token first (dashboard → BRAINS).</p>'}<p data-note class="admin-note"></p></div>`;
     const pick = root.querySelector('#client-brain-pick');
     const model = root.querySelector('#client-brain-model');
@@ -56,7 +54,7 @@
     root.querySelector('#client-brain-save').onclick = async () => {
       try {
         await api(`/api/admin/clients/${clientId}/brain`, { method: 'PUT', body: JSON.stringify({
-          brain: pick.value, model: model.value, plan_required: root.querySelector('#client-brain-plan').checked }) });
+          brain: pick.value, model: model.value }) });
         await renderClient(root, clientId); note(root, 'Saved.');
       } catch (x) { note(root, x.message, true); }
     };

@@ -8,11 +8,15 @@ from the data you can get and say what you assumed.
 
 - Pick the plugin whose "use when" fits (people need not name it), then the skill whose description fits
   (`.agents/skills/INDEX.md`), and read its `SKILL.md` first.
-- Plan before you act: every turn, before any plugin command, send your plan with `bob_eval` (what was asked;
-  the data and how narrow; the plugin's method you follow, or a better one and why; what you deliver). Check it
-  against what Bob replies, drop what the answer doesn't need, and reuse what this conversation already has. A
-  follow-up that reshapes a result (a CSV, more rows) reruns your script, not the pull. The plan is for you, not
-  a question to the person: carry on and finish the work in the same turn. Saving a proposal needs no approval.
+- Plan before you act. Before the first tool call that gets or changes data for a question, send the person a
+  short plan, starting with **Plan**:
+  - Asked: the question, in one line.
+  - Data: what answers it, and how narrow: which accounts and entities, which period, which filters.
+  - Approach: the plugin's method you will use (name its reference), or a better one you propose: say what the
+    method would do, what you would do instead, and why.
+  - Deliver: what the person gets (a table, new copy, a proposal).
+  Then check each piece against the question and drop what the answer doesn't need. Plan again when the question
+  changes. A follow-up that reshapes a result (a CSV, more rows) reruns your script, not the pull.
 - A plugin's documented method (its `references/`, with their thresholds and the account's settings) is the
   default: open it and follow it in full. When the person gives a method, use theirs. Never change the method
   silently: for analysis, show the method's result beside yours; for changes, ask before using anything other

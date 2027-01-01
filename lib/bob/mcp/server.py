@@ -49,7 +49,6 @@ class BobToolServer(MCPServer):
 server = BobToolServer(
     "bob",
     instructions=(
-        "Before any plugin command in a turn, send your plan with bob_eval. "
         "bob_resolve_dates and the scheduling tools are Bob's own. The data catalogue, prepare, analyze, "
         "exploration, publish and decision tools work on the data of a plugin in this conversation that has "
         "analysis tools (always name it with plugin), for the resource in scope (name it with resource "
@@ -193,46 +192,6 @@ def bob_memory_save(kind: str, title: str, body: str, period: str = "", resource
                                  tool_plugins=BOB_TOOLS)
 
 
-PLAN: dict[str, str] = {}   # this turn's plan: each turn starts its own tool server
-PLAN_FIRST = ("Plan first: call bob_eval with what was asked, the data, the approach and what you will deliver, then "
-              "run this again. Nothing was run.")
-CHECKS = ("Does the data name only what the answer needs?",
-          "Is any of it already here (the files below, or data this conversation pulled)?",
-          "Does the approach name the plugin's method, or say why yours is better?")
-CARRY_ON = ("Carry on now and finish this turn's work; change the plan only if a check below says so. Nobody "
-            "approves a plan: only making changes live needs the person's approval.")
-SKIPPED = {"plugins", "wiki", "node_modules", "__pycache__"}
-BOBS_OWN = {"AGENTS.md", "CLAUDE.md", "SOUL.md", "bob"}   # Bob writes these each turn (kernel.runtime.workspace)
-
-
-def _here(limit: int = 30) -> list[str]:
-    """This conversation's own files (scripts, queries, outputs), newest first, with when each was written."""
-    root, found = _workspace(), []
-    for path in [*root.glob("*"), *root.glob("*/*")]:
-        parts = path.relative_to(root).parts
-        if path.is_file() and not path.is_symlink() and "/".join(parts) not in BOBS_OWN \
-                and not any(p.startswith(".") or p in SKIPPED for p in parts):
-            found.append((path.stat().st_mtime, "/".join(parts)))
-    return [f"{name} ({dt.datetime.fromtimestamp(when):%Y-%m-%d %H:%M})" for when, name in sorted(found)[::-1][:limit]]
-
-
-@server.tool(name="bob_eval", structured_output=True)
-def bob_eval(asked: str, data: str, approach: str, deliver: str) -> dict[str, object]:
-    """Your plan for this turn, before any plugin command: asked (the question in one line), data (what answers
-    it and how narrow: entities, period, filters), approach (the plugin's method you follow, or a better one and
-    why), deliver (what the person gets). The plan is for you: nobody approves it. Bob replies with what is
-    already in this conversation and three questions to check it against; then carry on and finish the work in
-    this turn. Only making changes live needs the person's approval; saving a proposal does not. Call it again
-    only when the approach or the question changes."""
-    plan = {"asked": asked, "data": data, "approach": approach, "deliver": deliver}
-    if plan == PLAN:
-        return {"planned": "already, for this turn", "plan": PLAN}
-    revised = bool(PLAN)
-    PLAN.clear()
-    PLAN.update(plan)
-    return {"planned": "revised" if revised else "yes", "next": CARRY_ON, "already_here": _here(), "check": list(CHECKS)}
-
-
 @server.tool(name="bob_plugin_run", structured_output=True)
 def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
     """Run an uploaded plugin: always use this, not ./bob run in the shell, so it gets the keys its Admin
@@ -250,15 +209,11 @@ def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
     words = shlex.split(command or "")
     if not plugin or not words:
         raise ToolError("give the plugin's name and the command to run")
-    waiting = not PLAN and words[0] != "help"
-    if waiting and os.environ.get("BOB_PLAN_REQUIRED") == "1":
-        raise ToolError(PLAN_FIRST)
     out, err, saved = io.StringIO(), io.StringIO(), []    # its own: the agent may run several at once
     code = cli.run_package_command(argparse.Namespace(package_name=plugin, package_command=words[0], list=False,
                                                       args=words[1:]), saved=saved, out=out, err=err)
     return {"exit_code": code, "output": out.getvalue()[-20000:], "error": err.getvalue()[-8000:],
-            **({"saved": "\n".join(saved)} if saved else {}),
-            **({"note": "No plan this turn: send one with bob_eval."} if waiting else {})}
+            **({"saved": "\n".join(saved)} if saved else {})}
 
 
 @server.tool(name="bob_make_live", structured_output=True)

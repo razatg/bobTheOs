@@ -141,7 +141,6 @@ def bob_mcp_server(environment):
         'BOB_SCHEDULE_USER_ID',
         'BOB_SCHEDULE_CONVERSATION_ID',
         'BOB_HOST_JOB_ID',
-        'BOB_PLAN_REQUIRED',
         'BOB_SHARED_STATE_ROOT',
         'BOB_PACKAGES_FILE',
         'BOB_TURN_SOURCES',      # each plugin's focus or only resource: where saved pages' numbers came from
@@ -179,7 +178,7 @@ def bob_mcp_config(environment):
 TOOL_ACTIVITY = {
     'bob_resolve_dates': 'waiting on a date lookup', 'bob_data_catalog': 'reading the data catalogue',
     'bob_plugin_fetch': 'downloading the plugin', 'bob_plugin_submit': 'checking and testing the plugin', 'bob_plugin_run': 'running a plugin',
-    'bob_make_live': 'making approved changes live', 'bob_eval': 'planning',
+    'bob_make_live': 'making approved changes live',
     'bob_prepare_data': 'preparing data', 'bob_analyze': 'running an analysis',
     'bob_materialize_exploration': 'setting up an exploration', 'bob_verify_exploration': 'checking an exploration',
     'bob_publish_result': 'saving a result', 'bob_record_decision': 'recording a decision',
@@ -242,9 +241,6 @@ def plugin_run_fields(tool, arguments):
     return bob_command_fields(command, match) if match else {}
 
 
-PLAN_FIELDS = ('asked', 'data', 'approach', 'deliver')
-
-
 def tool_call_fields(item):
     """Which tool was called; for a plugin run the command it performs, for an ability's tool its plugin and account."""
     tool = bounded_text(item.get('tool') or item.get('tool_name') or item.get('name'), 128)
@@ -252,8 +248,6 @@ def tool_call_fields(item):
     fields = {'server': bounded_text(item.get('server') or item.get('server_name'), 64), 'tool': tool}
     fields.update({name: bounded_text(arguments[name], 128) for name in ('plugin', 'resource') if arguments.get(name)})
     fields.update(plugin_run_fields(tool, arguments))
-    if tool == 'bob_eval':   # the turn's plan, kept whole: the admin reads it
-        fields['plan'] = {name: redact_event_text(arguments.get(name), 600) for name in PLAN_FIELDS}
     return fields
 
 

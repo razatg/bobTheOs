@@ -172,57 +172,6 @@ class SandboxTests(unittest.TestCase):
                         args.index(str(env.resolve())))           # hidden state first, then the environment shown
 
 
-class PlanFirstTests(unittest.TestCase):
-    """A turn's first plugin command waits for its plan (bob_eval), unless the Admin turned that off."""
-
-    def setUp(self):
-        from lib.bob.mcp import server
-        self.server = server
-        server.PLAN.clear()
-        self.addCleanup(server.PLAN.clear)
-        self.folder = Path(tempfile.mkdtemp())
-        (self.folder / "review.py").write_text("print(1)\n")
-        for own in ("AGENTS.md", "CLAUDE.md", "SOUL.md", "bob"):    # Bob's, rewritten each turn: not listed
-            (self.folder / own).write_text("Bob's own")
-        (self.folder / "plugins").mkdir()
-        (self.folder / "plugins" / "SKILL.md").write_text("not the conversation's own")
-        env = patch.dict(os.environ, {"BOB_EXPLORATION_DIR": str(self.folder / ".wings-it"), "BOB_PLAN_REQUIRED": "1"})
-        env.start()
-        self.addCleanup(env.stop)
-        self.ran = []
-        runs = patch.object(cli, "run_package_command", lambda args, **_: self.ran.append(args.package_command) or 0)
-        runs.start()
-        self.addCleanup(runs.stop)
-
-    def plan(self, **changes):
-        return self.server.bob_eval(**{"asked": "which bids to change", "data": "campaign_daily, 21 days",
-                                      "approach": "references/bid-budget-algorithm.md", "deliver": "a table", **changes})
-
-    def test_a_command_before_the_plan_is_refused_and_runs_nothing(self):
-        from mcp.server.mcpserver.exceptions import ToolError
-        with self.assertRaisesRegex(ToolError, "Plan first: call bob_eval"):
-            self.server.bob_plugin_run("google-ads-dist", "fetch --all")
-        self.assertEqual(self.ran, [])
-        self.assertEqual(self.server.bob_plugin_run("google-ads-dist", "help")["exit_code"], 0)   # help always runs
-
-    def test_after_the_plan_commands_run_and_the_reply_lists_what_is_here(self):
-        reply = self.plan()
-        self.assertEqual(reply["planned"], "yes")
-        self.assertEqual([name.split(" (")[0] for name in reply["already_here"]], ["review.py"])
-        self.assertEqual(len(reply["check"]), 3)
-        self.assertIn("nobody approves a plan", reply["next"].lower())
-        self.assertNotIn("note", self.server.bob_plugin_run("google-ads-dist", "fetch --all"))
-        self.assertEqual(self.ran, ["fetch"])
-        self.assertEqual(self.plan()["planned"], "already, for this turn")
-        self.assertEqual(self.plan(data="campaign_daily, 7 days")["planned"], "revised")
-
-    def test_with_the_rule_off_commands_run_and_ask_for_a_plan(self):
-        os.environ["BOB_PLAN_REQUIRED"] = "0"
-        answer = self.server.bob_plugin_run("google-ads-dist", "fetch --all")
-        self.assertEqual(self.ran, ["fetch"])
-        self.assertIn("bob_eval", answer["note"])
-
-
 class ParallelRunTests(unittest.TestCase):
     def test_two_runs_at_once_each_get_their_own_output(self):
         """The agent ran two fetches at once; the first ended while the second ran, and the second's error was lost
