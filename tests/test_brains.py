@@ -175,6 +175,17 @@ class BrainGatewayTests(unittest.TestCase):
                 return
             time.sleep(0.01)
 
+    def test_plan_first_is_a_client_setting_each_turn_gets(self):
+        base = f"/api/admin/clients/{self.client_id}/brain"
+        self.assertTrue(self.client.get(base, headers=self.h).json()["plan_required"])   # on until turned off
+        thread = self.client.post("/api/conversations", headers=self.h).json()["id"]
+        self.send(thread, "hello")
+        self.assertEqual(self.runner.calls[-1]["environment"]["BOB_PLAN_REQUIRED"], "1")
+        off = self.client.put(base, headers=self.h, json={"brain": "codex", "model": "", "plan_required": False}).json()
+        self.assertFalse(off["plan_required"])
+        self.send(thread, "again")
+        self.assertEqual(self.runner.calls[-1]["environment"]["BOB_PLAN_REQUIRED"], "0")
+
     def test_admin_switches_a_client_to_claude_and_threads_follow(self):
         base = f"/api/admin/clients/{self.client_id}/brain"
         refused = self.client.put(base, headers=self.h, json={"brain": "claude"})

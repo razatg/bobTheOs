@@ -11,6 +11,7 @@ BOB_TOOLS = {
     'bob_memory_save': None,
     'bob_plugin_fetch': 'plugin-builder',
     'bob_plugin_submit': 'plugin-builder',
+    'bob_eval': None,           # the turn's plan, before any plugin command
     'bob_plugin_run': None,     # any uploaded plugin in the conversation (kernel.runtime.cli)
     'bob_make_live': None,      # any plugin's approved proposal (kernel.runtime.make_live)
     'bob_data_catalog': 'ability:analysis',   # any plugin with analysis (kernel.runtime.analysis)
