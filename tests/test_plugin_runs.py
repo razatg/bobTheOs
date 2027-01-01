@@ -172,5 +172,43 @@ class SandboxTests(unittest.TestCase):
                         args.index(str(env.resolve())))           # hidden state first, then the environment shown
 
 
+class ParallelRunTests(unittest.TestCase):
+    def test_two_runs_at_once_each_get_their_own_output(self):
+        """The agent ran two fetches at once; the first ended while the second ran, and the second's error was lost
+        (the output was switched for the whole process, then switched back)."""
+        import sys
+        import threading
+
+        from lib.bob.mcp import server
+
+        first_started, second_started, first_done = threading.Event(), threading.Event(), threading.Event()
+
+        def run_package_command(args, saved=None, out=None, err=None):
+            # like the real one: prints when the run ends, to the streams given, else the process's at that moment
+            if args.package_command == "slow":
+                first_started.set()
+                second_started.wait(5)      # still running when the second starts
+                print("slow rows", file=out or sys.stdout)
+                return 0
+            second_started.set()
+            first_done.wait(5)              # prints only after the slow run has ended, as in the chat
+            print("error: give your query another name", file=err or sys.stderr)
+            return 1
+
+        answers = {}
+        with patch.object(cli, "run_package_command", run_package_command):
+            slow = threading.Thread(target=lambda: answers.update(slow=server.bob_plugin_run("p", "slow")))
+            slow.start()
+            first_started.wait(5)
+            failing = threading.Thread(target=lambda: answers.update(failing=server.bob_plugin_run("p", "fetch")))
+            failing.start()
+            slow.join(5)
+            first_done.set()
+            failing.join(5)
+        self.assertEqual(answers["slow"]["output"], "slow rows\n")
+        self.assertEqual((answers["failing"]["exit_code"], answers["failing"]["error"]),
+                         (1, "error: give your query another name\n"))
+
+
 if __name__ == "__main__":
     unittest.main()

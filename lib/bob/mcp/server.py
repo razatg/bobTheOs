@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import functools
 import re
@@ -163,8 +162,7 @@ def bob_record_decision(decision: dict[str, object], result_handles: list[str], 
     """Record a recommendation and what you expect of it, with copies of the results it rests on (result_handles, may be
     empty when `evidence` names files), so it can be reviewed later. decision: situation, recommendation, prediction
     {metric, direction, baseline, days, entity}, and proposal: the saved proposal it is about, if any."""
-    with contextlib.chdir(_workspace()):
-        return plugin_analysis.record_decision(dict(decision), list(result_handles), plugin=plugin, resource=resource)
+    return plugin_analysis.record_decision(dict(decision), list(result_handles), plugin=plugin, resource=resource)
 
 
 @server.tool(name="bob_search", structured_output=True)
@@ -202,23 +200,17 @@ def bob_plugin_run(plugin: str, command: str) -> dict[str, object]:
     handed to it. Returns its output and exit code, and under `saved` each table it
     saved, with its rows and columns in order; a result it saves goes to the wiki."""
     import argparse
-    import contextlib
     import io
-    import os
     import shlex
-    from pathlib import Path
 
     from kernel.runtime import cli
 
     words = shlex.split(command or "")
     if not plugin or not words:
         raise ToolError("give the plugin's name and the command to run")
-    exploration = os.environ.get("BOB_EXPLORATION_DIR", "")
-    workspace = Path(exploration).parent if exploration else Path.cwd()
-    out, err, saved = io.StringIO(), io.StringIO(), []
-    with contextlib.chdir(workspace), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = cli.run_package_command(argparse.Namespace(package_name=plugin, package_command=words[0],
-                                                          list=False, args=words[1:]), saved=saved)
+    out, err, saved = io.StringIO(), io.StringIO(), []    # its own: the agent may run several at once
+    code = cli.run_package_command(argparse.Namespace(package_name=plugin, package_command=words[0], list=False,
+                                                      args=words[1:]), saved=saved, out=out, err=err)
     return {"exit_code": code, "output": out.getvalue()[-20000:], "error": err.getvalue()[-8000:],
             **({"saved": "\n".join(saved)} if saved else {})}
 
@@ -233,15 +225,11 @@ def bob_make_live(plugin: str, command: str, plan: str, approval_hash: str, reso
     each change's receipt in the plan and on its decision. Returns how many changes ended in each status, and the
     receipts (only those not live, when there are many). Report them as they are: live, held or failed."""
     import os
-    from pathlib import Path
 
     from kernel.runtime.make_live import MakeLiveError, Request, make_live
 
-    exploration = os.environ.get("BOB_EXPLORATION_DIR", "")
-    workspace = Path(exploration).parent if exploration else Path.cwd()
     try:
-        with contextlib.chdir(workspace):
-            return make_live(Request(plugin, command, plan, approval_hash, resource), dict(os.environ))
+        return make_live(Request(plugin, command, plan, approval_hash, resource), dict(os.environ))
     except MakeLiveError as exc:
         raise ToolError(f"nothing was sent: {exc}") from None
 
@@ -335,6 +323,10 @@ def bob_schedule_delete(task_id: str = "", confirm: bool = False) -> dict[str, o
 
 
 def main() -> None:
+    # One tool server per conversation: it works in the conversation's folder, set once. Changing folder per call
+    # is shared by the whole process, so two calls at once (the agent runs plugins in parallel) undid each other's.
+    if os.environ.get("BOB_EXPLORATION_DIR"):
+        os.chdir(_workspace())
     server.run(transport="stdio")
 
 

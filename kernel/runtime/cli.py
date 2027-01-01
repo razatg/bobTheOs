@@ -17,7 +17,9 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 from kernel.catalog.manifest import ManifestError, load_manifest_text
 from kernel.runtime import handover, saved_tables
@@ -129,58 +131,84 @@ def write_packages_file(path: Path, packages: dict[str, dict[str, object]]) -> P
     return path
 
 
-def run_package_command(args: argparse.Namespace, saved: list[str] | None = None) -> int:
-    """Runs it and prints what it printed. What it saved is described in `saved`, or on stderr without one: never
-    in its output, which may be JSON."""
+def run_package_command(args: argparse.Namespace, saved: list[str] | None = None, out: TextIO | None = None,
+                        err: TextIO | None = None) -> int:
+    """Runs it and prints what it printed, to `out` and `err` (the terminal when not given: a caller running several
+    at once gives each its own). What it saved is described in `saved`, or on `err` without one: never in its
+    output, which may be JSON."""
+    out, err = out or sys.stdout, err or sys.stderr
     packages = packages_in_conversation()
     if packages is None:
-        print("./bob run works only in a conversation with uploaded packages.", file=sys.stderr)
+        print("./bob run works only in a conversation with uploaded packages.", file=err)
         return 2
     if args.list or not args.package_command:
-        return _list(packages, args.package_name)
+        return _list(packages, args.package_name, out, err)
     try:
         if args.package_command == "help":
-            print(_help(args.package_name, packages, list(args.args or [])))
+            print(_help(args.package_name, packages, list(args.args or [])), file=out)
             return 0
-        package, resource_name, extra, target = _resolve(args, packages)
-        manifest = load_manifest_text(manifest_path(package).read_text())
-        from kernel.runtime.make_live import makes_changes
-        if makes_changes(manifest.commands, args.package_command, list(args.args or [])):
-            raise RunError(f"{args.package_command} makes changes live: it runs only through the bob_make_live tool, "
-                           "after the user approved the exact proposal, and only for someone with READ & WRITE "
-                           "access to the resource")
-        if manifest.secrets and not package.get("personal") and not os.environ.get(handover.ENV_CONNECTIONS):
-            raise RunError(f"{manifest.name} needs the keys its Admin entered, which only Bob's tools can hand over: "
-                           f"run it with the bob_plugin_run tool (plugin {manifest.name}), not ./bob run in the shell")
-        resource = ResourcePaths(Path(package["resources"][resource_name]))
-        info = (package.get("resource_info") or {}).get(resource_name)
-        handed = handover.prepare(manifest, resource, extra, personal=bool(package.get("personal")),
-                                  resource_info=dict(info, name=resource_name) if info is not None else None,
-                                  calls_out=manifest.calls_out(args.package_command, list(args.args or [])))
+        run = _prepared(args, packages)
     except (OSError, ManifestError, RunError, handover.HandoverError) as exc:
-        print(str(exc), file=sys.stderr)
+        print(str(exc), file=err)
         return 2
     try:
-        result = run_command(manifest, package_dir(package), resource, args.package_command, handed.args,
-                             python=package.get("python") or sys.executable, sandbox=default_sandbox(),
-                             extras=handed.extras)
-        handover.note_sign_in_needed(manifest, handed, result.stderr, dict(os.environ))
-        sys.stdout.write(result.stdout)
-        sys.stderr.write(result.stderr)
-        tables = saved_tables.describe(result.wrote, manifest.name, resource_name if manifest.resources else "",
-                                       [args.package_command, *(args.args or [])])
-        if tables and saved is None:
-            print(tables, file=sys.stderr)
-        elif tables:
-            saved.append(tables)
-        if result.exit_code == 0:
-            _save_result(manifest, args.package_command, resource_name, handed, target,
-                         counts=manifest.resources and not package.get("personal"))
+        return _ran(run, args, saved, out, err)
     except (RunError, handover.HandoverError) as exc:
-        print(str(exc), file=sys.stderr)
+        print(str(exc), file=err)
         return 2
     finally:
-        handed.close()
+        run.handed.close()
+
+
+@dataclass
+class _Run:
+    package: dict
+    manifest: object
+    resource: ResourcePaths
+    resource_name: str
+    target: str | None
+    handed: handover.Handover
+
+
+def _prepared(args: argparse.Namespace, packages: dict[str, dict]) -> _Run:
+    """The plugin, its account and the files handed to it, once the command may run here."""
+    from kernel.runtime.make_live import makes_changes
+
+    package, resource_name, extra, target = _resolve(args, packages)
+    manifest = load_manifest_text(manifest_path(package).read_text())
+    if makes_changes(manifest.commands, args.package_command, list(args.args or [])):
+        raise RunError(f"{args.package_command} makes changes live: it runs only through the bob_make_live tool, "
+                       "after the user approved the exact proposal, and only for someone with READ & WRITE "
+                       "access to the resource")
+    if manifest.secrets and not package.get("personal") and not os.environ.get(handover.ENV_CONNECTIONS):
+        raise RunError(f"{manifest.name} needs the keys its Admin entered, which only Bob's tools can hand over: "
+                       f"run it with the bob_plugin_run tool (plugin {manifest.name}), not ./bob run in the shell")
+    resource = ResourcePaths(Path(package["resources"][resource_name]))
+    info = (package.get("resource_info") or {}).get(resource_name)
+    handed = handover.prepare(manifest, resource, extra, personal=bool(package.get("personal")),
+                              resource_info=dict(info, name=resource_name) if info is not None else None,
+                              calls_out=manifest.calls_out(args.package_command, list(args.args or [])))
+    return _Run(package, manifest, resource, resource_name, target, handed)
+
+
+def _ran(run: _Run, args: argparse.Namespace, saved: list[str] | None, out: TextIO, err: TextIO) -> int:
+    """Run it, print what it printed and what it saved, and keep its result."""
+    manifest, package = run.manifest, run.package
+    result = run_command(manifest, package_dir(package), run.resource, args.package_command, run.handed.args,
+                         python=package.get("python") or sys.executable, sandbox=default_sandbox(),
+                         extras=run.handed.extras)
+    handover.note_sign_in_needed(manifest, run.handed, result.stderr, dict(os.environ))
+    out.write(result.stdout)
+    err.write(result.stderr)
+    tables = saved_tables.describe(result.wrote, manifest.name, run.resource_name if manifest.resources else "",
+                                   [args.package_command, *(args.args or [])])
+    if tables and saved is None:
+        print(tables, file=err)
+    elif tables:
+        saved.append(tables)
+    if result.exit_code == 0:
+        _save_result(manifest, args.package_command, run.resource_name, run.handed, run.target,
+                     counts=manifest.resources and not package.get("personal"), out=out)
     return result.exit_code
 
 
@@ -272,7 +300,7 @@ def plugin_environment(plugin: str, wanted: str | None = None, environment=None)
 
 
 def _save_result(manifest, command: str, resource_name: str, handed: handover.Handover, target: str | None,
-                 counts: bool = True) -> None:
+                 counts: bool = True, out: TextIO | None = None) -> None:
     """The kernel saves what the command left in result.json; the plugin never writes Bob's memory."""
     from kernel.memory.provenance import run_provenance
     from kernel.memory.store import save_result
@@ -287,17 +315,19 @@ def _save_result(manifest, command: str, resource_name: str, handed: handover.Ha
         saved = save_result(found, handed.extras.result_dir, provenance, names, dict(os.environ))
     except (MemoryError, OSError) as exc:
         raise handover.HandoverError(f"the result could not be saved to the wiki: {exc}") from exc
-    print(f"\nSaved to the wiki: {saved['link']}")
+    out = out or sys.stdout
+    print(f"\nSaved to the wiki: {saved['link']}", file=out)
     if saved.get("proposal"):
         print(f"It is a proposal: nothing is live. Show the user these changes; once they approve exactly these, call "
               f"bob_make_live with plan {saved['proposal']} and approval_hash {saved['approval_hash']} (keep the hash "
-              "to yourself).")
+              "to yourself).", file=out)
         return
     if saved.get("folder"):
-        print(f"Its files, for you to look at: {saved['folder']}")
-        print("Links to share them (a page link is not a file link; a CSV opens in Excel or any spreadsheet app):")
+        print(f"Its files, for you to look at: {saved['folder']}", file=out)
+        print("Links to share them (a page link is not a file link; a CSV opens in Excel or any spreadsheet app):",
+              file=out)
         for name, link in saved["files"].items():
-            print(f"  {name}: {link}")
+            print(f"  {name}: {link}", file=out)
 
 
 def packages_in_conversation(environment: dict[str, str] | None = None) -> dict[str, dict] | None:
@@ -310,18 +340,18 @@ def packages_in_conversation(environment: dict[str, str] | None = None) -> dict[
         return None
 
 
-def _list(packages: dict[str, dict], only: str | None) -> int:
+def _list(packages: dict[str, dict], only: str | None, out: TextIO, err: TextIO) -> int:
     for name, package in packages.items():
         if only and name != only:
             continue
         try:
             manifest = load_manifest_text(manifest_path(package).read_text())
         except (OSError, ManifestError) as exc:
-            print(f"{name}: manifest unavailable ({exc})", file=sys.stderr)
+            print(f"{name}: manifest unavailable ({exc})", file=err)
             continue
-        print(f"{name} — resources: {', '.join(package['resources'])}")
+        print(f"{name} — resources: {', '.join(package['resources'])}", file=out)
         for command, template in manifest.commands.items():
-            print(f"  {name} {command}: {template}")
+            print(f"  {name} {command}: {template}", file=out)
     return 0
 
 
