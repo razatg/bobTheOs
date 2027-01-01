@@ -1,6 +1,6 @@
 """What a conversation can use: every resource the user may open in the client, grouped by package.
 
-The resource picked in the chat is only the focus. Every plugin, built in or uploaded, runs the same way (its
+Every resource the user may open is in scope; none is picked. Every plugin, built in or uploaded, runs the same way (its
 commands through `./bob` or the bob_plugin_run tool) and they share one workspace and one client wiki view.
 """
 
@@ -30,36 +30,18 @@ class Scope:
     packages: list[ScopePackage]
     uploaded: dict[str, dict[str, object]]   # for BOB_PACKAGES_FILE
     folders: dict[str, str]                  # wiki folder -> resource name
-    focus: res.Resource | None               # the resource picked in the chat, when the user may still open it
-    permission: str                          # on the focus
 
     def sources(self) -> dict[str, str]:
-        """{plugin: resource id} a turn's work draws on by default: each plugin's focus or only resource
+        """{plugin: resource id} a turn's work draws on by default: each plugin's only resource
         (kernel.memory.provenance)."""
         found = {}
         for name, entry in self.uploaded.items():
             info = entry.get("resource_info") or {}
             resources = list(entry.get("resources") or {})
-            pick = entry.get("focus") or (resources[0] if len(resources) == 1 else "")
+            pick = resources[0] if len(resources) == 1 else ""
             if pick and (info.get(pick) or {}).get("id"):
                 found[name] = str(info[pick]["id"])
         return found
-
-
-def picker_entries(store, user, client_instance_id: str) -> list[dict[str, object]]:
-    """Every resource the user may open, for the chat picker (Google Ads accounts, IRF, ...)."""
-    return [{"id": r.id, "account_name": r.name, "customer_id": r.external_id or r.package_name.upper(),
-             "kind": r.package_name, "is_active": 1}
-            for r in res.permitted_resources(store, user["id"], user["role"], client_instance_id)]
-
-
-def resource_label(store, client_instance_id: str, resource_id: str | None) -> str | None:
-    if not resource_id:
-        return None
-    try:
-        return res.get_resource(store, client_instance_id, resource_id).name
-    except res.AccessError:
-        return None
 
 
 def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
@@ -69,8 +51,7 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
     for resource in res.permitted_resources(store, user["id"], user["role"], row["client_instance_id"]) if user else []:
         by_package.setdefault(resource.package_name, []).append(resource)
     builtin = {b.manifest().name: b for b in builtin_packages(app_root / "packages")}
-    focus = row.get("resource_id")
-    packages, uploaded, permissions = _packages(store, user, by_package, builtin, focus, state_root)
+    packages, uploaded = _packages(store, user, by_package, builtin, state_root)
     _add_resourceless(store, row["client_instance_id"], user, builtin, state_root, packages, uploaded)
     if user:
         _add_personal(store, user["id"], row["client_instance_id"], state_root, packages, uploaded)
@@ -78,22 +59,20 @@ def conversation_scope(store, row, state_root: Path, app_root: Path) -> Scope:
     packages = [replace(package, label=labels.get(package.name, "")) for package in packages]
     in_scope = [r for package in packages if package.needs_resources for r in by_package.get(package.name, [])]
     folders = {wiki_folder(r.external_id, r.id): r.name for r in in_scope}
-    focused = next((r for r in in_scope if r.id == focus), None)
-    return Scope(packages, uploaded, folders, focused, permissions.get(focus) or "read")
+    return Scope(packages, uploaded, folders)
 
 
-def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: dict, focus: str | None,
-              state_root: Path) -> tuple[list[ScopePackage], dict[str, dict[str, object]], dict[str, str]]:
+def _packages(store, user, by_package: dict[str, list[res.Resource]], builtin: dict,
+              state_root: Path) -> tuple[list[ScopePackage], dict[str, dict[str, object]]]:
     registry = PackageRegistry(store, state_root / "packages", sandbox=default_sandbox())
-    packages, uploaded, permissions = [], {}, {}
+    packages, uploaded = [], {}
     for name in sorted(by_package):
         items = by_package[name]
-        scoped = tuple(_scoped(store, user, r, focus, permissions) for r in items)
+        scoped = tuple(_scoped(store, user, r) for r in items)
         entry = _entry(store, registry, builtin, name, items, scoped, state_root, packages)
         if entry is not None:
-            # The chat's focus is the resource a command is for when it names none (kernel.runtime.cli).
-            uploaded[name] = dict(entry, **{"focus": r.name for r in items if r.id == focus})
-    return packages, uploaded, permissions
+            uploaded[name] = entry
+    return packages, uploaded
 
 
 def _entry(store, registry: PackageRegistry, builtin: dict, name: str, items: list[res.Resource],
@@ -296,11 +275,9 @@ def scope_environment(scope: Scope, state_dir: Path) -> dict[str, str]:
     return environment
 
 
-def _scoped(store, user, resource: res.Resource, focus: str | None, permissions: dict[str, str]) -> ScopeResource:
+def _scoped(store, user, resource: res.Resource) -> ScopeResource:
     permission = res.resource_permission(store, user["id"], user["role"], resource)
-    permissions[resource.id] = permission
-    return ScopeResource(resource.name, wiki_folder(resource.external_id, resource.id), permission, resource.id == focus,
-                         dict(resource.goals))
+    return ScopeResource(resource.name, wiki_folder(resource.external_id, resource.id), permission, dict(resource.goals))
 
 
 def post_kinds(scope: Scope) -> dict[str, str]:

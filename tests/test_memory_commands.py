@@ -11,11 +11,10 @@ from kernel.runtime.cli import ENV_PACKAGES
 from kernel.runtime.run import RunError
 
 
-def package(*names, folder_prefix="", focus=None, goals=None):
+def package(*names, folder_prefix="", goals=None):
     return {"resources": {name: f"/tmp/{name}" for name in names},
             "resource_info": {name: {"external_id": "", "wiki_folder": f"{folder_prefix}{name.lower()}",
-                                     "settings": {"window": "7d"}, "goals": goals or {}} for name in names},
-            **({"focus": focus} if focus else {})}
+                                     "settings": {"window": "7d"}, "goals": goals or {}} for name in names}}
 
 
 class MemoryCommandTests(unittest.TestCase):
@@ -31,15 +30,16 @@ class MemoryCommandTests(unittest.TestCase):
         self.file.write_text(json.dumps(packages))
         return {ENV_PACKAGES: str(self.file), "BOB_STATE_ROOT": str(self.root)}
 
-    def test_the_resource_is_the_named_one_else_the_focus_else_the_only_one(self):
-        both = {"funnel": package("India", "Brazil", focus="Brazil", goals={"objective": "grow"}),
+    def test_the_resource_is_the_named_one_else_the_only_one(self):
+        both = {"funnel": package("India", "Brazil", goals={"objective": "grow"}),
                 "meta-ads": package("Demand", folder_prefix="act-")}
-        found = conversation_resource(environment=self.env(both))
+        found = conversation_resource("Brazil", self.env(both))
         self.assertEqual((found["plugin"], found["name"], found["folder"], found["goals"]),
                          ("funnel", "Brazil", "brazil", {"objective": "grow"}))
         self.assertEqual(conversation_resource("Demand", self.env(both))["folder"], "act-demand")
+        self.assertEqual(conversation_resource(environment=self.env({"meta-ads": both["meta-ads"]}))["name"], "Demand")
         with self.assertRaises(RunError):
-            conversation_resource(environment=self.env({**both, "funnel": package("India", "Brazil")}))
+            conversation_resource(environment=self.env(both))
         with self.assertRaises(RunError):
             conversation_resource("Nowhere", self.env(both))
 

@@ -38,21 +38,29 @@ _WIKI_TARGET = rf'(?:wiki/{_WIKI_FOLDER}/[^\s)>|\]]+|/(?:app|data|home|tmp)/[^\s
 _CHAT_MEDIA_MARKER = re.compile(r'\[\[chat-media:([^|\]\r\n]+)\|[^\]\r\n]{1,240}\]\]')
 _SAFE_CHAT_MEDIA_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,179}')
 
-def _safe_artifact_marker(target, label='', customer_id=None, wiki=None):
+def _plan_review(customer, relative, wiki):
+    """A saved plan (.yaml) is shown as its readable review table, when it has one."""
+    parts = Path(relative).parts
+    if Path(relative).suffix.lower() not in {'.yaml', '.yml'} or any(part in {'.', '..'} for part in parts):
+        return None
+    review = Path(relative).with_suffix('.review.csv')
+    folder = ((wiki or STATE_ROOT / 'wiki') / customer).resolve()
+    candidate = folder / review
+    if candidate.resolve().is_relative_to(folder) and candidate.is_file() and not candidate.is_symlink():
+        return review.as_posix()
+    return None
+
+def _safe_artifact_marker(target, label='', folders=None, wiki=None):
     match = re.search(rf'(?:^|/)wiki/({_WIKI_FOLDER})/(.+)$', str(target).strip('<>'))
     if not match:
         return '[artifact unavailable]'
     customer, relative = match.groups()
     relative = relative.rstrip('.,;:')
     parts = Path(relative).parts
-    if Path(relative).suffix.lower() in {'.yaml', '.yml'} and not any(part in {'.', '..'} for part in parts):
-        review = Path(relative).with_suffix('.review.csv')
-        folder = ((wiki or STATE_ROOT / 'wiki') / customer).resolve()
-        candidate = folder / review
-        if candidate.resolve().is_relative_to(folder) and candidate.is_file() and not candidate.is_symlink():
-            relative = review.as_posix()
-            label = 'Review proposal and results'
-    if (customer_id and customer.isdigit() and customer != str(customer_id).replace('-', '')
+    review = _plan_review(customer, relative, wiki)
+    if review:
+        relative, label = review, 'Review proposal and results'
+    if (folders is not None and customer.isdigit() and customer not in folders
             or not parts or any(part in {'', '.', '..'} for part in parts)
             or re.search(r'[\[\]|]', relative)
             or Path(relative).suffix.lower() not in CUSTOMER_ARTIFACT_SUFFIXES):
@@ -71,7 +79,7 @@ def _unfence_tables(value):
         return body if rows and all(_TABLE_LINE.match(line) for line in rows) else match.group(0)
     return _FENCED_BLOCK.sub(keep, value)
 
-def sanitize_user_response(text, *, technical=False, customer_id=None, wiki=None):
+def sanitize_user_response(text, *, technical=False, folders=None, wiki=None):
     """Keep accidental runtime detail out of ordinary Bob answers."""
     value = str(text or '').strip()
     if not value:
@@ -82,24 +90,24 @@ def sanitize_user_response(text, *, technical=False, customer_id=None, wiki=None
     # ARTIFACT envelope. This keeps the frontend input deterministic.
     value = re.sub(
         rf'\[([^\]\n]+)\]\(\s*\[\[artifact:({_WIKI_TARGET})\|[^\]]+\]\]\s*\)',
-        lambda match: _safe_artifact_marker(match.group(2), match.group(1), customer_id, wiki),
+        lambda match: _safe_artifact_marker(match.group(2), match.group(1), folders, wiki),
         value,
         flags=re.I,
     )
     value = re.sub(
         rf'\[\[ARTIFACT:\s*({_WIKI_TARGET})(?:\|([^\]]+))?\s*\]\]',
-        lambda match: _safe_artifact_marker(match.group(1), match.group(2) or '', customer_id, wiki),
+        lambda match: _safe_artifact_marker(match.group(1), match.group(2) or '', folders, wiki),
         value,
         flags=re.I,
     )
     value = re.sub(
         rf'\[([^\]\n]+)\]\((?:<)?({_WIKI_TARGET})(?:>)?\)',
-        lambda match: _safe_artifact_marker(match.group(2), match.group(1), customer_id, wiki),
+        lambda match: _safe_artifact_marker(match.group(2), match.group(1), folders, wiki),
         value,
     )
     value = re.sub(
         rf'(?<![\w/:])({_WIKI_TARGET})',
-        lambda match: _safe_artifact_marker(match.group(1), customer_id=customer_id, wiki=wiki),
+        lambda match: _safe_artifact_marker(match.group(1), folders=folders, wiki=wiki),
         value,
     )
     value = re.sub(rf'(?<![\w/])wiki/{_WIKI_FOLDER}/[^\s)>]+\.(?:ya?ml|json|txt)\b', '[internal artifact]', value, flags=re.I)
@@ -223,8 +231,7 @@ def previous_thread_usage(store, conversation_id, job_id):
             return payload['usage']
     return None
 
-def conversation_handoff(store, conversation_id, current_message_id, focus, permission):
-    """`focus`: the resource picked in the chat (kernel.identity.resources.Resource), or None."""
+def conversation_handoff(store, conversation_id, current_message_id):
     """Build bounded historical context only when a fresh thread follows real dialogue."""
     rows = list(reversed(store.all('''SELECT role,content FROM messages
       WHERE conversation_id=? AND id<>? AND status='completed' AND role IN ('user','assistant')
@@ -241,12 +248,7 @@ def conversation_handoff(store, conversation_id, current_message_id, focus, perm
         pairs.append((pending, '[no answer: the turn was stopped or failed before Bob replied]'))
     if not pairs:
         return ''
-    folder = wiki_folder(focus.external_id, focus.id) if focus else ''
-    lines = [
-        'CONTINUITY FROM THE PREVIOUS CODEX THREAD (historical context only; not current approval):',
-        f'Focus of this chat: {focus.name if focus else "none"}; permission: {permission}.',
-        f'Relevant wiki index: wiki/{folder}/Index.md' if focus else 'Relevant wiki index: none.',
-    ]
+    lines = ['CONTINUITY FROM THE PREVIOUS CODEX THREAD (historical context only; not current approval):']
     for user_text, assistant_text in pairs[-3:]:
         lines.append('User: ' + redact_event_text(user_text, 2048))
         lines.append('Assistant: ' + redact_event_text(assistant_text, 2048))
@@ -261,7 +263,6 @@ class MessageIn(BaseModel):
     content: str
     attachment_ids: list[str] | None = None
 class ArtifactContentIn(BaseModel): content: str
-class AccountSelectIn(BaseModel): account_id: str  # a resource id
 class BaseUrlIn(BaseModel): base_url: str
 class PasswordIn(BaseModel): current_password: str; new_password: str
 class ClientIn(BaseModel):
@@ -406,20 +407,6 @@ def is_obviously_bob_scope(store, row, prompt):
     if len(normalized.split()) <= 6 and recent:
         return True, 'followup'
     return True, 'pass'
-def prompt_for_selected_account(store, row, prompt):
-    """Prevent account names typed in chat from overriding the UI selection."""
-    selected = store.one('SELECT name AS account_name FROM resources WHERE id=? AND client_instance_id=?', (row.get('resource_id'), row['client_instance_id'])) if row.get('resource_id') else None
-    if not selected:
-        return prompt
-    names = store.all('SELECT name AS account_name FROM resources WHERE client_instance_id=? AND is_active=1 ORDER BY LENGTH(name) DESC', (row['client_instance_id'],))
-    result = prompt
-    for account in names:
-        name = str(account['account_name'] or '').strip()
-        if not name:
-            continue
-        replacement = 'the selected account' if name.casefold() == str(selected['account_name']).casefold() else 'another account'
-        result = re.sub(re.escape(name), replacement, result, flags=re.IGNORECASE)
-    return result
 def client_for_user(store, user, client_id=None):
     if user['role']=='admin' and client_id:
         if not store.one('SELECT id FROM client_instances WHERE id=?',(client_id,)): raise HTTPException(404,'client not found')
@@ -1105,35 +1092,25 @@ async def conversation(request, cid):
     return user,row
 @app.get('/api/conversations')
 async def conversations(request: Request):
-    """The user's threads, newest first, with the name of each thread's focus. Their own AI's connections (kind
-    'door') are no chats: an Admin sees them in Sessions."""
+    """The user's threads, newest first. Their own AI's connections (kind 'door') are no chats: an Admin sees them
+    in Sessions."""
     user=await current_user(request); s=request.app.state.store; m=membership(s,user)
     if not m: return []
-    rows=s.all('''SELECT c.*, r.name AS focus_name FROM conversations c
-      LEFT JOIN resources r ON r.id=c.resource_id WHERE c.user_id=? AND c.client_instance_id=? AND c.kind<>'door'
+    rows=s.all('''SELECT c.* FROM conversations c WHERE c.user_id=? AND c.client_instance_id=? AND c.kind<>'door'
       ORDER BY c.last_activity_at DESC LIMIT 200''',(user['id'],m['client_instance_id']))
     return [dict(x) for x in rows]
 
-def create_resource_conversation(store, user, client_instance_id, resource_id, *, kind='chat', title='New conversation', task_id=None):
-    """Start a thread. Its resource is only the focus; every resource the user may open is in scope."""
+def create_conversation_row(store, user, client_instance_id, *, kind='chat', title='New conversation', task_id=None):
+    """Start a thread. Every resource the user may open is in scope; none is picked."""
     cid=new_id(); t=now()
     store.run('''INSERT INTO conversations
-      (id,user_id,client_instance_id,resource_id,agent_backend,agent_session_id,workspace_id,title,created_at,last_activity_at,kind,task_id)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',(cid,user['id'],client_instance_id,resource_id,brains.client_brain(store,client_instance_id),None,cid,title,t,t,kind,task_id))
-    return {'id':cid,'resource_id':resource_id,'created':True}
+      (id,user_id,client_instance_id,agent_backend,agent_session_id,workspace_id,title,created_at,last_activity_at,kind,task_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)''',(cid,user['id'],client_instance_id,brains.client_brain(store,client_instance_id),None,cid,title,t,t,kind,task_id))
+    return {'id':cid,'created':True}
 
 def latest_chat_thread(store, user, client_instance_id):
     return store.one('''SELECT * FROM conversations WHERE user_id=? AND client_instance_id=? AND kind='chat'
       ORDER BY last_activity_at DESC LIMIT 1''',(user['id'],client_instance_id))
-
-def thread_focus(store, user, client_instance_id, requested=None):
-    """The focus for a new thread: the one asked for, else the latest thread's, else the first resource."""
-    permitted=permitted_resource_ids(store, user, client_instance_id)
-    latest=latest_chat_thread(store, user, client_instance_id)
-    for candidate in (requested, latest['resource_id'] if latest else None):
-        if candidate in permitted:
-            return candidate
-    return permitted[0] if permitted else None
 
 def open_thread(store, user, client_instance_id):
     """Opening Bob: continue the latest chat thread, or start a new one after THREAD_IDLE_HOURS away."""
@@ -1141,21 +1118,18 @@ def open_thread(store, user, client_instance_id):
     if latest:
         idle=datetime.now(timezone.utc)-datetime.fromisoformat(latest['last_activity_at'])
         if idle<timedelta(hours=ledger.THREAD_IDLE_HOURS):
-            return {'id':latest['id'],'resource_id':latest['resource_id'],'created':False}
-    return create_resource_conversation(store, user, client_instance_id, thread_focus(store, user, client_instance_id))
+            return {'id':latest['id'],'created':False}
+    return create_conversation_row(store, user, client_instance_id)
 
 def permitted_resource_ids(store, user, client_instance_id):
     return [r.id for r in package_chat.res.permitted_resources(store, user['id'], user['role'], client_instance_id)]
 
 @app.post('/api/conversations')
 async def create_conversation(request: Request):
-    """NEW CHAT: always a new thread, focused where the user was (or on the resource asked for)."""
+    """NEW CHAT: always a new thread."""
     user=await csrf(request); s=request.app.state.store; m=membership(s,user)
     if not m: raise HTTPException(403,'no client access')
-    try: body=await request.json()
-    except ValueError: body={}
-    requested=body.get('resource_id') if isinstance(body,dict) else None
-    return create_resource_conversation(s, user, m['client_instance_id'], thread_focus(s, user, m['client_instance_id'], requested))
+    return create_conversation_row(s, user, m['client_instance_id'])
 
 @app.post('/api/threads/open')
 async def open_thread_endpoint(request: Request):
@@ -1213,6 +1187,28 @@ def job_commands(store, job_id):
                 found.add(item['command_name'])   # ./bob run <plugin> <command>, or bob_plugin_run
         elif item.get('type') in {'mcp_tool_call','mcp_call'} and item.get('tool'):
             found.add(item['tool'])
+    return found
+
+def _run_resource(item, uploaded):
+    """The resource id one successful plugin run in a job's events worked on, or None."""
+    from kernel.runtime.cli import pick_resource
+    from kernel.runtime.run import RunError
+    plugin=item.get('plugin') or (item.get('action') if item.get('subcommand')=='run' else None)
+    entry=uploaded.get(plugin) if plugin and item.get('exit_code') in (None,0) else None
+    if not entry:
+        return None
+    try: name=pick_resource(plugin,entry,item.get('resource'))
+    except RunError: return None
+    return ((entry.get('resource_info') or {}).get(name) or {}).get('id')
+
+def job_resource(store, job_id, uploaded):
+    """The account a job's plugin runs worked on, for who sees its posts: the last run's named resource, else its
+    plugin's only one (kernel.runtime.cli.pick_resource). `uploaded`: the turn's plugins (package_chat.Scope)."""
+    found=None
+    for event in store.all("SELECT payload FROM job_events WHERE job_id=? AND event_type='agent' ORDER BY event_id",(job_id,)):
+        try: item=(json.loads(event['payload']) or {}).get('item') or {}
+        except (TypeError,ValueError,AttributeError): continue
+        found=_run_resource(item,uploaded) or found
     return found
 
 def job_plugins(store, job_id):
@@ -1460,24 +1456,6 @@ async def my_packages(request: Request):
                     **(plugin_sign_in.agent_info(s,user,client,name,items) if state!='not_live' else {})})
     return out
 
-@app.get('/api/accounts')
-async def user_accounts(request: Request):
-    user=await current_user(request); s=request.app.state.store; client=membership(s,user)
-    if not client: raise HTTPException(403,'no client access')
-    return package_chat.picker_entries(s, user, client['client_instance_id'])
-
-@app.post('/api/conversations/{cid}/account')
-async def select_conversation_account(cid: str, body: AccountSelectIn, request: Request):
-    user,row=await conversation(request,cid); s=request.app.state.store
-    resource_id=body.account_id
-    if resource_id not in permitted_resource_ids(s, user, row['client_instance_id']):
-        raise HTTPException(404,'account not found')
-    active=s.one('SELECT id FROM jobs WHERE conversation_id=? AND status IN ("queued","running") ORDER BY created_at DESC LIMIT 1',(cid,))
-    if active:
-        raise HTTPException(409,'Bob is still working on this conversation. Stop or wait for the current job before changing accounts.')
-    # Every resource is already in scope; changing the focus keeps the thread.
-    s.run('UPDATE conversations SET resource_id=? WHERE id=?',(resource_id,cid))
-    return {'ok':True,'account_id':resource_id,'conversation_id':cid,'created':False}
 @app.get('/api/conversations/{cid}')
 async def get_conversation(cid: str, request: Request):
     _,row=await conversation(request,cid); s=request.app.state.store
@@ -1512,11 +1490,6 @@ async def conversation_events(cid: str, request: Request):
 @app.post('/api/conversations/{cid}/messages')
 async def message(cid: str, body: MessageIn, request: Request):
     user,row=await conversation(request,cid); s=request.app.state.store; row=dict(row)
-    if not row.get('resource_id'):
-        available=permitted_resource_ids(s,user,row['client_instance_id'])
-        if len(available)==1:
-            row['resource_id']=available[0]
-            s.run('UPDATE conversations SET resource_id=?,last_activity_at=? WHERE id=?',(row['resource_id'],now(),cid))
     active = s.one('SELECT id FROM jobs WHERE conversation_id=? AND status IN ("queued","running") ORDER BY created_at DESC LIMIT 1',(cid,))
     if active:
         raise HTTPException(409, 'Bob is still working on this conversation. Please wait for the current job or stop it before sending another prompt.')
@@ -1566,7 +1539,7 @@ def scheduled_thread(store, user, task, origin):
     """Each scheduled job runs in its own thread, created on its first run from the chat that made it."""
     if origin.get('kind')=='scheduled' and origin.get('task_id')==task['id']:
         return origin
-    created=create_resource_conversation(store,user,task['client_instance_id'],origin.get('resource_id'),
+    created=create_conversation_row(store,user,task['client_instance_id'],
                                          kind='scheduled',title=f"Scheduled · {task['title']}",task_id=task['id'])
     store.run('UPDATE scheduled_tasks SET conversation_id=? WHERE id=?',(created['id'],task['id']))
     insert_assistant_message(store,origin['id'],f"“{task['title']}” now runs in its own thread: Scheduled · {task['title']}.")
@@ -1678,8 +1651,8 @@ def prepare_turn(s, row, cid, jid, secret_dir: Path):
     client_wiki_root = client_wiki(STATE_ROOT,row['client_instance_id'])
     for page, origin in package_chat.declared_knowledge(scope):
         ensure_wiki_page(client_wiki_root, page, origin, wiki_names)
-    if scope.focus:
-        ensure_account_info(row['client_instance_id'], wiki_folder(scope.focus.external_id, scope.focus.id), scope.focus.name)
+    for folder, name in scope.folders.items():
+        ensure_account_info(row['client_instance_id'], folder, name)
     wiki_view = (state_root/'wiki', client_wiki_root)
     # Bob reads the whole client wiki; plugins hand results to the kernel (kernel.runtime.handover).
     build_wiki_view(*wiki_view, [], wiki_names)
@@ -1699,9 +1672,8 @@ def prepare_turn(s, row, cid, jid, secret_dir: Path):
     if plugin_secrets:
         environment[ENV_CONNECTIONS] = plugin_secrets
     environment.update(sign_ins)
-    environment['BOB_ACCOUNT_PERMISSION'] = scope.permission
     environment.update(package_chat.scope_environment(scope, state_root))
-    # Pages Bob saves draw on each plugin's focus or only resource (kernel.memory.provenance).
+    # Pages Bob saves draw on each plugin's only resource (kernel.memory.provenance).
     environment['BOB_TURN_SOURCES'] = json.dumps(scope.sources())
     return scope, workspace, wiki_view, environment
 
@@ -1757,7 +1729,6 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 chat_media_root.mkdir(parents=True,exist_ok=True)
                 turn_started=time.time()
                 attachment_context=materialize_message_assets(s,current['message_id'],workspace)
-                focus = scope.focus
                 row=thread_on_client_brain(s,row)
                 brain=row['agent_backend']
                 s.run('UPDATE jobs SET brain=?,model=? WHERE id=?',(brain,brains.brain_model(s,row['client_instance_id'],brain),jid))
@@ -1770,13 +1741,13 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                     "the person asks for the data or a file; a page saved to the wiki has its own links "
                     "instead. This marker is internal; never use it for prompts, metadata or scratch files.\n\n"
                 )
-                internal_prompt=attachment_context+prompt_for_selected_account(s,row,prompt)
+                internal_prompt=attachment_context+prompt
                 fresh_start = bool(row.get('fresh_start_pending'))
-                continuity = '' if fresh_start or row['agent_session_id'] else conversation_handoff(s,cid,current['message_id'],focus,environment['BOB_ACCOUNT_PERMISSION'])
+                continuity = '' if fresh_start or row['agent_session_id'] else conversation_handoff(s,cid,current['message_id'])
                 # Codex reports cumulative thread counters; Claude Code reports each run's own.
                 prior_usage = previous_thread_usage(s,cid,jid) if row['agent_session_id'] and brain=='codex' else None
                 agent_session_id = row['agent_session_id']
-                sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,conversation_prompt(internal_prompt, scope.packages, continuity=continuity, media_instruction=media_instruction, off_scope_sentinel=OFF_SCOPE_SENTINEL, focus=focus.name if focus else '', permission=environment['BOB_ACCOUNT_PERMISSION']),workspace,policy,emit,app_instance.state.cancel.get(jid))
+                sid,final=await app_instance.state.runner.run(row['agent_backend'],agent_session_id,conversation_prompt(internal_prompt, scope.packages, continuity=continuity, media_instruction=media_instruction, off_scope_sentinel=OFF_SCOPE_SENTINEL),workspace,policy,emit,app_instance.state.cancel.get(jid))
                 if app_instance.state.cancel.get(jid) and app_instance.state.cancel[jid].is_set():
                     raise asyncio.CancelledError
                 final = final or 'No final response returned.'
@@ -1805,7 +1776,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 final = sanitize_user_response(
                     final,
                     technical=user_requested_technical_help(prompt),
-                    customer_id=wiki_folder(focus.external_id, focus.id) if focus else None,
+                    folders=set(scope.folders),
                     wiki=wiki_view[1],
                 )
                 artifact_path=scheduled_artifact(final) if scheduled and not blocked else None
@@ -1817,7 +1788,7 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 next_lifetime = 0 if handoff else lifetime
                 s.run('UPDATE conversations SET agent_session_id=?,thread_input_tokens_estimate=?,fresh_start_pending=0,last_activity_at=? WHERE id=?',(next_sid,next_lifetime,now(),cid))
                 assistant_message_id=insert_assistant_message(s,cid,final,generated_assets)
-                record_post(s,jid,current['message_id'],assistant_message_id,final,focus.id if focus else row.get('resource_id'),
+                record_post(s,jid,current['message_id'],assistant_message_id,final,job_resource(s,jid,scope.uploaded),
                             package_chat.post_kinds(scope))
                 if estimates:
                     s.run('''UPDATE jobs SET status='completed',completed_at=?,input_tokens_estimate=?,cached_input_tokens_estimate=?,output_tokens_estimate=? WHERE id=?''',(now(),estimates['input_tokens'],estimates['cached_input_tokens'],estimates['output_tokens'],jid))
@@ -1963,21 +1934,11 @@ def bob_ascii():
     except (OSError, IndexError):
         return ''
 
-def active_account(store, client_instance_id, account_id=None):
-    if account_id:
-        row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) WHERE client_instance_id=? AND id=? LIMIT 1",(client_instance_id,account_id))
-    else:
-        row = store.one("SELECT account_name,customer_id FROM (SELECT id,client_instance_id,name AS account_name,external_id AS customer_id,is_active FROM resources) WHERE client_instance_id=? AND is_active=1 ORDER BY account_name LIMIT 1",(client_instance_id,))
-    return dict(row) if row else None
 @app.get('/api/agent-info')
 async def agent_info(request: Request):
     user = await current_user(request)
     client = membership(request.app.state.store, user)
     client_row = request.app.state.store.one('SELECT display_name FROM client_instances WHERE id=?', (client['client_instance_id'],)) if client else None
-    conversation_id=request.query_params.get('conversation_id')
-    conversation_row=request.app.state.store.one('SELECT resource_id FROM conversations WHERE id=? AND user_id=?',(conversation_id,user['id'])) if conversation_id else None
-    resource_name = package_chat.resource_label(request.app.state.store, client['client_instance_id'], conversation_row['resource_id']) if client and conversation_row else None
-    account = {'account_name': resource_name} if resource_name else active_account(request.app.state.store, client['client_instance_id'], None) if client else None
     brain = brains.client_brain(request.app.state.store, client['client_instance_id']) if client else 'codex'
     configured_model = brains.brain_model(request.app.state.store, client['client_instance_id'], brain) if client else brains.codex_default_model()
     return {
@@ -1989,7 +1950,6 @@ async def agent_info(request: Request):
         'style': 'DIRECT / DATA-BACKED / AUSSIE',
         'description': 'Bob calls the signal, cuts the noise, and gives you the next move. Direct, opinionated, and backed by the numbers.',
         'client_name': client_row['display_name'] if client_row else 'Unknown client',
-        'account_name': account.get('account_name', 'Unnamed account') if account else 'No active account',
         'model': f'{brains.LABELS[brain].upper()} / {configured_model}' if configured_model else f'{brains.LABELS[brain].upper()} / DEFAULT',
     }
 

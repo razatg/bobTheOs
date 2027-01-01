@@ -12,29 +12,27 @@ from kernel.runtime.cli import ENV_PACKAGES, ENV_RESOURCE, conversation_resource
 from kernel.runtime.run import RunError
 
 
-def package(*names, focus=None):
-    entry = {"resources": {name: f"/r/{name}" for name in names},
+def package(*names):
+    return {"resources": {name: f"/r/{name}" for name in names},
              "resource_info": {name: {"external_id": f"{i}{i}{i}-{i}{i}{i}-{i}{i}{i}{i}", "settings": {"n": i}}
                                for i, name in enumerate(names, 1)}}
-    return dict(entry, focus=focus) if focus else entry
 
 
 class PickResourceTests(unittest.TestCase):
     def test_a_named_resource_wins_by_name_or_by_its_own_id(self):
-        both = package("Demand", "Supply", focus="Demand")
+        both = package("Demand", "Supply")
         self.assertEqual(pick_resource("ads", both, "Supply"), "Supply")
         self.assertEqual(pick_resource("ads", both, "2222222222"), "Supply")
         self.assertEqual(pick_resource("ads", both, "222-222-2222"), "Supply")
 
-    def test_the_only_resource_needs_no_name_and_several_use_the_chats_focus(self):
+    def test_the_only_resource_needs_no_name(self):
         self.assertEqual(pick_resource("ads", package("Demand")), "Demand")
-        self.assertEqual(pick_resource("ads", package("Demand", "Supply", focus="Supply")), "Supply")
 
-    def test_several_with_no_focus_or_an_unknown_name_stop_and_list_them(self):
+    def test_several_with_none_named_or_an_unknown_name_stop_and_list_them(self):
         with self.assertRaisesRegex(RunError, "name the resource with --resource; ads has: Demand, Supply"):
             pick_resource("ads", package("Demand", "Supply"))
         with self.assertRaisesRegex(RunError, "no resource 'Brand'.*Demand, Supply"):
-            pick_resource("ads", package("Demand", "Supply", focus="Demand"), "Brand")
+            pick_resource("ads", package("Demand", "Supply"), "Brand")
 
 
 class GoogleCommandsTests(unittest.TestCase):
@@ -48,17 +46,17 @@ class GoogleCommandsTests(unittest.TestCase):
         return {ENV_PACKAGES: str(self.file), **extra}
 
     def test_a_command_gets_its_accounts_id_and_settings_and_another_only_when_named(self):
-        both = package("Demand", "Supply", focus="Demand")
-        self.assertEqual(conversation_resource("google-ads", environment=self.env(both)),
+        both = package("Demand", "Supply")
+        self.assertEqual(conversation_resource("google-ads", environment=self.env(package("Demand"))),
                          {"name": "Demand", "external_id": "111-111-1111", "settings": {"n": 1}, "goals": {}})
         self.assertEqual(conversation_resource("google-ads", "Supply", self.env(both))["settings"], {"n": 2})
         self.assertIsNone(conversation_resource("meta-ads", environment=self.env(both)))
 
     def test_bobs_own_tools_hand_plugin_code_the_resource_the_rule_picks(self):
         tmp = Path(self.file).parent
-        both = package("Demand", "Supply", focus="Demand")
+        both = package("Demand", "Supply")
         both["resources"] = {name: str(tmp / name) for name in both["resources"]}
-        found = plugin_environment("google-ads", environment=self.env(both))
+        found = plugin_environment("google-ads", environment=self.env(both, **{ENV_RESOURCE: "Demand"}))
         self.assertEqual((found["BOB_RESOURCE_NAME"], found["BOB_RESOURCE_ID"]), ("Demand", "111-111-1111"))
         self.assertEqual(found["BOB_DATA_DIR"], str(tmp / "Demand" / "data"))
         self.assertEqual(plugin_environment("google-ads", environment=self.env(both, **{ENV_RESOURCE: "Supply"}))

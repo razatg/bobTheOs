@@ -5,9 +5,9 @@ The conversation's plugins and their resources are listed in the JSON file named
 the gateway for each turn; a built-in plugin names its `package_dir` and `manifest` instead of a `home`):
     {"irf": {"home": ".../packages/<id>", "python": "...", "resources": {"IRF India": ".../resources/<c>/<r>"},
              "resource_info": {"IRF India": {"external_id": "...", "wiki_folder": "...", "settings": {...},
-                                             "goals": {...}}}, "focus": "IRF India"}}
+                                             "goals": {...}}}}}
 
-A command is for one resource: the one it names, else the only one, else the one the chat is focused on
+A command is for one resource: the one it names, else the only one
 (pick_resource). Bob never guesses between several.
 """
 
@@ -249,8 +249,8 @@ def _resolve(args: argparse.Namespace, packages: dict[str, dict]) -> tuple[dict,
 
 
 def pick_resource(plugin: str, package: dict, wanted: str | None = None) -> str:
-    """The resource a command is for: the one named (by name or its own id), else the only one, else the chat's
-    focus. With several and none of these, RunError lists them: Bob never guesses."""
+    """The resource a command is for: the one named (by name or its own id), else the only one. With several and
+    none named, RunError lists them: Bob never guesses."""
     resources = package.get("resources") or {}
     if wanted:
         key = str(wanted).replace("-", "")
@@ -262,8 +262,6 @@ def pick_resource(plugin: str, package: dict, wanted: str | None = None) -> str:
                        f"{', '.join(resources) or 'none'}")
     if len(resources) == 1:
         return next(iter(resources))
-    if package.get("focus") in resources:
-        return str(package["focus"])
     raise RunError(f"name the resource with --resource; {plugin} has: {', '.join(resources) or 'none'}")
 
 

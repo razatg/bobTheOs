@@ -57,8 +57,8 @@
   }
 
   // Suggested questions under the chat box: the plugins' own questions (their tests/questions.yaml, or what the
-  // Admin set on the plugin's page), for the plugins this person can use. One per plugin, up to three; in a chat
-  // about one account its plugin comes first; each new chat moves every plugin on to its next question.
+  // Admin set on the plugin's page), for the plugins this person can use. One per plugin, up to three; each new
+  // chat moves every plugin on to its next question.
   const TURN_KEY = () => `bob-question-turn:${window.BobApp.currentUser?.id || ''}`;
   const short = (text) => (text.length > 60 ? `${text.slice(0, 57).trimEnd()}…` : text);
 
@@ -66,11 +66,9 @@
     const bank = document.getElementById('question-bank');
     if (!bank || !window.BobApp?.currentUser) return;
     const usable = (await api('/api/packages')).filter((p) => (p.state === 'ready' || p.state === 'everyone') && p.questions?.length);
-    const focus = usable.find((p) => p.resources.some((r) => r.id === window.BobApp.selectedAccountId));
     const turn = Number(localStorage.getItem(TURN_KEY()) || 0);
-    const others = usable.filter((p) => p !== focus);
-    const start = others.length ? turn % others.length : 0;
-    const ordered = [...(focus ? [focus] : []), ...others.slice(start), ...others.slice(0, start)].slice(0, 3);
+    const start = usable.length ? turn % usable.length : 0;
+    const ordered = [...usable.slice(start), ...usable.slice(0, start)].slice(0, 3);
     const picks = ordered.map((p) => p.questions[turn % p.questions.length]);
     bank.innerHTML = picks.map((q) => `<button type="button" class="question-chip" data-question="${esc(q)}" title="${esc(q)}">${esc(short(q))}</button>`).join('');
     bank.querySelectorAll('.question-chip').forEach((button) => button.addEventListener('click', () => {

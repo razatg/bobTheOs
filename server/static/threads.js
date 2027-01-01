@@ -28,7 +28,7 @@
     document.getElementById('thread-current').textContent = current ? current.title : 'New conversation';
     list.innerHTML = threads.map((t) => `<li><button type="button" data-thread="${esc(t.id)}" class="${t.id === conversation ? 'current' : ''}">
         <span class="thread-title">${esc(t.title)}</span>
-        <small>${t.kind === 'scheduled' ? 'SCHEDULED · ' : ''}${esc(t.focus_name || '')} · ${esc(when(t.last_activity_at))}</small></button></li>`).join('')
+        <small>${t.kind === 'scheduled' ? 'SCHEDULED · ' : ''}${esc(when(t.last_activity_at))}</small></button></li>`).join('')
       || '<li class="empty">No threads yet.</li>';
     list.querySelectorAll('[data-thread]').forEach((b) => { b.onclick = () => open(b.dataset.thread); });
   }
@@ -43,8 +43,7 @@
   }
 
   document.getElementById('new-chat').onclick = async () => {
-    const thread = await app().api('/api/conversations', { method: 'POST',
-      body: JSON.stringify({ resource_id: app().selectedAccountId || null }) });
+    const thread = await app().api('/api/conversations', { method: 'POST' });
     await open(thread.id);
     window.BobPanel?.nextQuestions().catch(() => {});
   };

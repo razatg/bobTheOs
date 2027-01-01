@@ -264,23 +264,23 @@ class GatewayTests(unittest.TestCase):
     def test_user_response_hides_internal_steps_but_allows_explicit_technical_help(self):
         from server.app import sanitize_user_response
         internal='''I will retrieve the spend.\n```sh\n./bob fetch --query campaign_daily\n```\n[Ownly W35 Analysis](/data/client/runtime/conversations/demo/workspace/wiki/1112223333/analyses/ownly-w35.md)\nCSV: wiki/1112223333/action-items/plan.csv\nInternal: wiki/1112223333/action-items/plan.yaml\nSee /data/client/logs/pull-log.jsonl.'''
-        shown=sanitize_user_response(internal,customer_id='111-222-3333')
+        shown=sanitize_user_response(internal,folders={'1112223333'})
         self.assertNotIn('./bob',shown)
         self.assertNotIn('/data/client',shown)
         self.assertIn('I will retrieve the spend.',shown)
         self.assertIn('[[artifact:wiki/1112223333/analyses/ownly-w35.md|Ownly W35 Analysis]]',shown)
         self.assertIn('[[artifact:wiki/1112223333/action-items/plan.csv|Plan]]',shown)
         self.assertNotIn('plan.yaml',shown)
-        blocked=sanitize_user_response('wiki/9998887777/secret.md',customer_id='1112223333')
+        blocked=sanitize_user_response('wiki/9998887777/secret.md',folders={'1112223333'})
         self.assertEqual(blocked,'[artifact unavailable]')
         nested=sanitize_user_response(
             '[Open review]( [[artifact:wiki/1112223333/creative-runs/run-1/index.md|Index]])',
-            customer_id='1112223333',
+            folders={'1112223333'},
         )
         self.assertEqual(nested,'[[artifact:wiki/1112223333/creative-runs/run-1/index.md|Open review]]')
         generic=sanitize_user_response(
             '[[ARTIFACT: wiki/1112223333/creative-runs/run-1/index.md|Review]]',
-            customer_id='1112223333',
+            folders={'1112223333'},
         )
         self.assertEqual(generic,'[[artifact:wiki/1112223333/creative-runs/run-1/index.md|Review]]')
         technical=sanitize_user_response(internal,technical=True)
@@ -295,15 +295,15 @@ class GatewayTests(unittest.TestCase):
         answer = ('Ready for your approval.\n'
                   '[Plan](/data/client/wiki/1112223333/action-items/plan.yaml)\n'
                   f'Validated approval hash:\n`{digest}`\n')
-        shown = sanitize_user_response(answer, customer_id='1112223333')
+        shown = sanitize_user_response(answer, folders={'1112223333'})
         self.assertIn('Ready for your approval.', shown)
         self.assertIn('[[artifact:wiki/1112223333/action-items/plan.review.csv|Review proposal and results]]', shown)
         self.assertNotIn('artifact unavailable', shown)
         self.assertNotIn(digest, shown)
         self.assertNotIn('approval hash', shown)
         self.assertEqual(sanitize_user_response('[Plan](wiki/1112223333/action-items/plan.yaml)',
-                                               customer_id='9998887777'), '[artifact unavailable]')
-        self.assertIn(digest, sanitize_user_response(answer, customer_id='1112223333', technical=True))
+                                               folders={'9998887777'}), '[artifact unavailable]')
+        self.assertIn(digest, sanitize_user_response(answer, folders={'1112223333'}, technical=True))
 
     def test_health_and_bootstrap_login(self):
         self.assertEqual(self.client.get('/api/health').json()['status'],'ok')
@@ -586,7 +586,7 @@ class GatewayTests(unittest.TestCase):
         info = self.client.get('/api/agent-info')
         self.assertEqual(info.status_code, 200, info.text)
         self.assertEqual(info.json()['client_name'], 'Test Client')
-        self.assertEqual(info.json()['account_name'], 'Demo Account')
+        self.assertNotIn('account_name', info.json())   # a chat picks no account
         self.assertEqual(info.json()['model'], 'CODEX / gpt-5.6-luna')
         self.assertEqual(info.json()['name'], 'BOB')
         self.assertEqual((info.json()['role'], info.json()['specialty']), ('THE GROWTH GUY', 'ALL THINGS GROWTH'))
@@ -667,7 +667,6 @@ class GatewayTests(unittest.TestCase):
         uid=s.one('SELECT id FROM users WHERE email_or_identifier=?',('member@example.com',))['id']
         access=s.all('SELECT resource_id AS account_id,permission FROM resource_grants WHERE user_id=? ORDER BY resource_id',(uid,))
         self.assertEqual([(x['account_id'],x['permission']) for x in access],[('one','read'),('two','read')])
-        self.assertEqual([x['account_name'] for x in self.client.get('/api/accounts').json()],['First account','Second account'])
         second=self.client.post('/auth/invite/redeem',json={'code':invite,'identifier':'second@example.com','password':'another-secure-password'})
         self.assertEqual(second.status_code,200,second.text)
         third=self.client.post('/auth/invite/redeem',json={'code':invite,'identifier':'third@example.com','password':'another-secure-password'})
@@ -689,18 +688,6 @@ class GatewayTests(unittest.TestCase):
         # A path traversal cannot escape the configured wiki root.
         from server.app import safe_wiki_path
         with self.assertRaises(Exception): safe_wiki_path('../outside')
-
-
-    def test_codex_prompt_uses_conversation_account_not_typed_account(self):
-        from server.app import prompt_for_selected_account
-        s=self.app.state.store; admin_csrf=self.bootstrap(); client_id=s.one('SELECT id FROM client_instances')['id']
-        add_google_account(s,client_id,'primary','1112223333','Primary Account',active=1)
-        add_google_account(s,client_id,'secondary','4445556666','Secondary Account',active=1)
-        row={'resource_id':'primary','client_instance_id':client_id}
-        internal=prompt_for_selected_account(s,row,'What happened in Secondary Account?')
-        self.assertEqual(internal,'What happened in another account?')
-
-
 
 
     def test_admin_account_permission_grant_and_revoke(self):
@@ -922,7 +909,7 @@ class GatewayTests(unittest.TestCase):
         import time; time.sleep(.05)
         messages=self.client.get(f'/api/conversations/{conversation}').json()['messages']
         self.assertEqual(messages[-1]['role'],'assistant')
-        self.assertEqual(self.app.state.runner.calls[-1]['environment'].get('BOB_ACCOUNT_PERMISSION'),'read')
+        self.assertNotIn('BOB_ACCOUNT_PERMISSION', self.app.state.runner.calls[-1]['environment'])   # per account now
 
     def test_environment_provisions_super_admin_without_browser_setup(self):
         from server.app import provision_environment_admin
@@ -992,7 +979,7 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('scheduling_timezone', js)
         self.assertIn('/events`', js)
         self.assertIn('/api/artifacts', js)
-        self.assertIn('/static/app.js?v=68', html)
+        self.assertIn('/static/app.js?v=69', html)
         self.assertIn('Bob is moving mountains…', js)
         self.assertIn("itemType==='agent_message'&&type==='item.completed'&&text", js)
         self.assertIn('update.durable', js)
@@ -1038,18 +1025,15 @@ class GatewayTests(unittest.TestCase):
         self.assertIn('state.retries<=5', js)
         self.assertIn('appendActivity', js)
         self.assertIn('pagehide', js)
-        self.assertIn("'conversation_id':cid",Path('server/app.py').read_text())
-        self.assertIn('create_resource_conversation',Path('server/app.py').read_text())
-        self.assertIn('await load(result.conversation_id)',js)
         self.assertIn('await setupAgentPanel();await loadArtifacts()',js)
         self.assertEqual(js.count('function setupAgentPanel('),1)
 
     def test_browser_shell_and_app_bundle_always_revalidate(self):
         shell=self.client.get('/')
-        bundle=self.client.get('/static/app.js?v=68')
+        bundle=self.client.get('/static/app.js?v=69')
         self.assertEqual(shell.status_code,200,shell.text)
         self.assertEqual(bundle.status_code,200,bundle.text)
-        self.assertIn('/static/app.js?v=68',shell.text)
+        self.assertIn('/static/app.js?v=69',shell.text)
         self.assertEqual(shell.headers.get('cache-control'),'no-cache, must-revalidate')
         self.assertEqual(bundle.headers.get('cache-control'),'no-cache, must-revalidate')
 

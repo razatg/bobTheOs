@@ -290,9 +290,8 @@ class Journey(unittest.TestCase):
         self.assertEqual(done.status_code, 303)
         self.assertIn("sign_in=success", done.headers["location"])
 
-    def conversation(self, headers: dict[str, str], account: str | None = None) -> str:
-        body = {"resource_id": account} if account else {}
-        return self._ok(headers.client.post("/api/conversations", headers=headers, json=body))["id"]
+    def conversation(self, headers: dict[str, str]) -> str:
+        return self._ok(headers.client.post("/api/conversations", headers=headers))["id"]
 
     def say(self, headers: dict[str, str], conversation: str, text: str, script) -> dict:
         """Send a message; the agent runs `script` for that turn. Returns the job and Bob's reply."""

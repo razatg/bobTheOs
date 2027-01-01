@@ -53,7 +53,7 @@ class Request:
     command: str          # the plugin's apply command, e.g. bid-budget-apply
     plan: str             # the proposal's path in the conversation
     approval_hash: str    # plan_hash of the exact proposal the user approved
-    resource: str = ""    # which of the plugin's resources; default: the only one, else the chat's focus
+    resource: str = ""    # which of the plugin's resources; default: the only one
 
 
 def plan_hash(plan: dict) -> str:

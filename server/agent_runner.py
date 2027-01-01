@@ -136,14 +136,13 @@ def bob_mcp_server(environment):
         'BOB_CLIENT_INSTANCE_ID',
         'BOB_CONNECTIONS_FILE',
         'BOB_SIGN_INS_FILE',     # each user's own plugin sign-ins (kernel.runtime.handover); never the shell
-        'BOB_ACCOUNT_PERMISSION',
         'BOB_EXPLORATION_DIR',
         'BOB_SCHEDULE_USER_ID',
         'BOB_SCHEDULE_CONVERSATION_ID',
         'BOB_HOST_JOB_ID',
         'BOB_SHARED_STATE_ROOT',
         'BOB_PACKAGES_FILE',
-        'BOB_TURN_SOURCES',      # each plugin's focus or only resource: where saved pages' numbers came from
+        'BOB_TURN_SOURCES',      # each plugin's only resource: where saved pages' numbers came from
         'BOB_PACKAGE_SANDBOX',   # how plugin commands are isolated here (bob_plugin_submit runs their test)
     )
     python = str(Path(sys.executable))
@@ -323,7 +322,6 @@ class AgentRunner:
         'BOB_STATE_ROOT',
         'BOB_SHARED_STATE_ROOT',
         'BOB_CLIENT_INSTANCE_ID',
-        'BOB_ACCOUNT_PERMISSION',
         # Write commands read the user's live grant at apply time (read-only).
         'BOB_METADATA_DB',
         'BOB_SCHEDULE_USER_ID',

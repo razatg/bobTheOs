@@ -28,7 +28,6 @@ class ScopeResource:
     name: str
     folder: str          # its folder in the client wiki
     permission: str      # read | read_write
-    focus: bool = False  # the resource picked in the chat
     goals: dict = field(default_factory=dict)   # what the client wants from it, as the Admin entered it
 
 
@@ -95,9 +94,8 @@ def agents_text(packages: list[ScopePackage]) -> str:
 def _resources(package: ScopePackage) -> str:
     text = "Resources" + (" (name one with `--resource \"<name>\"`)" if len(package.resources) > 1 else "") + ":\n"
     for resource in package.resources:
-        focus = " — **focus of this chat**" if resource.focus else ""
         goals = f", goals {json.dumps(resource.goals, ensure_ascii=False, sort_keys=True)}" if resource.goals else ""
-        text += f"- {resource.name}: permission {resource.permission}{focus}{goals}\n"
+        text += f"- {resource.name}: permission {resource.permission}{goals}\n"
     return text + "\n"
 
 

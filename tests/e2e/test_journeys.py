@@ -16,7 +16,7 @@ class AskAndAnswer(Journey):
         accounts = self.set_up_client()
         asha = self.login("asha")
         self.sign_in("asha", asha)
-        chat = self.conversation(asha, accounts["Main"])
+        chat = self.conversation(asha)
 
         async def agent(turn):
             ran = await turn.tool("bob_plugin_run", plugin="e2e-ads", command="report --from 2026-11-01 --to 2026-11-07")
@@ -47,7 +47,7 @@ class AskAndAnswer(Journey):
             self.assertIn("bob_plugin_run", output)
             return "I could not get that."
 
-        jobs = [self.say(asha, self.conversation(asha, accounts["Main"]), "Spend?", script)["job"]["id"]
+        jobs = [self.say(asha, self.conversation(asha), "Spend?", script)["job"]["id"]
                 for script in (by_tool, by_shell)]
         listed = {job["job_id"]: job["plugins_used"] for job in self._ok(self.client.get("/api/admin/codex-sessions"))}
         self.assertEqual(listed[jobs[0]], [{"name": "e2e-ads", "label": "e2e-ads", "ok": True}])
@@ -67,7 +67,7 @@ class WithProposals(Journey):
         """The person asks for a budget change; the agent proposes it and shows it."""
         headers = self.login(person)
         self.sign_in(person, headers)
-        chat = self.conversation(headers, self.accounts["Main"])
+        chat = self.conversation(headers)
         found = {}
 
         async def agent(turn):
@@ -126,7 +126,7 @@ class ProposeApproveMakeLive(WithProposals):
     def test_an_apply_command_runs_only_through_make_live(self):
         headers = self.login("asha")
         self.sign_in("asha", headers)
-        chat = self.conversation(headers, self.accounts["Main"])
+        chat = self.conversation(headers)
         seen = {}
 
         async def agent(turn):
@@ -160,7 +160,7 @@ class SignInAndAccess(Journey):
 
     def test_without_a_sign_in_or_once_it_expires_bob_asks_the_person_to_sign_in(self):
         asha = self.login("asha")
-        chat = self.conversation(asha, self.accounts["Main"])
+        chat = self.conversation(asha)
         answer, ran = self.report(asha, chat)
         self.assertNotEqual(ran.get("exit_code"), 0)
         self.assertIn("You need to sign in", answer["reply"])            # Bob's own reply, whatever the agent said
@@ -177,16 +177,14 @@ class SignInAndAccess(Journey):
     def test_a_person_reaches_only_the_accounts_they_were_given(self):
         ravi = self.login("ravi")
         self.sign_in("ravi", ravi)
-        chat = self.conversation(ravi, self.accounts["Main"])
+        chat = self.conversation(ravi)
         answer, ran = self.report(ravi, chat, " --resource Second")
         self.assertNotEqual(ran.get("exit_code"), 0, ran)
         self.assertFalse([r for r in self.platform.requests if "222222" in r["path"]])
-        self.assertEqual(ravi.client.post(f"/api/conversations/{chat}/account", headers=ravi,
-                                          json={"account_id": self.accounts["Second"]}).status_code, 404)
         self.grant(self.accounts["Second"], self.people["ravi"], "read")          # the Admin gives him Second
         ravi = self.login("ravi")
-        chat = self.conversation(ravi, self.accounts["Second"])
-        answer, ran = self.report(ravi, chat)
+        chat = self.conversation(ravi)
+        answer, ran = self.report(ravi, chat, " --resource Second")
         self.assertEqual(ran.get("exit_code"), 0, ran)
         self.assertEqual([r["path"] for r in self.platform.requests if r["path"].endswith("/report")],
                          ["/accounts/222222/report"])
@@ -202,7 +200,7 @@ class MemoryAndRestart(WithProposals):
             ran = await turn.tool("bob_plugin_run", plugin="e2e-ads", command="report --from 2026-11-01 --to 2026-11-07")
             return ran["output"]
 
-        self.say(asha, self.conversation(asha, self.accounts["Main"]), "Spend in week one?", report)
+        self.say(asha, self.conversation(asha), "Spend in week one?", report)
         pages = [page["path"] for page in asha.client.get("/api/wiki", headers=asha).json()]
         page = next(path for path in pages if path.endswith("spend-2026-11-01-to-2026-11-07.md"))
         self.assertIn("Spend 98, clicks 49", asha.client.get(f"/api/wiki/{page}", headers=asha).json()["content"])
@@ -214,7 +212,7 @@ class MemoryAndRestart(WithProposals):
             seen["page"] = await turn.tool("bob_search", page=found[0]["path"])
             return "ok"
 
-        self.say(asha, self.conversation(asha, self.accounts["Main"]), "What do we know already?", look)
+        self.say(asha, self.conversation(asha), "What do we know already?", look)
         self.assertEqual(seen["files"], [page])
         self.assertIn("Spend 98, clicks 49", seen["page"]["content"])
         ravi = self.login("ravi")                                  # Ravi reads Main: he sees it too
@@ -235,7 +233,7 @@ class MemoryAndRestart(WithProposals):
 
     def test_a_later_chat_finds_a_proposal_makes_it_live_and_its_page_says_so(self):
         headers, _, proposed = self.propose("asha", 160)
-        chat, seen = self.conversation(headers, self.accounts["Main"]), {}
+        chat, seen = self.conversation(headers), {}
 
         async def look(turn):
             seen["before"] = (await turn.tool("bob_search", query="budget", kind="proposal"))["found"][0]
@@ -262,7 +260,7 @@ class MemoryAndRestart(WithProposals):
             seen["ledger"] = await turn.shell("ledger", "--days", "1")
             return "ok"
 
-        self.say(asha, self.conversation(asha, self.accounts["Main"]), "What can you do?", agent)
+        self.say(asha, self.conversation(asha), "What can you do?", agent)
         self.assertIn("--budget` number (required)", seen["help"]["output"])
         self.assertIn('"posts"', str(seen["ledger"]))
 

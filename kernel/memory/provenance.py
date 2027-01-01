@@ -5,7 +5,7 @@ during the turn draws on:
   - each uploaded plugin run with `./bob run <plugin> ... [--resource NAME]` (the named resource, or
     the plugin's only resource in the conversation);
   - for `./bob <command>` (the plugin in the chat that declares that command) or a tool on Bob's tool server (its
-    plugin, or the plugin an ability's tool names), the resource that plugin works on this turn: its focus or only
+    plugin, or the plugin an ability's tool names), the resource that plugin works on this turn: its only
     resource, which the server names in BOB_TURN_SOURCES ({plugin: resource id}).
 """
 

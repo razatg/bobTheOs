@@ -93,7 +93,7 @@ class ThreadAndLedgerGatewayTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail("job did not finish")
 
-    def test_threads_start_new_after_a_day_away_and_new_chat_keeps_the_focus(self):
+    def test_threads_start_new_after_a_day_away_and_new_chat_starts_one(self):
         ana = self.login("ana")
         first = self.client.post("/api/threads/open", headers=ana).json()
         self.assertTrue(first["created"])
@@ -102,14 +102,12 @@ class ThreadAndLedgerGatewayTests(unittest.TestCase):
         self.send(ana, first["id"], "Why did installs drop last week?\nDetails follow")
         threads = self.client.get("/api/conversations").json()
         self.assertEqual(threads[0]["title"], "Why did installs drop last week?")
-        self.assertEqual(threads[0]["focus_name"], "Demand")
         stale = "2026-01-01T00:00:00+00:00"
         self.store.run("UPDATE conversations SET last_activity_at=? WHERE id=?", (stale, first["id"]))
         fresh = self.client.post("/api/threads/open", headers=ana).json()
         self.assertTrue(fresh["created"])
         self.assertNotEqual(fresh["id"], first["id"])
-        self.assertEqual(fresh["resource_id"], "demand")
-        new_chat = self.client.post("/api/conversations", headers=ana, json={"resource_id": "demand"}).json()
+        new_chat = self.client.post("/api/conversations", headers=ana).json()
         self.assertNotIn(new_chat["id"], (first["id"], fresh["id"]))
         self.assertEqual(len(self.client.get("/api/conversations").json()), 3)
 

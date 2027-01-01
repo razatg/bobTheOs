@@ -126,7 +126,7 @@ class StopGatewayTests(unittest.TestCase):
             store.run("INSERT INTO messages (id,conversation_id,role,content,status,created_at) VALUES (?,?,?,?,?,?)",
                       (new_id(), cid, role, text, "completed", now()))
             time.sleep(0.01)
-        handoff = conversation_handoff(store, cid, "current", None, "read")
+        handoff = conversation_handoff(store, cid, "current")
         self.assertIn("User: Scale IRF to Nov 30", handoff)
         self.assertIn("[no answer: the turn was stopped or failed before Bob replied]", handoff)
 

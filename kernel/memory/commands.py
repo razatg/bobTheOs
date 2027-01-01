@@ -1,6 +1,6 @@
 """Bob's decision journal, for any plugin's resource: `./bob decision`. A decision belongs to one resource of this
 conversation (an ad account, a dataset): the one named with --resource (its name or own id), else the only one,
-else the chat's focus (kernel.runtime.cli.pick_resource). `bob_search` finds them again.
+(kernel.runtime.cli.pick_resource). `bob_search` finds them again.
 """
 
 from __future__ import annotations
@@ -33,15 +33,7 @@ def conversation_resource(wanted: str | None = None, environment=None) -> dict:
     packages = {name: package for name, package in (packages_in_conversation(environment) or {}).items()
                 if package.get("resources")}
     wanted = wanted or environment.get(ENV_RESOURCE) or None
-    if wanted:
-        candidates = [name for name, package in packages.items() if _has(package, wanted)]
-    else:
-        candidates = [name for name, package in packages.items() if package.get("focus")] or list(packages)
-    if not candidates:
-        raise RunError(f"no resource '{wanted}' in this conversation" if wanted else "no resource in this conversation")
-    if len(candidates) > 1:
-        raise RunError(f"name the resource with --resource; this conversation has resources of {', '.join(sorted(candidates))}")
-    plugin = candidates[0]
+    plugin = _plugin_of(packages, wanted)
     package = packages[plugin]
     name = pick_resource(plugin, package, wanted)
     info = (package.get("resource_info") or {}).get(name) or {}
@@ -50,6 +42,16 @@ def conversation_resource(wanted: str | None = None, environment=None) -> dict:
         raise RunError(f"{name} has no wiki folder in this conversation")
     return {"plugin": plugin, "name": name, "folder": folder, "settings": dict(info.get("settings") or {}),
             "goals": dict(info.get("goals") or {}), "data": str(Path(package["resources"][name]) / "data")}
+
+
+def _plugin_of(packages: dict, wanted: str | None) -> str:
+    """The one plugin whose resources hold the one wanted, or the only plugin with resources."""
+    candidates = [name for name, package in packages.items() if not wanted or _has(package, wanted)]
+    if not candidates:
+        raise RunError(f"no resource '{wanted}' in this conversation" if wanted else "no resource in this conversation")
+    if len(candidates) > 1:
+        raise RunError(f"name the resource with --resource; this conversation has resources of {', '.join(sorted(candidates))}")
+    return candidates[0]
 
 
 def _has(package: dict, wanted: str) -> bool:

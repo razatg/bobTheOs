@@ -712,7 +712,7 @@ class WorkspaceTests(unittest.TestCase):
             (ads / "AGENTS.md").write_text("# Ads rules\n\nUse ./bob brief.\n")
             packages = [
                 ScopePackage("ads", "Ad spend and installs.", ads,
-                             (ScopeResource("Demand", "1112223333", "read_write", True, {"objective": "grow"}),),
+                             (ScopeResource("Demand", "1112223333", "read_write", {"objective": "grow"}),),
                              frozenset({"ads-onboarding"}),
                              commands={"report": {"about": "Spend by day. With the total.", "args": {"days": {"type": "number"}}}}),
                 ScopePackage("sales", "Sales by region.", root / "pkg",
@@ -728,7 +728,7 @@ class WorkspaceTests(unittest.TestCase):
             agents = (workspace / "AGENTS.md").read_text()
             self.assertIn("You are Bob, a senior marketing analyst", agents)
             self.assertIn("### Plugin `sales`\n", agents)
-            self.assertIn('Demand: permission read_write — **focus of this chat**, goals {"objective": "grow"}', agents)
+            self.assertIn('Demand: permission read_write, goals {"objective": "grow"}', agents)
             self.assertIn("- `report`: Spend by day\n", agents)          # one line; its options come with `help report`
             self.assertNotIn("--days", agents)
             self.assertIn('--resource "<name>"', agents)
