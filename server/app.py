@@ -1736,7 +1736,8 @@ async def run_job(app_instance,jid,cid,prompt,row,lock):
                 media_instruction = (
                     f"CHAT FILES: To hand the person a file you made (a CSV of results, or a PNG, JPEG, WebP or "
                     f"MP4), save the final file in {chat_media_root} and append [[chat-media:filename|caption]] "
-                    f"to your final response, one marker per file, up to {CHAT_FILES_PER_ANSWER}. Each shows "
+                    f"to your final response, one marker per file, up to {CHAT_FILES_PER_ANSWER}. A plugin run cannot "
+                    f"write there: copy a file it saved (its output names the path) in with your own shell. Each shows "
                     "under your answer with a download; say a CSV opens in Excel or any spreadsheet app. Use it when "
                     "the person asks for the data or a file; a page saved to the wiki has its own links "
                     "instead. This marker is internal; never use it for prompts, metadata or scratch files.\n\n"
