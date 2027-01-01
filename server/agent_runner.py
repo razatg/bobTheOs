@@ -199,6 +199,18 @@ def activity_label(item):
     return None
 
 _RUN_COMMAND = re.compile(r'(?:^|\s)(?:\./)?bob\s+run\s+[a-z0-9-]+\s+([a-z][a-z0-9-]*)', re.I)
+_RUN_LINE = re.compile(r'(?:^|\s)(?:\./)?bob\s+run\s+[a-z0-9-]+\s+(.+)', re.I | re.S)
+_SECRET_OPTION = re.compile(r'(?i)(--[\w-]*(?:token|key|secret|password)[\w-]*)(?:=|\s+)\S+')
+_ANY_PATH = re.compile(r'(?:/[^\s"\'/]+)+/([^\s"\'/]+)')
+
+
+def command_line(command, max_bytes=300):
+    """The plugin command as run (`script --file review.py`), files by name only and secrets redacted."""
+    line = _RUN_LINE.search(command)
+    if not line:
+        return None
+    text = _SECRET_OPTION.sub(r'\1 [REDACTED]', _ANY_PATH.sub(r'\1', line.group(1).strip()))
+    return redact_event_text(text, max_bytes)
 _RUN_RESOURCE = re.compile(r'--resource(?:=|\s+)(?:"([^"]{1,120})"|\'([^\']{1,120})\'|([^\s"\']{1,120}))')
 
 
@@ -211,6 +223,9 @@ def bob_command_fields(command, match):
         name = _RUN_COMMAND.search(command)
         if name:
             fields['command_name'] = name.group(1).lower()
+        line = command_line(command)
+        if line:
+            fields['command_line'] = line
         resource = _RUN_RESOURCE.search(command)
         if resource:
             fields['resource'] = bounded_text(next(group for group in resource.groups() if group), 120)

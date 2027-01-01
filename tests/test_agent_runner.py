@@ -152,6 +152,18 @@ class AgentRunnerTests(unittest.TestCase):
         self.assertEqual(compact_codex_event({'type':'bob.error','code':'SIGN_IN_REQUIRED'}),
                          {'type':'bob.error','code':'SIGN_IN_REQUIRED'})
 
+    def test_a_plugin_run_keeps_its_command_line_with_file_names_not_paths(self):
+        run = compact_codex_event({'type': 'item.completed', 'item': {
+            'type': 'mcp_tool_call', 'server': 'bob', 'tool': 'bob_plugin_run', 'status': 'completed',
+            'arguments': {'plugin': 'google-ads-dist',
+                          'command': 'script --file /data/client/runtime/conversations/c1/workspace/review.py'}}})
+        self.assertEqual(run['item']['command_line'], 'script --file review.py')
+        fetch = compact_codex_event({'type': 'item.completed', 'item': {
+            'type': 'command_execution', 'status': 'completed',
+            'command': './bob run google-ads-dist fetch --gaql low.sql --from 2026-12-17 --api-key=abc123 --token xyz'}})
+        self.assertEqual(fetch['item']['command_line'],
+                         'fetch --gaql low.sql --from 2026-12-17 --api-key [REDACTED] --token [REDACTED]')
+
     def test_compact_event_redacts_secret_and_path_from_preview(self):
         event = compact_codex_event({'type': 'error', 'message':
                                      'developer_token=abc123 failed at /Users/someone/private/file'})

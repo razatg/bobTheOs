@@ -726,7 +726,38 @@ async def admin_codex_session_events(jid: str, request: Request):
         try: item['payload']=json.loads(item['payload'])
         except (TypeError,json.JSONDecodeError): pass
         events.append(item)
+    attach_run_files(events, job_workspace(s, jid))
     return events
+
+RUN_FILE=re.compile(r'--(?:file|gaql)(?:=|\s+)["\']?([\w.-]+\.(?:py|sql))\b')
+RUN_FILE_LIMITS=(20, 50_000)   # files a session shows, bytes a file
+
+def job_workspace(store, jid):
+    """The folder of the conversation a job ran in, if it is still there."""
+    row=store.one('SELECT c.workspace_id FROM jobs j JOIN conversations c ON c.id=j.conversation_id WHERE j.id=?',(jid,))
+    folder=STATE_ROOT/'runtime'/'conversations'/str(row['workspace_id'])/'workspace' if row and row['workspace_id'] else None
+    return folder if folder and folder.is_dir() else None
+
+def run_file_text(workspace, name):
+    """A script or query a plugin run named, read from the conversation's folder (its top or one folder down)."""
+    for path in (workspace/name, *sorted(workspace.glob(f'*/{name}'))):
+        if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(workspace.resolve()):
+            text=path.read_bytes()[:RUN_FILE_LIMITS[1]].decode('utf-8','replace')
+            return text+('\n… (cut)' if path.stat().st_size>RUN_FILE_LIMITS[1] else '')
+    return None
+
+def attach_run_files(events, workspace):
+    """Under the first run that names each script or query, its text as the folder holds it now (the last version).
+    Read when the admin looks, so nothing more is stored."""
+    if not workspace: return
+    shown=set()
+    for event in events:
+        item=event['payload'].get('item') if isinstance(event.get('payload'),dict) else None
+        match=RUN_FILE.search(str((item or {}).get('command_line') or ''))
+        if not match or match.group(1) in shown or len(shown)>=RUN_FILE_LIMITS[0]: continue
+        shown.add(match.group(1))
+        text=run_file_text(workspace, match.group(1))
+        if text is not None: event['file']={'name':match.group(1),'text':text}
 
 def codex_thread_file(session_id: str):
     """Return the native JSONL for one validated Codex thread, if retained."""

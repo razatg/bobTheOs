@@ -1088,6 +1088,26 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(events.json()[1]['payload']['type'],'thread.started')
         self.assertEqual(events.json()[1]['payload']['thread_id'],'thread-one')
 
+    def test_admin_events_show_each_script_a_run_named_once_from_the_conversation_folder(self):
+        csrf=self.bootstrap()
+        conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
+        job=self.client.post(f'/api/conversations/{conversation}/messages',headers={'X-CSRF-Token':csrf},json={'content':'hello'}).json()['job_id']
+        import time; time.sleep(.05)
+        from server.app import STATE_ROOT
+        store=self.app.state.store
+        folder=STATE_ROOT/'runtime'/'conversations'/store.one('SELECT workspace_id FROM conversations WHERE id=?',(conversation,))['workspace_id']/'workspace'
+        (folder/'review.py').write_text('print("rows")\n')
+        (folder/'elsewhere.py').symlink_to('/etc/hosts')
+        last=store.one('SELECT max(event_id) AS n FROM job_events WHERE job_id=?',(job,))['n']
+        for offset,line in enumerate(('script --file review.py','script --file review.py','script --file elsewhere.py',
+                                      'script --file missing.py')):
+            store.run('INSERT INTO job_events (job_id,event_id,event_type,payload,created_at) VALUES (?,?,?,?,?)',
+                      (job,last+1+offset,'agent',json.dumps({'type':'item.completed','item':{'type':'mcp_tool_call',
+                       'command_line':line}}),'2026-12-31T00:00:00+00:00'))
+        events=self.client.get(f'/api/admin/codex-sessions/{job}/events',headers={'X-CSRF-Token':csrf}).json()
+        files=[event.get('file') for event in events[-4:]]
+        self.assertEqual(files,[{'name':'review.py','text':'print("rows")\n'},None,None,None])
+
     def test_admin_can_download_the_native_codex_thread(self):
         csrf=self.bootstrap()
         conversation=self.client.post('/api/conversations',headers={'X-CSRF-Token':csrf}).json()['id']
