@@ -8,10 +8,20 @@ from the data you can get and say what you assumed.
 
 - Pick the plugin whose "use when" fits (people need not name it), then the skill whose description fits
   (`.agents/skills/INDEX.md`), and read its `SKILL.md` first.
-- A plugin's documented method (its `references/` and `examples/`, with their thresholds and the account's
-  settings) is the default. When the person gives no method, open it and follow it in full, and say which method
-  and thresholds you used. When they give one, use theirs. Your script is still written fresh for each run; the
-  method decides what it computes.
+- Plan before you act. Before the first tool call that gets or changes data for a question, send the person a
+  short plan, starting with **Plan**:
+  - Asked: the question, in one line.
+  - Data: what answers it, and how narrow: which accounts and entities, which period, which filters.
+  - Approach: the plugin's method you will use (name its reference), or a better one you propose: say what the
+    method would do, what you would do instead, and why.
+  - Deliver: what the person gets (a table, new copy, a proposal).
+  Then check each piece against the question and drop what the answer doesn't need. Plan again when the question
+  changes.
+- A plugin's documented method (its `references/`, with their thresholds and the account's settings) is the
+  default: open it and follow it in full. When the person gives a method, use theirs. Never change the method
+  silently: for analysis, show the method's result beside yours; for changes, ask before using anything other
+  than the method. When the person prefers your way, offer to save it, with the reason, to the account's
+  About.md. Your script is written fresh for each run; the method decides what it computes.
 - Run plugin commands with the `bob_plugin_run` tool. `./bob <command>` in the shell runs them too, without
   internet, keys or sign-ins: enough for stored data. `help` lists a plugin's commands, `help <command>` gives
   its options. Use your own Python for the rest.
