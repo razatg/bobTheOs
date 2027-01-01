@@ -182,6 +182,8 @@ class PlanFirstTests(unittest.TestCase):
         self.addCleanup(server.PLAN.clear)
         self.folder = Path(tempfile.mkdtemp())
         (self.folder / "review.py").write_text("print(1)\n")
+        for own in ("AGENTS.md", "CLAUDE.md", "SOUL.md", "bob"):    # Bob's, rewritten each turn: not listed
+            (self.folder / own).write_text("Bob's own")
         (self.folder / "plugins").mkdir()
         (self.folder / "plugins" / "SKILL.md").write_text("not the conversation's own")
         env = patch.dict(os.environ, {"BOB_EXPLORATION_DIR": str(self.folder / ".wings-it"), "BOB_PLAN_REQUIRED": "1"})
@@ -208,6 +210,7 @@ class PlanFirstTests(unittest.TestCase):
         self.assertEqual(reply["planned"], "yes")
         self.assertEqual([name.split(" (")[0] for name in reply["already_here"]], ["review.py"])
         self.assertEqual(len(reply["check"]), 3)
+        self.assertIn("nobody approves a plan", reply["next"].lower())
         self.assertNotIn("note", self.server.bob_plugin_run("google-ads-dist", "fetch --all"))
         self.assertEqual(self.ran, ["fetch"])
         self.assertEqual(self.plan()["planned"], "already, for this turn")

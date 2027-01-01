@@ -52,6 +52,24 @@ class SearchTests(unittest.TestCase):
                 read_page(page, self.env)
         self.assertIn("after the monsoon", read_page("wiki/acct-2/analyses/week.md", self.env)["content"])
 
+    def test_a_long_page_comes_in_parts_that_add_up_to_it(self):
+        from kernel.memory.search import LONGEST_PAGE
+        text = "".join(f"| row {n} | {n * 7} |\n" for n in range(3000))
+        page = self.wiki / "acct-1" / "proposals" / "long.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(text)
+        parts, offset = [], 0
+        while True:
+            part = read_page("wiki/acct-1/proposals/long.md", self.env, offset=offset)
+            self.assertLessEqual(len(part["content"]), LONGEST_PAGE)
+            parts.append(part["content"])
+            if "next_offset" not in part:
+                break
+            self.assertEqual(part["total_chars"], len(text))
+            offset = part["next_offset"]
+        self.assertEqual("".join(parts), text)
+        self.assertNotIn("next_offset", read_page("wiki/acct-2/analyses/week.md", self.env))
+
     def test_a_proposal_comes_with_what_makes_it_live_and_whether_it_is(self):
         result = self.root / "result"
         result.mkdir()

@@ -15,7 +15,7 @@ from pathlib import Path
 from kernel.memory.wiki import ABOUT, INDEX, client_wiki, front_matter
 
 LARGEST_SEARCHED = 1_000_000   # bytes of one file
-LONGEST_PAGE = 60_000          # characters of one page shown at once
+LONGEST_PAGE = 12_000          # characters of a page in one reply: brains cut longer tool replies silently
 _PLAN = re.compile(r'^\s*"?changes"?\s*:', re.M)
 
 
@@ -42,8 +42,9 @@ def find(query: str, *, kind: str = "", since: str = "", limit: int = 10,
     return [dict(row, **_status(env, row["path"])) for row in rows]
 
 
-def read_page(page: str, environment: dict[str, str] | None = None) -> dict[str, object]:
-    """One page or decision in full, as a search names it (`wiki/...`, `decision:...`)."""
+def read_page(page: str, environment: dict[str, str] | None = None, offset: int = 0) -> dict[str, object]:
+    """A page or decision, as a search names it (`wiki/...`, `decision:...`): a long page in parts, from `offset`,
+    each with where the next one starts, so no reply is longer than a brain shows whole."""
     env = os.environ if environment is None else environment
     if page.startswith("decision:"):
         found = _decision(env, page)
@@ -56,8 +57,10 @@ def read_page(page: str, environment: dict[str, str] | None = None) -> dict[str,
     if not path.is_relative_to(wiki) or not path.is_file() or any(part.startswith(".") for part in Path(relative).parts):
         raise SearchError(f"there is no page {page}; search for it first")
     text = path.read_text(errors="replace")
-    return {"page": f"wiki/{relative}", "content": text[:LONGEST_PAGE], **_status(env, f"wiki/{relative}"),
-            **({"cut": f"the first {LONGEST_PAGE} of {len(text)} characters"} if len(text) > LONGEST_PAGE else {})}
+    start = max(0, int(offset or 0))
+    end = start + LONGEST_PAGE
+    return {"page": f"wiki/{relative}", "content": text[start:end], **_status(env, f"wiki/{relative}"),
+            **({"total_chars": len(text), "next_offset": end} if end < len(text) else {})}
 
 
 def _wiki(env) -> Path:

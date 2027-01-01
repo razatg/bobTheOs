@@ -167,13 +167,14 @@ def bob_record_decision(decision: dict[str, object], result_handles: list[str], 
 
 
 @server.tool(name="bob_search", structured_output=True)
-def bob_search(query: str = "", page: str = "", kind: str = "", since: str = "", limit: int = 10) -> dict[str, object]:
+def bob_search(query: str = "", page: str = "", kind: str = "", since: str = "", limit: int = 10,
+               offset: int = 0) -> dict[str, object]:
     """Find what Bob already knows, or read it: the client's wiki (pages and proposals from every plugin, goals,
-    metrics, account notes) and recorded decisions. query: words to look for. page: a page it found, to read in
-    full. kind: about | analysis | proposal | review | creative | report | metric | client | brand | decision.
+    metrics, account notes) and recorded decisions. query: words to look for. page: a page it found, to read; a
+    long one comes in parts: next_offset says where the next starts (pass it as offset) when you need more. kind: about | analysis | proposal | review | creative | report | metric | client | brand | decision.
     since: YYYY-MM-DD. A proposal comes with whether it is live and what bob_make_live needs for it."""
     if page:
-        return search.read_page(page)
+        return search.read_page(page, offset=offset)
     return {"found": search.find(query, kind=kind, since=since, limit=limit)}
 
 
@@ -198,7 +199,10 @@ PLAN_FIRST = ("Plan first: call bob_eval with what was asked, the data, the appr
 CHECKS = ("Does the data name only what the answer needs?",
           "Is any of it already here (the files below, or data this conversation pulled)?",
           "Does the approach name the plugin's method, or say why yours is better?")
+CARRY_ON = ("Carry on now and finish this turn's work; change the plan only if a check below says so. Nobody "
+            "approves a plan: only making changes live needs the person's approval.")
 SKIPPED = {"plugins", "wiki", "node_modules", "__pycache__"}
+BOBS_OWN = {"AGENTS.md", "CLAUDE.md", "SOUL.md", "bob"}   # Bob writes these each turn (kernel.runtime.workspace)
 
 
 def _here(limit: int = 30) -> list[str]:
@@ -206,7 +210,8 @@ def _here(limit: int = 30) -> list[str]:
     root, found = _workspace(), []
     for path in [*root.glob("*"), *root.glob("*/*")]:
         parts = path.relative_to(root).parts
-        if path.is_file() and not path.is_symlink() and not any(p.startswith(".") or p in SKIPPED for p in parts):
+        if path.is_file() and not path.is_symlink() and "/".join(parts) not in BOBS_OWN \
+                and not any(p.startswith(".") or p in SKIPPED for p in parts):
             found.append((path.stat().st_mtime, "/".join(parts)))
     return [f"{name} ({dt.datetime.fromtimestamp(when):%Y-%m-%d %H:%M})" for when, name in sorted(found)[::-1][:limit]]
 
@@ -215,16 +220,17 @@ def _here(limit: int = 30) -> list[str]:
 def bob_eval(asked: str, data: str, approach: str, deliver: str) -> dict[str, object]:
     """Your plan for this turn, before any plugin command: asked (the question in one line), data (what answers
     it and how narrow: entities, period, filters), approach (the plugin's method you follow, or a better one and
-    why), deliver (what the person gets). Bob shows it to the person and replies with what is already in this
-    conversation and the questions to check the plan against: revise it if they change it. Call it again only
-    when the approach or the question changes."""
+    why), deliver (what the person gets). The plan is for you: nobody approves it. Bob replies with what is
+    already in this conversation and three questions to check it against; then carry on and finish the work in
+    this turn. Only making changes live needs the person's approval; saving a proposal does not. Call it again
+    only when the approach or the question changes."""
     plan = {"asked": asked, "data": data, "approach": approach, "deliver": deliver}
     if plan == PLAN:
         return {"planned": "already, for this turn", "plan": PLAN}
     revised = bool(PLAN)
     PLAN.clear()
     PLAN.update(plan)
-    return {"planned": "revised" if revised else "yes", "already_here": _here(), "check": list(CHECKS)}
+    return {"planned": "revised" if revised else "yes", "next": CARRY_ON, "already_here": _here(), "check": list(CHECKS)}
 
 
 @server.tool(name="bob_plugin_run", structured_output=True)
