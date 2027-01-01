@@ -108,14 +108,15 @@ class PackageRegistry:
             draft = draft_package(self.package_dir(package_id), list(cleaned.offered_inputs), default_name, owner)
             manifest_yaml = existing.read_text() if existing.exists() else dump_manifest(draft.manifest)
             questions = _read_questions(self.package_dir(package_id)) or draft.questions
+            version = self._version(manifest_yaml, _manifest_name(manifest_yaml, default_name))
             self._place_sample_inputs(package_id, cleaned.offered_inputs, draft.manifest)
         except Exception:
             shutil.rmtree(self.home(package_id), ignore_errors=True)
             raise
         notes = ["package.yaml came with the upload", *draft.notes]
         files = {"kept": list(cleaned.kept), "ignored": list(cleaned.ignored), "inputs": list(cleaned.offered_inputs)}
-        version = self._next_version(_manifest_name(manifest_yaml, default_name))
-        manifest_yaml = _with_version(manifest_yaml, version)
+        if _own_version(manifest_yaml) is None:
+            manifest_yaml = _with_version(manifest_yaml, version)
         live = self.live(_manifest_name(manifest_yaml, default_name))
         manifest_yaml, kept = _keep_admin_fields(manifest_yaml, live.manifest_yaml if live else "")
         if kept:
@@ -340,10 +341,18 @@ class PackageRegistry:
         copy_input(self.sample_resource(package_id), name, source, filename)
         return record
 
-    def _next_version(self, name: str) -> int:
+    def _version(self, manifest_yaml: str, name: str) -> int:
+        """The plugin's own version when package.yaml gives one, refused unless it is newer than every version Bob
+        has of it; the next number when it gives none."""
         row = self.store.one("SELECT MAX(version) AS v FROM packages WHERE name=?", (name,))
-        latest = row["v"] if row else None
-        return int(latest or 0) + 1
+        latest = int((row["v"] if row else None) or 0)
+        own = _own_version(manifest_yaml)
+        if own is None:
+            return latest + 1
+        if own <= latest:
+            raise UploadError(f"{name} is already at version {latest} in Bob: raise version in package.yaml to "
+                              f"{latest + 1} or more (with a CHANGELOG entry) and upload again")
+        return own
 
 
 def copy_input(resource: ResourcePaths, name: str, source: Path, filename: str) -> Path:
@@ -384,6 +393,16 @@ def _manifest_name(manifest_yaml: str, fallback: str) -> str:
         return fallback
     name = data.get("name") if isinstance(data, dict) else None
     return name.strip() if isinstance(name, str) and name.strip() else fallback
+
+
+def _own_version(manifest_yaml: str) -> int | None:
+    import yaml
+
+    try:
+        version = (yaml.safe_load(manifest_yaml) or {}).get("version")
+    except (yaml.YAMLError, AttributeError):
+        return None
+    return version if isinstance(version, int) and not isinstance(version, bool) and version >= 1 else None
 
 
 def _with_version(manifest_yaml: str, version: int) -> str:

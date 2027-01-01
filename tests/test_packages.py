@@ -25,7 +25,7 @@ from kernel.catalog.manifest import ManifestError, load_manifest_text, parse_man
 from kernel.catalog.registry import SCHEMA as PACKAGE_SCHEMA, LifecycleError, PackageRegistry
 from kernel.catalog.upload import LOCAL_SETTINGS, MACOS_METADATA, UploadError, classify, clean_archive, skills_root
 from kernel.identity import resources as res
-from kernel.runtime.run import ResourcePaths, RunError, build_argv, run_command
+from kernel.runtime.run import ResourcePaths, RunError, build_argv, ending, run_command
 from kernel.memory import wiki
 from kernel.runtime.workspace import ScopePackage, ScopeResource, prepare_workspace
 
@@ -418,8 +418,13 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue((self.registry.home(record.id) / "manifest.yaml").exists())
         with self.assertRaises(LifecycleError):
             self.registry.save_manifest(record.id, live.manifest_yaml, [])
-        second = self.registry.upload(self.archive, "sales", "admin", "admin")
-        self.assertEqual(second.version, 2)
+        from kernel.catalog.upload import UploadError
+
+        with self.assertRaisesRegex(UploadError, "sales is already at version 1 in Bob: raise version"):
+            self.registry.upload(self.archive, "sales", "admin", "admin")
+        files = {**sales_files(), "sales/package.yaml": SALES_MANIFEST.replace("version: 1", "version: 4")}
+        newer = make_zip(self.root / "v4.zip", files)
+        self.assertEqual(self.registry.upload(newer, "sales", "admin", "admin").version, 4)   # its own number
 
     def test_a_folder_that_works_on_a_laptop_is_checked_with_its_own_tests(self):
         files = {
@@ -559,6 +564,54 @@ class SandboxMountTests(unittest.TestCase):
         result = run_command(self.manifest, self.pkg, self.resource, "hello", python=sys.executable, sandbox="bwrap")
         self.assertEqual(result.exit_code, 0, result.stderr)
         self.assertIn("hello from the sandbox", result.stdout)
+
+
+class RunEndingTests(unittest.TestCase):
+    """A run killed or out of memory says so, even when its own output is only log lines."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.pkg = root / "pkg"
+        (self.pkg / "tools").mkdir(parents=True)
+        (self.pkg / "tools" / "killed.py").write_text(
+            "import os, signal\nprint('[INFO] Executing script: query.sql')\nos.kill(os.getpid(), signal.SIGKILL)\n")
+        (self.pkg / "tools" / "memory.py").write_text("raise MemoryError\n")
+        (self.pkg / "tools" / "fails.py").write_text("import sys\nsys.exit('error: no such campaign')\n")
+        self.manifest = load_manifest_text(textwrap.dedent("""\
+            name: ends
+            version: 1
+            owner: test
+            use_when: Ends in different ways.
+            commands:
+              killed: python tools/killed.py
+              memory: python tools/memory.py
+              fails: python tools/fails.py
+            """))
+        self.resource = ResourcePaths(root / "resource")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_it(self, command):
+        return run_command(self.manifest, self.pkg, self.resource, command, python=sys.executable)
+
+    def test_a_killed_run_says_it_was_killed(self):
+        result = self.run_it("killed")
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("Bob: the run was killed (most often the machine ran out of memory)", result.stderr)
+
+    def test_a_run_out_of_memory_says_so(self):
+        self.assertIn("Bob: the run ran out of memory (8 GB per run)", self.run_it("memory").stderr)
+
+    def test_a_run_that_fails_on_its_own_keeps_only_its_own_words(self):
+        result = self.run_it("fails")
+        self.assertEqual(result.stderr.strip(), "error: no such campaign")
+
+    def test_bwrap_reports_a_killed_child_as_128_plus_the_signal(self):
+        self.assertIn("killed", ending(137, ""))
+        self.assertEqual(ending(1, ""), "")
+        self.assertEqual(ending(0, ""), "")
 
 
 class ResourceAccessTests(unittest.TestCase):

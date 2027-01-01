@@ -141,6 +141,8 @@ def run_command(manifest: PackageManifest, package_dir: Path, resource: Resource
                                        preexec_fn=lambda: _limit(timeout), capture_output=True,
                                        text=True, timeout=timeout, check=False)
             code, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
+            why = ending(code, stderr)
+            stderr = f"{stderr.rstrip()}\n{why}\n".lstrip() if why else stderr
         except subprocess.TimeoutExpired as exc:
             code, stdout, stderr = 124, _text(exc.stdout), stopped_message(timeout)
     result = RunResult(command=command, exit_code=code, stdout=stdout[-OUTPUT_LIMIT:],
@@ -156,10 +158,27 @@ def stopped_message(timeout: int) -> str:
             "stopping is kept: run the same command again to continue where it stopped.")
 
 
+def ending(code: int, stderr: str) -> str:
+    """Why a run ended, when its own output cannot say: it was killed (a signal, directly or through bwrap's
+    128 + signal) or it ran out of memory. Empty when the run ended on its own."""
+    number = -code if code < 0 else code - 128 if 128 < code < 160 else 0
+    if number in KILLED:
+        return f"Bob: the run was {KILLED[number]}."
+    if "MemoryError" in stderr[-2000:]:
+        return (f"Bob: the run ran out of memory ({MEMORY_LIMIT // 1024 ** 3} GB per run). Ask for less data at a "
+                "time, or work through it in parts.")
+    return ""
+
+
 PYTHON_NAMES = {"python", "python3"}
 MEMORY_LIMIT = 8 * 1024 ** 3        # address space; video tools need room
 FILE_LIMIT = 2 * 1024 ** 3          # largest file a run may write
 OPEN_FILES = 1024
+KILLED = {9: "killed (most often the machine ran out of memory): ask for less data at a time, or work through it "
+             "in parts",
+          24: "stopped at its CPU time limit",
+          25: f"stopped: it tried to write a file over {FILE_LIMIT // 1024 ** 3} GB",
+          11: "stopped by a crash in its code (segmentation fault)"}
 
 
 def _limit(timeout: int) -> None:
